@@ -1,1 +1,1 @@
-def broken(
+VALUE = 1

@@ -709,15 +709,11 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
         )
     branches = _string_list(target.get("branches"))
     if "main" not in branches:
-        findings.append(
-            Finding("repo-guard-security", "repo-guard 不再针对 main 分支")
-        )
+        findings.append(Finding("repo-guard-security", "repo-guard 不再针对 main 分支"))
     types = set(_string_list(target.get("types")))
     required_types = {"opened", "synchronize", "reopened", "ready_for_review"}
     if not required_types <= types:
-        findings.append(
-            Finding("repo-guard-security", "repo-guard 触发类型被收窄或更改")
-        )
+        findings.append(Finding("repo-guard-security", "repo-guard 触发类型被收窄或更改"))
     if not _permissions_are_read_only(document.get("permissions")):
         findings.append(
             Finding("repo-guard-security", "repo-guard 权限被放宽或不再是 contents: read")
@@ -734,20 +730,14 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
             )
     for value in _iter_strings(document):
         if SECRETS_IDENTIFIER.search(value):
-            findings.append(
-                Finding("repo-guard-security", "repo-guard 引用了 secrets")
-            )
+            findings.append(Finding("repo-guard-security", "repo-guard 引用了 secrets"))
             break
         if "actions/cache" in value:
-            findings.append(
-                Finding("repo-guard-security", "repo-guard 启用了 actions/cache")
-            )
+            findings.append(Finding("repo-guard-security", "repo-guard 启用了 actions/cache"))
             break
     steps = _repo_guard_steps(document)
     if not _has_fork_fail_closed(steps):
-        findings.append(
-            Finding("repo-guard-security", "repo-guard 去掉了 fork 失败关闭")
-        )
+        findings.append(Finding("repo-guard-security", "repo-guard 去掉了 fork 失败关闭"))
     if not _trusted_checkout_is_allowlisted(steps):
         findings.append(
             Finding(
@@ -768,9 +758,7 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
                 )
             )
         if "enable-cache" in with_values and not _is_false(with_values.get("enable-cache")):
-            findings.append(
-                Finding("repo-guard-security", "repo-guard 启用了缓存")
-            )
+            findings.append(Finding("repo-guard-security", "repo-guard 启用了缓存"))
         working = as_optional_str(step.get("working-directory"))
         run = as_optional_str(step.get("run")) or ""
         if "tools.ci.repo_guard" in run or "tools/ci/repo_guard" in run:
@@ -831,8 +819,10 @@ def _check_nested_tool_configs(base: Path, head: Path) -> list[Finding]:
             continue
         base_path = base_files.get(relative)
         head_path = head_files.get(relative)
-        if base_path is None or head_path is None or (
-            base_path.read_bytes() != head_path.read_bytes()
+        if (
+            base_path is None
+            or head_path is None
+            or (base_path.read_bytes() != head_path.read_bytes())
         ):
             findings.append(
                 Finding(
@@ -884,9 +874,7 @@ def _pyright_weakening_signals(config: dict[str, object], prefix: str = "") -> s
             if rendered in PYRIGHT_DOWNGRADE_VALUES:
                 signals.add(f"{path}={rendered}")
         elif isinstance(value, dict):
-            signals |= _pyright_weakening_signals(
-                _as_dict(cast(object, value)), f"{path}."
-            )
+            signals |= _pyright_weakening_signals(_as_dict(cast(object, value)), f"{path}.")
         elif isinstance(value, list):
             for index, item in enumerate(cast(list[object], value)):
                 if isinstance(item, dict):
@@ -908,8 +896,7 @@ def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
         findings.append(
             Finding(
                 "pyright-downgrade",
-                "新增或修改了削弱的 pyright 文件级注释："
-                f"{relative}（{', '.join(new_signals)}）",
+                f"新增或修改了削弱的 pyright 文件级注释：{relative}（{', '.join(new_signals)}）",
             )
         )
     findings.extend(
@@ -949,9 +936,7 @@ def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
     base_include = _optional_str_list(base_cfg, "include")
     head_include = _optional_str_list(head_cfg, "include")
     if base_include is None and head_include is not None:
-        findings.append(
-            Finding("pyright-scope", "pyright include 从全部文件收窄为显式列表")
-        )
+        findings.append(Finding("pyright-scope", "pyright include 从全部文件收窄为显式列表"))
     elif base_include is not None:
         missing = [path for path in base_include if path not in (head_include or [])]
         if head_include is None:
@@ -967,9 +952,7 @@ def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
     head_exclude = set(_optional_str_list(head_cfg, "exclude") or [])
     added = sorted(head_exclude - base_exclude)
     if added:
-        findings.append(
-            Finding("pyright-scope", "pyright 新增 exclude：" + ", ".join(added))
-        )
+        findings.append(Finding("pyright-scope", "pyright 新增 exclude：" + ", ".join(added)))
     return findings
 
 
@@ -1029,8 +1012,7 @@ def _ruff_config_findings(
             findings.append(
                 Finding(
                     "ruff-rules",
-                    f"新增 extend-per-file-ignores {pattern}（{relative}）："
-                    + ", ".join(added),
+                    f"新增 extend-per-file-ignores {pattern}（{relative}）：" + ", ".join(added),
                 )
             )
     new_exclude = sorted(head_cfg.exclude - base_cfg.exclude)
@@ -1046,8 +1028,7 @@ def _ruff_config_findings(
         findings.append(
             Finding(
                 "ruff-rules",
-                f"新增或扩大 ruff extend-exclude（{relative}）："
-                + ", ".join(new_extend_exclude),
+                f"新增或扩大 ruff extend-exclude（{relative}）：" + ", ".join(new_extend_exclude),
             )
         )
     new_extends = sorted(head_cfg.extend - base_cfg.extend)
@@ -1063,9 +1044,7 @@ def _ruff_config_findings(
 
 def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
     required = set(workflow_job_display_names(base).values())
-    base_locations = {
-        (job.workflow, job.display_name) for job in workflow_jobs(base).values()
-    }
+    base_locations = {(job.workflow, job.display_name) for job in workflow_jobs(base).values()}
     findings: list[Finding] = []
     counts: dict[tuple[str, str], int] = {}
     for job in workflow_jobs(head).values():
@@ -1077,8 +1056,7 @@ def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
             findings.append(
                 Finding(
                     "shadow-check",
-                    "新作业使用了必过检查名："
-                    f"{job.display_name}（{job.workflow}:{job.job_id}）",
+                    f"新作业使用了必过检查名：{job.display_name}（{job.workflow}:{job.job_id}）",
                 )
             )
     for (workflow, display_name), count in sorted(counts.items()):
@@ -1539,24 +1517,18 @@ def _iter_ruff_tables(repo_root: Path) -> list[tuple[str, dict[str, object]]]:
 def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
     lint = _as_dict(ruff.get("lint"))
     per_file_raw = lint.get("per-file-ignores", ruff.get("per-file-ignores"))
-    extend_per_file_raw = lint.get(
-        "extend-per-file-ignores", ruff.get("extend-per-file-ignores")
-    )
+    extend_per_file_raw = lint.get("extend-per-file-ignores", ruff.get("extend-per-file-ignores"))
     return _RuffLintConfig(
         select=frozenset(_as_str_list(lint.get("select", ruff.get("select")))),
         ignore=frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore")))),
-        extend_ignore=frozenset(
-            _as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))
-        ),
+        extend_ignore=frozenset(_as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))),
         per_file_ignores=_ignore_map(per_file_raw),
         extend_per_file_ignores=_ignore_map(extend_per_file_raw),
         exclude=frozenset(_as_str_list(ruff.get("exclude"))),
         extend_exclude=frozenset(
             _as_str_list(ruff.get("extend-exclude", lint.get("extend-exclude")))
         ),
-        extend=frozenset(
-            _as_str_list(ruff.get("extend", lint.get("extend")))
-        ),
+        extend=frozenset(_as_str_list(ruff.get("extend", lint.get("extend")))),
     )
 
 

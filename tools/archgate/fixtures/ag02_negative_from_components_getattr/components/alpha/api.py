@@ -1,3 +1,4 @@
 from components import beta
 
-VALUE = getattr(beta, "internal")
+attr = "internal"
+VALUE = getattr(beta, attr)

@@ -1,1 +1,1 @@
-from beta import *
+VALUE = 1

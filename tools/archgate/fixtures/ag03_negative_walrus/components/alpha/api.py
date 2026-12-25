@@ -2,4 +2,5 @@ import importlib
 
 
 def load() -> object:
-    return (load := importlib.import_module)("beta.api")
+    loaded = (load := importlib.import_module)("beta.api")
+    return loaded, load

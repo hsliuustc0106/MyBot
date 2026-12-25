@@ -672,6 +672,8 @@ def _package_bindings(
             table.module[ref.bound_name] = "components"
         elif "." not in ref.module:
             table.module[ref.bound_name] = ref.module
+        elif ref.bound_name == ref.module.split(".", maxsplit=1)[0]:
+            table.module[ref.bound_name] = ref.bound_name
     if _has_components_star(tree):
         table.module.update(_component_dir_bindings(root))
     _, _, imported_modules = _sys_modules_names(tree)
@@ -1029,6 +1031,9 @@ def _resolve_expr_module(
     sys_module = _sys_modules_lookup(node, packages)
     if sys_module is not None:
         return sys_module
+    mapping_module = _component_mapping_lookup(node, packages, bindings)
+    if mapping_module is not None:
+        return mapping_module
     if isinstance(node, ast.Call) and _is_getattr_call(node, bindings) and len(node.args) >= 2:
         parent = _resolve_expr_module(node.args[0], packages, bindings)
         attr = node.args[1]
@@ -1091,6 +1096,13 @@ def _component_mapping_access(
     if module is None:
         return None
     lineno = getattr(mapping, "lineno", 0)
+    if module == "components":
+        return ImportRef(
+            module="",
+            names=(),
+            lineno=lineno,
+            unresolved_dynamic=True,
+        )
     if isinstance(key, ast.Constant) and isinstance(key.value, str):
         return ImportRef(module=_join_module(module, key.value), names=(), lineno=lineno)
     return ImportRef(
@@ -1110,6 +1122,34 @@ def _component_mapping_get(
     if not isinstance(func, ast.Attribute) or func.attr != "get" or not node.args:
         return None
     return _component_mapping_access(func.value, node.args[0], packages, bindings)
+
+
+def _component_mapping_lookup(
+    node: ast.expr,
+    packages: _PkgTable,
+    bindings: _Bindings,
+) -> str | None:
+    mapping: ast.expr | None = None
+    key: ast.expr | None = None
+    if isinstance(node, ast.Subscript):
+        mapping = node.value
+        key = node.slice
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and node.args
+    ):
+        mapping = node.func.value
+        key = node.args[0]
+    if mapping is None or key is None:
+        return None
+    module = _component_mapping_module(mapping, packages, bindings)
+    if module is None:
+        return None
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return _join_module(module, key.value)
+    return None
 
 
 def _component_mapping_module(

@@ -2,4 +2,5 @@ import importlib
 
 
 def load() -> object:
-    return getattr(importlib, "import_module")("beta.internal")
+    attr = "import_module"
+    return getattr(importlib, attr)("beta.internal")

@@ -1,4 +1,1 @@
-import beta
-
-b = (beta)
-VALUE = b.internal
+VALUE = 1

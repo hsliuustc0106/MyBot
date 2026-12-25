@@ -7,22 +7,23 @@ import tomllib
 from pathlib import Path
 from typing import Any, cast
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-
 from tools.archgate.models import ComponentManifest
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "component.schema.json"
 
 
 def load_schema() -> dict[str, object]:
+    from jsonschema.exceptions import SchemaError
+
     payload = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise SchemaError("component schema must be a JSON object")
     return cast(dict[str, object], payload)
 
 
-def schema_validator() -> Draft202012Validator:
+def schema_validator() -> Any:
+    from jsonschema import Draft202012Validator
+
     schema = load_schema()
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema)
@@ -37,7 +38,7 @@ def load_manifest(path: Path) -> dict[str, object]:
 def validate_manifest_data(
     data: dict[str, object],
 ) -> tuple[ComponentManifest | None, list[str]]:
-    validator = cast(Any, schema_validator())
+    validator = schema_validator()
     raw_errors = list(validator.iter_errors(data))
     errors = [
         _format_schema_error(str(error.message), str(error.json_path))

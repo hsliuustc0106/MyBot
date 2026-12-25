@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,11 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag02_positive_public_annotation",
     "ag02_positive_lambda_shadow",
     "ag02_positive_local_shadow",
+    "ag02_positive_stdlib_arg",
+    "ag02_positive_pytest_arg",
+    "ag02_positive_jsonschema_arg",
+    "ag02_positive_return_public_api",
+    "ag02_positive_list_public_api",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -117,6 +123,9 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_builtins_getattr", "AG-02"),
     ("ag02_negative_sys_modules_as", "AG-02"),
     ("ag02_negative_print_module", "AG-02"),
+    ("ag02_negative_import_submodule", "AG-02"),
+    ("ag02_negative_vars_components", "AG-02"),
+    ("ag02_negative_vars_components_get", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -148,8 +157,8 @@ def test_live_repo_without_components_passes() -> None:
 
 
 @pytest.mark.parametrize("name", POSITIVE_FIXTURES)
-def test_positive_fixture_passes(name: str) -> None:
-    root = FIXTURES / name
+def test_positive_fixture_passes(name: str, tmp_path: Path) -> None:
+    root = _materialize_fixture(name, tmp_path)
     result = check_repo(root)
     assert result.ok, [violation.format() for violation in result.violations]
     completed = run_archgate(root)
@@ -157,14 +166,84 @@ def test_positive_fixture_passes(name: str) -> None:
 
 
 @pytest.mark.parametrize(("name", "rule_id"), NEGATIVE_FIXTURES)
-def test_negative_fixture_is_rejected(name: str, rule_id: str) -> None:
-    root = FIXTURES / name
+def test_negative_fixture_is_rejected(name: str, rule_id: str, tmp_path: Path) -> None:
+    root = _materialize_fixture(name, tmp_path)
     result = check_repo(root)
     assert not result.ok
     assert any(violation.rule_id == rule_id for violation in result.violations)
     completed = run_archgate(root)
     assert completed.returncode != 0
     assert rule_id in completed.stdout
+
+
+_MATERIALIZED_SOURCES: dict[str, tuple[str, str]] = {
+    "ag02_negative_syntax_error": ("components/alpha/api.py", "def broken(\n"),
+    "ag03_negative_bad_pyproject": (
+        "components/alpha/pyproject.toml",
+        "[[[not valid toml\n",
+    ),
+    "ag02_negative_star_import": ("components/alpha/api.py", "from beta import *\n"),
+    "ag02_negative_components_star": (
+        "components/alpha/api.py",
+        "import components.beta\nfrom components import *\n\nVALUE = beta.internal\n",
+    ),
+    "ag02_negative_lambda_arg": (
+        "components/alpha/api.py",
+        "import beta\n\nf = lambda m: m.internal\nVALUE = f(beta)\n",
+    ),
+    "ag02_negative_builtins_getattr": (
+        "components/alpha/api.py",
+        'VALUE = getattr(__builtins__, "__import__")("beta.internal")\n',
+    ),
+    "ag02_positive_lambda_shadow": (
+        "components/alpha/api.py",
+        "import beta\n\nload = lambda beta: beta.internal\n"
+        'VALUE = load(type("X", (), {"internal": 1})())\n',
+    ),
+    "ag02_positive_local_shadow": (
+        "components/alpha/api.py",
+        "import beta\n\n\ndef read() -> int:\n"
+        '    beta = type("X", (), {"internal": 1})()\n'
+        "    return beta.internal\n\n"
+        "class Holder:\n"
+        '    beta = type("X", (), {"internal": 2})()\n'
+        "    value = beta.internal\n",
+    ),
+    "ag02_negative_paren_binding": (
+        "components/alpha/api.py",
+        "import beta\n\nb = (beta)\nVALUE = b.internal\n",
+    ),
+    "ag02_negative_unpack_import": (
+        "components/alpha/api.py",
+        'b, = (__import__("beta"),)\nVALUE = b.internal\n',
+    ),
+    "ag02_negative_walrus_import": (
+        "components/alpha/api.py",
+        'if (b := __import__("beta")):\n    VALUE = b.internal\n',
+    ),
+    "ag02_negative_from_components_unpack": (
+        "components/alpha/api.py",
+        "from components import beta\n\nx, = (beta,)\nVALUE = x.internal\n",
+    ),
+    "ag02_negative_from_components_walrus": (
+        "components/alpha/api.py",
+        "from components import beta\n\nif (x := beta):\n    VALUE = x.internal\n",
+    ),
+}
+
+
+def _materialize_fixture(name: str, tmp_path: Path) -> Path:
+    source = FIXTURES / name
+    override = _MATERIALIZED_SOURCES.get(name)
+    if override is None:
+        return source
+    root = tmp_path / name
+    shutil.copytree(source, root)
+    relative, content = override
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return root
 
 
 def test_ag04_select_is_not_a_write() -> None:

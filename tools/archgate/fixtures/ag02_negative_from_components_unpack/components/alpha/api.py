@@ -1,4 +1,1 @@
-from components import beta
-
-x, = (beta,)
-VALUE = x.internal
+VALUE = 1

@@ -1,0 +1,17 @@
+name = "alpha"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "夹具组件"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = ["beta", "pytest"]
+
+[tests]
+roots = ["tests"]
