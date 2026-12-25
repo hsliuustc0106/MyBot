@@ -315,13 +315,38 @@ def protected_paths_touched(base: Path, head: Path) -> list[str]:
 _PYTEST_VERBOSITY_FLAGS: frozenset[str] = frozenset(
     {"-q", "-qq", "-v", "-vv", "--quiet", "--verbose"}
 )
+_VALUE_TAKING_SHORT_OPTION_CHARS: frozenset[str] = frozenset("rWocpkm")
+
+
+def _strip_verbosity_from_addopts_token(token: str) -> str | None:
+    if token in _PYTEST_VERBOSITY_FLAGS:
+        return None
+    if not token.startswith("-") or token.startswith("--") or token == "-":
+        return token
+    kept: list[str] = []
+    cluster = token[1:]
+    index = 0
+    while index < len(cluster):
+        char = cluster[index]
+        if char in _VALUE_TAKING_SHORT_OPTION_CHARS:
+            kept.append(char)
+            kept.append(cluster[index + 1 :])
+            break
+        if char not in {"q", "v"}:
+            kept.append(char)
+        index += 1
+    if not kept:
+        return None
+    return "-" + "".join(kept)
 
 
 def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
     kept_addopts = [
-        token for token in _pytest_addopts(repo_root) if token not in _PYTEST_VERBOSITY_FLAGS
+        stripped
+        for token in _pytest_addopts(repo_root)
+        if (stripped := _strip_verbosity_from_addopts_token(token)) is not None
     ]
     completed = subprocess.run(
         [
@@ -2403,13 +2428,32 @@ _ADDOPTS_LONG_REJECT: tuple[str, ...] = (
 )
 
 
+_DANGEROUS_SHORT_OPTION_CHARS: frozenset[str] = frozenset("ocpkm")
+
+
+def _short_option_cluster_dangerous(token: str) -> bool:
+    if not token.startswith("-") or token.startswith("--") or token == "-":
+        return False
+    # pytest short-option clusters are scanned left to right. The first
+    # value-taking option consumes the rest of the cluster as its value.
+    for char in token[1:]:
+        if char in _VALUE_TAKING_SHORT_OPTION_CHARS:
+            return char in _DANGEROUS_SHORT_OPTION_CHARS
+        if char in _DANGEROUS_SHORT_OPTION_CHARS:
+            return True
+    return False
+
+
 def _addopts_token_forbidden(token: str) -> bool:
-    if token.startswith(("-o", "-c", "-p", "-k", "-m")):
+    if token.startswith("--"):
+        flag = token.split("=", 1)[0]
+        if flag in FILTER_FLAGS or token in FILTER_FLAGS:
+            return True
+        return any(token == name or token.startswith(name + "=") for name in _ADDOPTS_LONG_REJECT)
+    if _short_option_cluster_dangerous(token):
         return True
     flag = token.split("=", 1)[0]
-    if flag in FILTER_FLAGS or token in FILTER_FLAGS:
-        return True
-    return any(token == name or token.startswith(name + "=") for name in _ADDOPTS_LONG_REJECT)
+    return flag in FILTER_FLAGS or token in FILTER_FLAGS
 
 
 def _pytest_filter_args(repo_root: Path) -> frozenset[str]:

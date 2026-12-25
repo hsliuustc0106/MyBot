@@ -1999,6 +1999,10 @@ def test_nested_dot_ignore_future_pattern_fails_closed(tmp_path: Path) -> None:
         '["-q", "--deselect=tools/ci/tests/test_sample.py::test_beta"]',
         '["-q", "-ktest_alpha"]',
         '["-q", "-mnot_slow"]',
+        '["-qoxfail_strict=false"]',
+        '["-qc", "x.ini"]',
+        '["-pno:cacheprovider"]',
+        '["-qp", "x"]',
     ],
 )
 def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
@@ -2011,3 +2015,27 @@ def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
     report = compare_trees(base, head)
     assert report.failed is True
     assert any(finding.rule == "pytest-filter-args" for finding in report.findings)
+
+
+@pytest.mark.parametrize(
+    "addopts",
+    [
+        '["-q", "-rp"]',
+        '["-q", "-rA"]',
+        '["-q", "-rfEp"]',
+        '["-qrp"]',
+        '["-qrA"]',
+        '["-q", "-W", "ignore::DeprecationWarning"]',
+        '["-q", "--tb=short"]',
+    ],
+)
+def test_safe_addopts_clusters_pass(tmp_path: Path, addopts: str) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace('addopts = ["-q"]', f"addopts = {addopts}"),
+    )
+    report = compare_trees(base, head)
+    assert not any(finding.rule == "pytest-filter-args" for finding in report.findings)
+    assert report.failed is False
