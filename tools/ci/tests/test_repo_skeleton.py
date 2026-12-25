@@ -26,6 +26,8 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/adr/0004-draft-final-stop-visibility.md",
     "docs/adr/0005-macos-local-web-ui.md",
     "docs/adr/0006-pyright-strict.md",
+    "docs/adr/0007-automated-merge-policy.md",
+    "docs/adr/README.md",
     "docs/features/_template/README.md",
     "docs/features/_template/feature.md",
     "tools/ci/tests/test_repo_skeleton.py",

@@ -8,10 +8,10 @@
 
 ## 合入
 
-- 变更只通过拉取请求进入 `main`，禁止直接推送。
-- 合并条件：CI 通过 + 另一名成员 1 个 approval；禁止自审自合。
+- 变更只通过拉取请求进入 `main`，禁止直接推送、force-push 与删除 `main`。
+- 不要求人类 approval。合并条件见 [ADR-0007](../adr/0007-automated-merge-policy.md)：同一最新 head SHA 上必过检查全绿、独立评审无阻塞、独立 QA 为 PASS，然后由 MyBot 代理 squash merge。新推送会使旧结果全部失效。改门禁的 PR 须先按 AG-09 清单逐项评审。评审与 QA 在开发频道发布带完整 40 位 head SHA 的裁决；合并前核对 SHA，并在 PR 上留下一条审计评论。SHA 缺失或不一致则不合并。
 - 门禁是硬失败。AG-09 在定义收紧之前保持警告级。
-- 分支保护由仓库所有者手动配置，见 [`CONTRIBUTING.md`](../../CONTRIBUTING.md)。代理不改仓库设置。
+- 分支保护与仓库合并设置见 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 与 ADR-0007。
 
 ## 禁止入库
 
@@ -28,4 +28,4 @@
 
 - Python ≥ 3.12，使用 uv 工作区。
 - Node ≥ 24.22.3。
-- 新 Python 代码暂用 pyright `strict`，见 [ADR-0006](../adr/0006-pyright-strict.md)。该 ADR 状态为**提议**，待仓库所有者在 pyright 与 mypy 之间作出决定。
+- 新 Python 代码使用 pyright `strict`，见 [ADR-0006](../adr/0006-pyright-strict.md)。

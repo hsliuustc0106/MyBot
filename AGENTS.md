@@ -21,6 +21,7 @@
 
 ## 合入方式
 
-- 只通过拉取请求进入 `main`，禁止直接推送。
-- 需要 CI 通过，以及另一名成员的 1 个 approval；禁止自审自合。
-- 分支保护由仓库所有者在设置里手动打开，代理不得改仓库设置。
+- 只通过拉取请求进入 `main`，禁止直接推送、force-push 与删除 `main`。
+- 不要求人类 approval。MyBot 代理仅在 PR 最新 head SHA 同时满足以下条件时 squash merge：必过 GitHub Actions 全绿、独立评审代理无阻塞、独立 QA 代理 PASS。三项必须属于同一 head SHA；新推送后旧结果全部作废并须重跑。详见 [ADR-0007](docs/adr/0007-automated-merge-policy.md)。
+- 该规则适用于每一个 PR，包括改动闸门自身的 PR（工作流、archgate、分支保护、ADR-0007）。改门禁的 PR 在评审给出无阻塞之前，须按 AG-09 清单逐项核对。任一条件失败则阻止合并，并在新提交中修复后重跑闸门。
+- 合并由 MyBot 代理执行。评审与 QA 在开发频道发布带完整 40 位 head SHA 的裁决。合并前核对 CI 与两项裁决的 SHA，发一条 PR 审计评论，再以钉住的 expected head SHA squash merge。SHA 缺失或不一致则不合并。

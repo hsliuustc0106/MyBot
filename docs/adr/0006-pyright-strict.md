@@ -1,18 +1,18 @@
 # ADR-0006：类型检查使用 pyright，并对新代码启用 strict
 
-- 状态：提议（待仓库所有者决定；#2 将类型检查器列为开放问题）
+- 状态：已接受（仓库所有者 2026-12-25 决定）
 - 日期：2026-12-25
 - 切片：S0
 
 ## 背景
 
-切片 issue 将「类型检查用 pyright 还是 mypy」列为开放问题。PR 1 需要选定一种检查器，以便根 `pyproject.toml` 与最小 CI 能跑通。
+切片 issue 曾将「类型检查用 pyright 还是 mypy」列为开放问题。PR 1 需要一种检查器，以便根 `pyproject.toml` 与最小 CI 能跑通。仓库所有者于 2026-12-25 决定采用 pyright strict。
 
 ## 决策
 
 - 类型检查使用 **pyright**。
 - 对本仓库新代码使用 `typeCheckingMode = "strict"`。
-- 未发现必须改用 mypy 的具体原因：当前没有既有类型注释或 mypy 插件依赖；pyright 的 strict 模式能在组件出现之前就把未标注与可选值问题变成硬失败。
+- 当前没有既有类型注释或 mypy 插件依赖；pyright 的 strict 模式能在组件出现之前就把未标注与可选值问题变成硬失败。
 
 ## 后果
 

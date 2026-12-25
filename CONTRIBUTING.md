@@ -23,40 +23,52 @@ uv run pytest
 ```
 
 4. 打开指向 `main` 的拉取请求，说明做了什么、如何验证、有何偏离与未决问题。
-5. 等待 CI 通过，并获得另一名成员的批准后再合并。
+5. 等待该 PR 最新 head 上的闸门全部满足后再合并，规则见 [ADR-0007](docs/adr/0007-automated-merge-policy.md)。
 
 禁止向 `main` 直接推送。禁止把密钥、令牌、`DSH_HOME` 或日志加入提交。
 
-## 评审
+## 合并
 
-- 两人团队：合并需要 **1 个 approval**，且批准人不能是 PR 作者（禁止自审自合）。
-- 门禁失败必须先修复，不能靠跳过检查合并。
-- 评审关注：是否越出切片范围、是否削弱门禁、是否引入密钥或日志、文档是否与决策一致。
+仓库目前只有一名人类维护者，不要求人类 approval。MyBot 代理仅在 PR **最新 head SHA** 同时满足以下条件时做 squash merge：
 
-## 分支保护（仓库所有者手动设置）
+1. 全部必过的 GitHub Actions 检查为绿色；
+2. 独立评审代理报告无阻塞问题；
+3. 独立 QA 代理报告 PASS。
 
-以下为**预期设置**，由仓库管理员在 GitHub 设置中手动应用。本仓库的自动化与文档**不会**改这些设置。
+这三项必须指向同一个 head SHA。任何新推送都会使此前全部结果失效，三道闸必须在新 head 上重跑。该规则适用于每一个 PR，包括改动工作流、archgate 规则、分支保护或 ADR-0007 自身的 PR。对这类改门禁的 PR，评审在报告无阻塞之前，必须按 AG-09 降级/削弱清单逐项核对。任一条件失败则阻止合并，并在新提交中修复；新提交会重新跑全部闸门。
+
+合并由 MyBot 代理执行，不由工作流执行。评审代理与 QA 代理各自在 MyBot 开发频道发布裁决，并写明完整的 40 位 head SHA。合并前，MyBot 代理确认 CI、评审裁决与 QA 裁决都指向当前完整 head SHA，然后在 PR 上发布一条审计评论（SHA、CI 运行链接、无阻塞 / PASS），再以钉住的 expected head SHA 做 squash merge。裁决缺失或 SHA 不一致则不合并。
+
+评审关注：是否越出切片范围、是否削弱门禁、是否引入密钥或日志、文档是否与决策一致。门禁失败必须先修复，不能靠跳过检查合并。
+
+## 分支保护与仓库设置
+
+以下设置与 [ADR-0007](docs/adr/0007-automated-merge-policy.md) 一致。
 
 对 `main`：
 
 | 项 | 预期值 |
 | --- | --- |
 | Require a pull request before merging | 开启 |
-| Required approvals | 1 |
-| Dismiss stale approvals | 建议开启 |
-| Require review from Code Owners | 不要求（两人团队用 1 个 approval 即可） |
-| Restrict who can push | 开启；禁止直接推送 |
-| Require status checks to pass | 开启；至少包含本仓库 PR 工作流中的检查 |
-| Require branches to be up to date | 建议开启 |
-| Do not allow bypassing the above settings | 开启 |
+| Required approvals | 0 |
+| Require status checks to pass | 开启；必过检查为 `pr.yml` 作业的检查名 |
+| Require branches to be up to date | 开启 |
 | Allow force pushes | 关闭 |
 | Allow deletions | 关闭 |
-| 自审自合 | 禁止：作者不能批准自己的 PR；管理员同样遵守 |
+| 直接推送 | 禁止 |
 
-在分支保护生效前，协作者仍须按上表自律：只通过 PR 合入，且不合并自己的 PR。
+仓库合并设置：
+
+| 项 | 预期值 |
+| --- | --- |
+| Allow squash merge | 开启 |
+| Allow auto-merge | 开启 |
+| Automatically delete head branches | 开启 |
+
+在分支保护生效前，仍须按上表自律：只通过 PR 合入，且仅在三道闸都通过后合并。
 
 ## 文档
 
-- 架构决策写入 `docs/adr/`，先复制 [`docs/adr/template.md`](docs/adr/template.md)。
+- 架构决策写入 `docs/adr/`，先复制 [`docs/adr/template.md`](docs/adr/template.md)。索引见 [`docs/adr/README.md`](docs/adr/README.md)。
 - 功能说明复制 [`docs/features/_template/`](docs/features/_template/)。
 - 协议类约束放在 `docs/protocols/`，保持精简，避免与 ADR 重复长篇叙述。

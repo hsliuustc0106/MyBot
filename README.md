@@ -12,7 +12,7 @@ PR 1 只落地根文件与文档骨架。`components/*`、契约内容、archgat
 
 - Python ≥ 3.12，依赖与虚拟环境由 [uv](https://docs.astral.sh/uv/) 管理
 - Node ≥ 24.22.3（见 `.node-version`；DSH 的 `engines` 要求，S3 起使用）
-- 类型检查：暂用 pyright（对新代码 `strict`）；最终选型见提议中的 ADR-0006
+- 类型检查：pyright（对新代码 `strict`），见 ADR-0006
 
 ## 本机检查
 
@@ -30,12 +30,12 @@ uv run pytest
 - 代理协作：[`AGENTS.md`](AGENTS.md)
 - 贡献与评审：[`CONTRIBUTING.md`](CONTRIBUTING.md)
 - 工作规则、测试、持久化与 harness 约束：[`docs/protocols/`](docs/protocols/)
-- 架构决策：[`docs/adr/`](docs/adr/)
+- 架构决策：[`docs/adr/`](docs/adr/)（索引 [`docs/adr/README.md`](docs/adr/README.md)）
 - 功能说明模板：[`docs/features/_template/`](docs/features/_template/)
 
 ## 公开仓库注意
 
-不得提交任何密钥、令牌、`DSH_HOME` 或日志。变更只通过拉取请求进入 `main`，禁止直接推送。
+不得提交任何密钥、令牌、`DSH_HOME` 或日志。变更只通过拉取请求进入 `main`，禁止直接推送。合并规则见 [ADR-0007](docs/adr/0007-automated-merge-policy.md)。
 
 ## 许可证
 
