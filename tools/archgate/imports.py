@@ -16,6 +16,7 @@ _BUILTINS = "builtins"
 _IMPORT_MODULE = "import_module"
 _DUNDER_IMPORT = "__import__"
 _DYNAMIC_FUNCS = frozenset({_IMPORT_MODULE, _DUNDER_IMPORT})
+_REFLECTION_IMPORT_ROOTS = ("importlib", "sys", "builtins")
 _UTIL_LOADERS = frozenset(
     {
         "find_spec",
@@ -34,6 +35,21 @@ _MACHINERY_LOADERS = frozenset(
         "BuiltinImporter",
         "FrozenImporter",
         "ModuleSpec",
+        "FileFinder",
+    }
+)
+_FIND_SPEC = "find_spec"
+_BUILTINS_DICT_ATTRS = frozenset(
+    {
+        "items",
+        "keys",
+        "values",
+        "copy",
+        "update",
+        "clear",
+        "pop",
+        "popitem",
+        "setdefault",
     }
 )
 _LOADER_FUNCS = _UTIL_LOADERS | _MACHINERY_LOADERS | frozenset({"find_spec"})
@@ -66,8 +82,10 @@ class _Bindings:
     loader_names: set[str]
     builtins_names: set[str]
     dynamic_names: set[str]
+    dunder_import_names: set[str]
     tainted_names: set[str]
     mapping_names: set[str]
+    builtins_mapping_names: set[str]
     getattr_names: set[str]
 
 
@@ -191,8 +209,10 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
         loader_names=set(),
         builtins_names=set(),
         dynamic_names=set(_DYNAMIC_FUNCS),
+        dunder_import_names={_DUNDER_IMPORT},
         tainted_names=set(),
         mapping_names=set(),
+        builtins_mapping_names=set(),
         getattr_names={"getattr"},
     )
     assignments: list[tuple[str, ast.expr]] = []
@@ -245,9 +265,12 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
             for alias in node.names:
                 if alias.name == "*":
                     bindings.dynamic_names.add(_DUNDER_IMPORT)
+                    bindings.dunder_import_names.add(_DUNDER_IMPORT)
                     continue
                 if alias.name == _DUNDER_IMPORT:
-                    bindings.dynamic_names.add(alias.asname or alias.name)
+                    bound_import = alias.asname or alias.name
+                    bindings.dynamic_names.add(bound_import)
+                    bindings.dunder_import_names.add(bound_import)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name):
@@ -285,8 +308,20 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
             elif _is_namespace_mapping(value, bindings) and name not in bindings.mapping_names:
                 bindings.mapping_names.add(name)
                 changed = True
+            if (
+                _is_builtins_mapping_source(value, bindings)
+                and name not in bindings.builtins_mapping_names
+            ):
+                bindings.builtins_mapping_names.add(name)
+                changed = True
             elif _is_getattr_value(value, bindings) and name not in bindings.getattr_names:
                 bindings.getattr_names.add(name)
+                changed = True
+            if (
+                _is_dunder_import_value(value, bindings)
+                and name not in bindings.dunder_import_names
+            ):
+                bindings.dunder_import_names.add(name)
                 changed = True
 
     for name, value in assignments:
@@ -462,6 +497,14 @@ def _dynamic_import_ref(node: ast.Call, bindings: _Bindings) -> ImportRef | None
                 dynamic=True,
                 unresolved_dynamic=True,
             )
+        if _is_dunder_import_call(node, bindings) and _is_reflection_import_name(resolved):
+            return ImportRef(
+                module="",
+                names=(),
+                lineno=node.lineno,
+                dynamic=True,
+                unresolved_dynamic=True,
+            )
         fromlist, unresolved = _fromlist_names(node)
         if unresolved:
             return ImportRef(
@@ -509,6 +552,44 @@ def _callee_kind(func: ast.expr, bindings: _Bindings) -> str | None:
     if lookup_kind is not None:
         return lookup_kind
     return None
+
+
+def _is_reflection_import_name(name: str) -> bool:
+    module = normalize_module(name)
+    return any(module == root or module.startswith(f"{root}.") for root in _REFLECTION_IMPORT_ROOTS)
+
+
+def _is_dunder_import_call(node: ast.Call, bindings: _Bindings) -> bool:
+    return _is_dunder_import_value(node.func, bindings)
+
+
+def _is_dunder_import_value(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in bindings.dunder_import_names
+    if isinstance(node, ast.Attribute):
+        if node.attr == "__call__":
+            return _is_dunder_import_value(node.value, bindings)
+        return node.attr == _DUNDER_IMPORT
+    if isinstance(node, ast.Call) and _is_getattr_call(node, bindings) and len(node.args) >= 2:
+        attr = node.args[1]
+        return isinstance(attr, ast.Constant) and attr.value == _DUNDER_IMPORT
+    return _lookup_dunder_import(node, bindings)
+
+
+def _lookup_dunder_import(node: ast.expr, bindings: _Bindings) -> bool:
+    key: ast.expr | None = None
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and node.args
+    ):
+        key = node.args[0]
+    if not isinstance(key, ast.Constant) or key.value != _DUNDER_IMPORT:
+        return False
+    return _lookup_dynamic_kind(node, bindings) == "dynamic"
 
 
 def _value_leak_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
@@ -648,7 +729,7 @@ def _loader_refs(
     seen: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _is_loader_callee(node.func, bindings):
-            refs.append(_loader_call_ref(node, packages))
+            refs.append(_loader_call_ref(node, packages, bindings))
             continue
         if not isinstance(node, ast.expr) or not _is_loader_value(node, bindings):
             continue
@@ -693,7 +774,19 @@ def _is_loader_value(node: ast.expr, bindings: _Bindings) -> bool:
     )
 
 
-def _loader_call_ref(node: ast.Call, packages: _PkgTable) -> ImportRef:
+def _loader_call_ref(
+    node: ast.Call,
+    packages: _PkgTable,
+    bindings: _Bindings,
+) -> ImportRef:
+    if not _is_conditional_find_spec_call(node, bindings):
+        return ImportRef(
+            module="",
+            names=(),
+            lineno=node.lineno,
+            dynamic=True,
+            unresolved_dynamic=True,
+        )
     target = _loader_target_name(node)
     if target is None:
         return ImportRef(
@@ -720,6 +813,15 @@ def _loader_call_ref(node: ast.Call, packages: _PkgTable) -> ImportRef:
     )
 
 
+def _is_conditional_find_spec_call(node: ast.Call, bindings: _Bindings) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == _FIND_SPEC
+    if not isinstance(func, ast.Attribute) or func.attr != _FIND_SPEC:
+        return False
+    return _is_util_expr(func.value, bindings) or _is_importlib_expr(func.value, bindings)
+
+
 def _loader_target_name(node: ast.Call) -> str | None:
     func = node.func
     kind = None
@@ -727,7 +829,7 @@ def _loader_target_name(node: ast.Call) -> str | None:
         kind = func.id
     elif isinstance(func, ast.Attribute):
         kind = func.attr
-    if kind in {"LazyLoader", "module_from_spec", "PathFinder", "ModuleSpec"}:
+    if kind in {"LazyLoader", "module_from_spec", "PathFinder", "ModuleSpec", "FileFinder"}:
         return None
     value: ast.expr | None = None
     if node.args:
@@ -791,14 +893,14 @@ def _is_direct_handle_attr(
 
 
 def _expr_locally_shadowed(node: ast.expr, packages: _PkgTable) -> bool:
-    return isinstance(node, ast.Name) and packages.is_local_name(node, node.id)
+    return isinstance(node, ast.Name) and packages.is_param_name(node, node.id)
 
 
 def _is_proven_sys_name(node: ast.expr, packages: _PkgTable) -> bool:
     return (
         isinstance(node, ast.Name)
         and node.id in packages.sys_names
-        and not packages.is_local_name(node, node.id)
+        and not packages.is_param_name(node, node.id)
     )
 
 
@@ -942,6 +1044,7 @@ class _PkgTable:
         self.module: dict[str, str] = {}
         self.scoped: dict[int, dict[str, str]] = {}
         self.locals: dict[int, set[str]] = {}
+        self.params: dict[int, set[str]] = {}
         self.globals: dict[int, set[str]] = {}
         self.nonlocals: dict[int, set[str]] = {}
         self.parent: dict[int, int | None] = {}
@@ -1019,6 +1122,13 @@ class _PkgTable:
         local_names = self.locals.get(scope_id)
         return local_names is not None and name in local_names
 
+    def is_param_name(self, node: ast.AST, name: str) -> bool:
+        scope_id = self.node_scope.get(id(node))
+        if scope_id is None:
+            return False
+        param_names = self.params.get(scope_id)
+        return param_names is not None and name in param_names
+
 
 def _package_bindings(
     tree: ast.AST,
@@ -1085,6 +1195,7 @@ def _index_scopes(tree: ast.AST, table: _PkgTable) -> None:
             table.globals[next_scope] = declared_global
             table.nonlocals[next_scope] = declared_nonlocal
             table.locals[next_scope] = _scope_locals(node) - declared_global - declared_nonlocal
+            table.params[next_scope] = _scope_params(node) - declared_global - declared_nonlocal
         for child in ast.iter_child_nodes(node):
             visit(child, next_scope if isinstance(node, _SCOPE_NODES) else scope_id)
 
@@ -1098,6 +1209,20 @@ def _scope_decl(node: ast.AST, kind: type[ast.Global] | type[ast.Nonlocal]) -> s
     for child in _scope_nodes(node):
         if isinstance(child, kind):
             names.update(child.names)
+    return names
+
+
+def _scope_params(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return names
+    args = node.args
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        names.add(arg.arg)
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
     return names
 
 
@@ -1694,7 +1819,10 @@ def _sensitive_leak_refs(
                 module_escape=True,
             )
         )
-    return leaked
+    if not leaked:
+        return leaked
+    first = min(leaked, key=lambda ref: ref.lineno)
+    return [first]
 
 
 def _is_sensitive_expr(
@@ -1710,7 +1838,7 @@ def _is_sensitive_expr(
         bound = packages.lookup(node, node.id)
         if bound is not None and _is_component_binding(bound, packages):
             return True
-        shadowed = packages.is_local_name(node, node.id)
+        shadowed = packages.is_param_name(node, node.id)
         if not shadowed and (node.id in sys_names or node.id in sys_modules_names):
             return True
         if not shadowed and (
@@ -2100,6 +2228,7 @@ _BUILTINS_GUARDED = frozenset(
 
 def _builtins_access_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
     refs: list[ImportRef] = []
+    parents = _parent_map(tree)
     for node in ast.walk(tree):
         guarded = False
         lineno = getattr(node, "lineno", 0)
@@ -2122,6 +2251,16 @@ def _builtins_access_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]
             guarded = _guarded_mapping_key(node.slice)
         elif isinstance(node, ast.Call) and _is_builtins_mapping_get(node, bindings):
             guarded = _guarded_mapping_key(node.args[0]) if node.args else True
+        elif isinstance(node, ast.expr) and _is_builtins_dict_expr(node, bindings):
+            guarded = not _allowed_builtins_dict_use(node, parents.get(node), parents)
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in _BUILTINS_DICT_ATTRS
+            and node.attr != "get"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "__builtins__"
+        ):
+            guarded = True
         if guarded:
             refs.append(
                 ImportRef(
@@ -2157,6 +2296,47 @@ def _is_builtins_mapping(node: ast.expr, bindings: _Bindings) -> bool:
         and bool(node.args)
         and _is_builtins_expr(node.args[0], bindings)
     )
+
+
+def _is_builtins_mapping_source(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.builtins_mapping_names:
+        return True
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_builtins_expr(node.value, bindings)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "vars"
+        and bool(node.args)
+        and _is_builtins_expr(node.args[0], bindings)
+    )
+
+
+def _is_builtins_dict_expr(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.builtins_mapping_names:
+        return True
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_builtins_expr(node.value, bindings)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "vars"
+        and bool(node.args)
+        and _is_builtins_expr(node.args[0], bindings)
+    )
+
+
+def _allowed_builtins_dict_use(
+    node: ast.expr,
+    parent: ast.AST | None,
+    parents: dict[ast.AST, ast.AST],
+) -> bool:
+    if isinstance(parent, ast.Subscript) and parent.value is node:
+        return True
+    if isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == "get":
+        call = parents.get(parent)
+        return isinstance(call, ast.Call) and call.func is parent
+    return isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
 
 
 def _is_builtins_mapping_get(node: ast.Call, bindings: _Bindings) -> bool:

@@ -33,6 +33,7 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag02_positive_shadow_sys",
     "ag02_positive_shadow_builtins",
     "ag02_positive_sys_handles",
+    "ag02_positive_dunder_import_json",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -158,6 +159,32 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_os_sys_modules", "AG-02"),
     ("ag02_negative_typing_sys_modules", "AG-02"),
     ("ag02_negative_os_sys_alias", "AG-02"),
+    ("ag02_negative_inspect_sys_modules", "AG-02"),
+    ("ag02_negative_logging_sys_modules", "AG-02"),
+    ("ag02_negative_importlib_sys_modules", "AG-02"),
+    ("ag02_negative_os_sys_modules_get", "AG-02"),
+    ("ag02_negative_os_sys_bind_modules", "AG-02"),
+    ("ag02_negative_dunder_import_util_find_spec", "AG-02"),
+    ("ag02_negative_dunder_import_importlib", "AG-02"),
+    ("ag02_negative_dunder_import_sys", "AG-02"),
+    ("ag02_negative_dunder_import_builtins", "AG-02"),
+    ("ag02_negative_dunder_import_nonliteral", "AG-02"),
+    ("ag02_negative_remember_module", "AG-02"),
+    ("ag02_negative_source_file_loader", "AG-02"),
+    ("ag02_negative_spec_from_file_location", "AG-02"),
+    ("ag02_negative_sourceless_loader", "AG-02"),
+    ("ag02_negative_extension_loader", "AG-02"),
+    ("ag02_negative_spec_from_loader", "AG-02"),
+    ("ag02_negative_module_from_spec", "AG-02"),
+    ("ag02_negative_pathfinder_find_spec_json", "AG-02"),
+    ("ag02_negative_file_finder", "AG-02"),
+    ("ag02_negative_local_sys_modules_alias", "AG-02"),
+    ("ag02_negative_local_sys_alias", "AG-02"),
+    ("ag02_negative_local_importlib_alias", "AG-02"),
+    ("ag02_negative_local_builtins_alias", "AG-02"),
+    ("ag02_negative_builtins_dict_items", "AG-02"),
+    ("ag02_negative_builtins_vars_items", "AG-02"),
+    ("ag02_negative_dunder_builtins_dict_items", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -316,11 +343,12 @@ def test_ag06_does_not_skip_unknown_negative_prefix(tmp_path: Path) -> None:
 
 
 def test_component_module_escape_reports_once(tmp_path: Path) -> None:
-    root = _materialize_fixture("ag02_negative_passthrough_module", tmp_path)
-    completed = run_archgate(root)
-    assert completed.returncode != 0
-    assert "组件模块对象作为值流出" in completed.stdout
-    assert "AG-03" not in completed.stdout
+    for name in ("ag02_negative_passthrough_module", "ag02_negative_remember_module"):
+        root = _materialize_fixture(name, tmp_path)
+        completed = run_archgate(root)
+        assert completed.returncode != 0, name
+        assert completed.stdout.count("组件模块对象作为值流出") == 1, completed.stdout
+        assert "AG-03" not in completed.stdout
 
 
 def test_every_negative_fixture_dir_is_rejected(tmp_path: Path) -> None:
