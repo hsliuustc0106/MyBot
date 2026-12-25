@@ -182,6 +182,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_name_loader_refs(tree, root, loaders, path))
     refs.extend(_name_loader_handle_refs(tree, bindings, packages, loaders))
     refs.extend(_non_name_handle_assign_refs(tree, bindings, packages, loaders))
+    refs.extend(_dunder_globals_refs(tree))
     return ParseResult(refs=tuple(refs))
 
 
@@ -2865,6 +2866,7 @@ _PKGUTIL_NAME_FUNCS = frozenset({"resolve_name", "get_loader", "find_loader"})
 _PKGUTIL_PATH_FUNCS = frozenset({"iter_modules", "walk_packages"})
 _MOCK_PATCH_FUNCS = frozenset({"patch"})
 _MOCK_PATCH_ATTRS = frozenset({"object", "dict", "multiple"})
+_MOCK_PATCH_HANDLE_ATTRS = _MOCK_PATCH_ATTRS | frozenset({"stopall"})
 _PYDOC_FUNCS = frozenset({"locate", "safeimport", "resolve", "render_doc", "importfile"})
 _RESOURCES_FUNCS = frozenset(
     {
@@ -3552,6 +3554,11 @@ def _name_loader_handle_refs(
         ):
             _fail(node)
             continue
+        if isinstance(node, ast.Attribute) and _is_patch_attr_handle(node, loaders):
+            parent = parents.get(node)
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                _fail(node)
+            continue
         if not isinstance(node, ast.expr):
             continue
         is_module = _is_name_loader_module_handle(node, loaders, packages)
@@ -3598,7 +3605,23 @@ def _allowed_loader_func_attr(
 ) -> bool:
     if not _is_patch_func_handle(node, loaders):
         return False
-    return attr in {"object", "dict", "multiple", "stopall"}
+    return attr in _MOCK_PATCH_HANDLE_ATTRS
+
+
+def _is_patch_attr_handle(node: ast.expr, loaders: _NameLoaders) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in _MOCK_PATCH_HANDLE_ATTRS
+        and _is_patch_func_handle(node.value, loaders)
+    )
+
+
+def _dunder_globals_refs(tree: ast.AST) -> list[ImportRef]:
+    return [
+        _unresolved_ref(node.lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "__globals__"
+    ]
 
 
 def _is_patch_func_handle(node: ast.expr, loaders: _NameLoaders) -> bool:
