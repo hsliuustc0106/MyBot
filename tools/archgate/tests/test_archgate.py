@@ -39,8 +39,11 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag04_negative_bracket", "AG-04"),
     ("ag05_negative", "AG-05"),
     ("ag05_negative_dot_root", "AG-05"),
+    ("ag05_negative_root_conftest", "AG-05"),
     ("ag06_negative", "AG-06"),
     ("ag06_negative_case", "AG-06"),
+    ("ag06_negative_dsh", "AG-06"),
+    ("ag06_negative_oversize", "AG-06"),
 )
 
 
