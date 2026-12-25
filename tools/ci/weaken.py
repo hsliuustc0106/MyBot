@@ -59,10 +59,12 @@ PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
 PYRIGHT_DOWNGRADE_VALUES: frozenset[str] = frozenset(
     {"false", "none", "warning", "information", "hint"}
 )
-PYRIGHT_HEADER_RE = re.compile(
-    r"^\s*#\s*pyright:\s*(basic|standard|off)\b",
+PYRIGHT_FILE_COMMENT_RE = re.compile(
+    r"^\s*#\s*pyright:\s*(.*?)\s*$",
     re.IGNORECASE,
 )
+PYRIGHT_MODE_DOWNGRADES: frozenset[str] = frozenset({"basic", "standard", "off"})
+PYRIGHT_RULE_OK_VALUES: frozenset[str] = frozenset({"true", "error"})
 TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
 PYRIGHT_IGNORE_RE = re.compile(r"#\s*pyright:\s*ignore\b")
 RUFF_NOQA_RE = re.compile(r"#\s*(?:ruff:\s*)?noqa\b")
@@ -556,7 +558,7 @@ def _document_jobs(document: dict[str, object]) -> list[tuple[str, dict[str, obj
     jobs: list[tuple[str, dict[str, object]]] = []
     for job_id, raw_job in as_mapping(document.get("jobs")).items():
         job = as_mapping(raw_job)
-        display = as_optional_str(job.get("name")) or job_id
+        display = _job_display_name(job, job_id)
         jobs.append((display, job))
     return jobs
 
@@ -872,13 +874,18 @@ def _pyright_weakening_signals(config: dict[str, object], prefix: str = "") -> s
 
 def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
     findings: list[Finding] = []
-    base_headers = _pyright_header_files(base)
-    head_headers = _pyright_header_files(head)
-    for relative in sorted(head_headers - base_headers):
+    base_comments = _pyright_file_comment_downgrades(base)
+    head_comments = _pyright_file_comment_downgrades(head)
+    for relative in sorted(head_comments):
+        previous = base_comments.get(relative, frozenset())
+        new_signals = sorted(head_comments[relative] - previous)
+        if not new_signals:
+            continue
         findings.append(
             Finding(
                 "pyright-downgrade",
-                f"新增低于 strict 的 pyright 文件头：{relative}",
+                "新增或修改了削弱的 pyright 文件级注释："
+                f"{relative}（{', '.join(new_signals)}）",
             )
         )
     findings.extend(
@@ -1192,7 +1199,7 @@ def _parse_workflow_jobs(workflow: str, text: str) -> dict[str, WorkflowJob]:
     jobs: dict[str, WorkflowJob] = {}
     for job_id, raw_job in jobs_table.items():
         job = as_mapping(raw_job)
-        display = as_optional_str(job.get("name")) or job_id
+        display = _job_display_name(job, job_id)
         steps: list[WorkflowStep] = []
         for index, raw_step in enumerate(as_list(job.get("steps"))):
             step = as_mapping(raw_step)
@@ -1565,19 +1572,70 @@ def _pyright_rule_value(value: object) -> str:
     return "error"
 
 
-def _pyright_header_files(repo_root: Path) -> set[str]:
-    found: set[str] = set()
+def _job_display_name(job: dict[str, object], job_id: str) -> str:
+    raw = as_optional_str(job.get("name")) or job_id
+    stripped = raw.strip()
+    return stripped if stripped else job_id
+
+
+def _pyright_file_comment_downgrades(repo_root: Path) -> dict[str, frozenset[str]]:
+    found: dict[str, frozenset[str]] = {}
     for path in _iter_python_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        # Pyright recognizes a file-level `# pyright:` directive on its own line
-        # anywhere in the file, not only in the first few lines.
-        if any(PYRIGHT_HEADER_RE.search(line) for line in lines):
-            found.add(relative)
+        signals = _own_line_pyright_downgrades(text)
+        if signals:
+            found[relative] = signals
     return found
+
+
+def _own_line_pyright_downgrades(text: str) -> frozenset[str]:
+    # Pyright recognizes a file-level `# pyright:` directive on its own line
+    # anywhere in the file, not only in the first few lines.
+    signals: set[str] = set()
+    for line in text.splitlines():
+        match = PYRIGHT_FILE_COMMENT_RE.match(line)
+        if match is None:
+            continue
+        payload = match.group(1).strip()
+        if not payload:
+            continue
+        for raw_part in payload.split(","):
+            part = raw_part.strip()
+            if part.lower().startswith("ignore"):
+                continue
+            signal = _pyright_comment_part_downgrade(part)
+            if signal is not None:
+                signals.add(signal)
+    return frozenset(signals)
+
+
+def _pyright_comment_part_downgrade(raw_part: str) -> str | None:
+    part = raw_part.strip()
+    if not part:
+        return None
+    if "=" in part:
+        name, value = part.split("=", 1)
+        name_key = name.strip().lower()
+        value_key = value.strip().lower()
+        if not name_key or not value_key:
+            return f"{name_key or part.lower()}={value_key}"
+        if name_key == "typecheckingmode":
+            if value_key != "strict":
+                return f"typecheckingmode={value_key}"
+            return None
+        if value_key in PYRIGHT_RULE_OK_VALUES:
+            return None
+        return f"{name_key}={value_key}"
+    token = part.lower()
+    if token == "strict":
+        return None
+    if token in PYRIGHT_MODE_DOWNGRADES:
+        return token
+    return token
 
 
 def _new_comment_findings(

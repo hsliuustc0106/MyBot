@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from tools.ci.weaken import compare_trees, format_report, is_protected_path
 
 BASE_PYPROJECT = """
@@ -1274,4 +1275,103 @@ def test_nested_conftest_collect_ignore_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert any(finding.rule == "conftest-hooks" for finding in report.findings)
+
+
+@pytest.mark.parametrize(
+    ("relative", "content"),
+    [
+        (
+            "tools/ci/weaken.py",
+            '# pyright: reportAssignmentType=false\nz: int = "a"\n',
+        ),
+        (
+            "tools/ci/weaken.py",
+            '# pyright: reportAssignmentType = false\nz: int = "a"\n',
+        ),
+        (
+            "tools/ci/weaken.py",
+            'VALUE = 1\n# pyright: reportAssignmentType=false\nz: int = "a"\n',
+        ),
+        (
+            "tools/ci/tests/test_sample.py",
+            "# pyright: reportAssignmentType=none\n" + BASE_TEST,
+        ),
+        (
+            "tools/ci/tests/test_sample.py",
+            "# pyright: reportAssignmentType=information\n" + BASE_TEST,
+        ),
+        (
+            "tools/ci/tests/test_sample.py",
+            "# pyright: reportAssignmentType=warning\n" + BASE_TEST,
+        ),
+        (
+            "tools/ci/tests/test_sample.py",
+            "# pyright: strict, reportAssignmentType=false\n" + BASE_TEST,
+        ),
+        (
+            "tools/ci/tests/test_sample.py",
+            "# pyright: reportUnusedImport = none, reportAssignmentType = warning\n"
+            + BASE_TEST,
+        ),
+    ],
+)
+def test_pyright_file_rule_override_fails(
+    tmp_path: Path, relative: str, content: str
+) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, relative, content)
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_pyright_strict_file_comment_passes(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "# pyright: strict\n" + BASE_TEST,
+    )
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert not any(finding.rule == "pyright-downgrade" for finding in report.findings)
+    assert report.failed is False
+
+
+def test_changed_pyright_file_comment_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        base,
+        "tools/ci/tests/test_sample.py",
+        "# pyright: strict\n" + BASE_TEST,
+    )
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "# pyright: reportAssignmentType=false\n" + BASE_TEST,
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_shadow_required_check_trailing_whitespace_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/shadow.yml",
+        """
+name: shadow
+on:
+  pull_request:
+jobs:
+  fake:
+    name: "ruff, pyright, pytest "
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+""".lstrip(),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "shadow-check" for finding in report.findings)
 
