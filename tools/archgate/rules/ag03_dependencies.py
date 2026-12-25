@@ -78,7 +78,7 @@ def _actual_dependencies(
             if not ref.module:
                 continue
             top = top_level_module(ref.module)
-            if top == own_name or is_stdlib(ref.module):
+            if top in {own_name, "components"} or is_stdlib(ref.module):
                 continue
             if top in component_names or top:
                 found.add(top)

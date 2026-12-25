@@ -14,6 +14,7 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "empty_repo",
     "ag01_positive",
     "ag02_positive",
+    "ag02_positive_components_public_api",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -56,6 +57,34 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_from_components_tools", "AG-02"),
     ("ag02_negative_import_components", "AG-02"),
     ("ag02_negative_dynamic_components", "AG-02"),
+    ("ag02_negative_relative_dynamic", "AG-02"),
+    ("ag02_negative_relative_dynamic_kw", "AG-02"),
+    ("ag02_negative_relative_dynamic_alias", "AG-02"),
+    ("ag03_negative_relative_dynamic", "AG-03"),
+    ("ag02_negative_copy_assign", "AG-02"),
+    ("ag02_negative_annotated_assign", "AG-02"),
+    ("ag02_negative_walrus_import", "AG-02"),
+    ("ag02_negative_unpack_import", "AG-02"),
+    ("ag02_negative_for_import", "AG-02"),
+    ("ag02_negative_with_import", "AG-02"),
+    ("ag02_negative_default_package", "AG-02"),
+    ("ag02_negative_vars_get_import_module", "AG-02"),
+    ("ag02_negative_dict_get_import_module", "AG-02"),
+    ("ag02_negative_vars_component_attr", "AG-02"),
+    ("ag02_negative_getattr_alias", "AG-02"),
+    ("ag02_negative_components_star", "AG-02"),
+    ("ag02_negative_sys_modules", "AG-02"),
+    ("ag02_negative_from_components_copy", "AG-02"),
+    ("ag02_negative_from_components_walrus", "AG-02"),
+    ("ag02_negative_from_components_unpack", "AG-02"),
+    ("ag02_negative_from_components_default", "AG-02"),
+    ("ag02_negative_from_components_list", "AG-02"),
+    ("ag02_negative_from_components_dict", "AG-02"),
+    ("ag02_negative_from_components_funcarg", "AG-02"),
+    ("ag02_negative_from_components_classattr", "AG-02"),
+    ("ag02_negative_components_alias", "AG-02"),
+    ("ag02_negative_getattr_components", "AG-02"),
+    ("ag02_negative_sys_modules_components", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -147,3 +176,12 @@ def test_ag06_scans_fixture_directory(tmp_path: Path) -> None:
     completed = run_archgate(tmp_path)
     assert completed.returncode != 0
     assert "AG-06" in completed.stdout
+
+
+def test_ag06_does_not_skip_unknown_negative_prefix(tmp_path: Path) -> None:
+    leak = tmp_path / "tools" / "archgate" / "fixtures" / "ag06_negative_stash" / "logs"
+    leak.mkdir(parents=True)
+    (leak / "app.log").write_text("leak\n", encoding="utf-8")
+    result = check_repo(tmp_path)
+    assert not result.ok
+    assert any(violation.rule_id == "AG-06" for violation in result.violations)

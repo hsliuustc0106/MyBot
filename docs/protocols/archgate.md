@@ -8,7 +8,7 @@ archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败
 uv run python -m tools.archgate
 ```
 
-可用 `--root` 指向夹具目录。`--root` 指向不存在的路径时必须失败。默认扫描真实仓库时，AG-01…AG-05 跳过 `tools/archgate/fixtures/` 中故意违规的夹具内容；AG-06 仍扫描该目录，但跳过 `ag06_negative*` 负例夹具自身。
+可用 `--root` 指向夹具目录。`--root` 指向不存在的路径时必须失败。默认扫描真实仓库时，AG-01…AG-05 跳过 `tools/archgate/fixtures/` 中故意违规的夹具内容；AG-06 仍扫描该目录，但只跳过已知的 `ag06_negative` 负例夹具目录，不按前缀跳过。
 
 ## 规则
 

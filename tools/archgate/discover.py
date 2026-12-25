@@ -126,6 +126,16 @@ def _load_component(root: Path, directory: Path) -> Component:
     return component
 
 
+_AG06_NEGATIVE_FIXTURES = frozenset(
+    {
+        "ag06_negative",
+        "ag06_negative_case",
+        "ag06_negative_dsh",
+        "ag06_negative_oversize",
+    }
+)
+
+
 def iter_fixture_files(root: Path) -> tuple[Path, ...]:
     fixture_root = fixture_tree(root)
     if not fixture_root.is_dir():
@@ -137,9 +147,9 @@ def iter_fixture_files(root: Path) -> tuple[Path, ...]:
             name
             for name in dirnames
             if name not in {"__pycache__", ".git"}
-            and not name.startswith("ag06_negative")
+            and name not in _AG06_NEGATIVE_FIXTURES
         ]
-        if current_path.name.startswith("ag06_negative"):
+        if current_path.name in _AG06_NEGATIVE_FIXTURES:
             dirnames[:] = []
             continue
         for filename in filenames:
