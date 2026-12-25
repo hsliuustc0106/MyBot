@@ -108,28 +108,6 @@ SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
 )
 REMOVED_TESTS_FILE = "tools/ci/removed-tests.txt"
-FILTER_FLAGS: frozenset[str] = frozenset(
-    {
-        "--deselect",
-        "-k",
-        "-m",
-        "--ignore",
-        "--ignore-glob",
-        "--lf",
-        "--ff",
-        "--sw",
-        "--last-failed",
-        "--failed-first",
-        "--stepwise",
-        "-o",
-        "--override-ini",
-        "-c",
-        "--config-file",
-        "--rootdir",
-        "--confcutdir",
-        "--noconftest",
-    }
-)
 PYTEST_SCOPE_KEYS: tuple[str, ...] = (
     "norecursedirs",
     "python_files",
@@ -498,15 +476,13 @@ def _check_pytest_ini_options_removed(base: Path, head: Path) -> list[Finding]:
 
 
 def _check_pytest_filter_args(base: Path, head: Path) -> list[Finding]:
-    base_filters = _pytest_filter_args(base)
-    head_filters = _pytest_filter_args(head)
-    added = sorted(head_filters - base_filters)
+    added = _added_disallowed_addopts_units(base, head)
     if added:
         source = _pytest_config_source_name(head) or "pytest 配置"
         return [
             Finding(
                 "pytest-filter-args",
-                f"pytest addopts 新增过滤参数（{source}）：" + ", ".join(added),
+                f"pytest addopts 新增未允许参数（{source}）：" + ", ".join(added),
             )
         ]
     return []
@@ -2416,52 +2392,72 @@ def _pytest_addopts(repo_root: Path) -> tuple[str, ...]:
         return tuple(raw.split())
 
 
-_ADDOPTS_LONG_REJECT: tuple[str, ...] = (
-    "--override-ini",
-    "--rootdir",
-    "--confcutdir",
-    "--noconftest",
-    "--ignore",
-    "--ignore-glob",
-    "--deselect",
-    "--config-file",
-)
+_ALLOWED_ADDOPTS_VERBOSITY_CHARS: frozenset[str] = frozenset("qv")
+_ALLOWED_ADDOPTS_VALUE_SHORT_CHARS: frozenset[str] = frozenset("rW")
 
 
-_DANGEROUS_SHORT_OPTION_CHARS: frozenset[str] = frozenset("ocpkm")
+def _classify_addopts_token(token: str, next_token: str | None) -> tuple[str, bool, bool]:
+    if token.startswith("--tb="):
+        return token, bool(token[5:]), False
+    if token == "--tb":
+        if next_token is None:
+            return token, False, False
+        return f"{token} {next_token}", True, True
+    if token.startswith("-") and not token.startswith("--") and token != "-":
+        return _classify_short_addopts_token(token, next_token)
+    return token, False, False
 
 
-def _short_option_cluster_dangerous(token: str) -> bool:
-    if not token.startswith("-") or token.startswith("--") or token == "-":
-        return False
+def _classify_short_addopts_token(token: str, next_token: str | None) -> tuple[str, bool, bool]:
+    cluster = token[1:]
+    if not cluster:
+        return token, False, False
     # pytest short-option clusters are scanned left to right. The first
     # value-taking option consumes the rest of the cluster as its value.
-    for char in token[1:]:
+    index = 0
+    while index < len(cluster):
+        char = cluster[index]
+        if char in _ALLOWED_ADDOPTS_VERBOSITY_CHARS:
+            index += 1
+            continue
+        if char in _ALLOWED_ADDOPTS_VALUE_SHORT_CHARS:
+            attached = cluster[index + 1 :]
+            if attached:
+                return token, True, False
+            if next_token is None:
+                return token, False, False
+            return f"{token} {next_token}", True, True
         if char in _VALUE_TAKING_SHORT_OPTION_CHARS:
-            return char in _DANGEROUS_SHORT_OPTION_CHARS
-        if char in _DANGEROUS_SHORT_OPTION_CHARS:
-            return True
-    return False
+            attached = cluster[index + 1 :]
+            if attached or next_token is None:
+                return token, False, False
+            return f"{token} {next_token}", False, True
+        return token, False, False
+    return token, True, False
 
 
-def _addopts_token_forbidden(token: str) -> bool:
-    if token.startswith("--"):
-        flag = token.split("=", 1)[0]
-        if flag in FILTER_FLAGS or token in FILTER_FLAGS:
-            return True
-        return any(token == name or token.startswith(name + "=") for name in _ADDOPTS_LONG_REJECT)
-    if _short_option_cluster_dangerous(token):
-        return True
-    flag = token.split("=", 1)[0]
-    return flag in FILTER_FLAGS or token in FILTER_FLAGS
+def _addopts_units(tokens: Sequence[str]) -> list[tuple[str, bool]]:
+    units: list[tuple[str, bool]] = []
+    index = 0
+    length = len(tokens)
+    while index < length:
+        token = tokens[index]
+        next_token = tokens[index + 1] if index + 1 < length else None
+        unit, allowed, consumed_next = _classify_addopts_token(token, next_token)
+        units.append((unit, allowed))
+        index += 2 if consumed_next else 1
+    return units
 
 
-def _pytest_filter_args(repo_root: Path) -> frozenset[str]:
-    found: set[str] = set()
-    for token in _pytest_addopts(repo_root):
-        if _addopts_token_forbidden(token):
-            found.add(token)
-    return frozenset(found)
+def _added_disallowed_addopts_units(base: Path, head: Path) -> list[str]:
+    base_counts = Counter(unit for unit, _allowed in _addopts_units(_pytest_addopts(base)))
+    seen: Counter[str] = Counter()
+    added: list[str] = []
+    for unit, allowed in _addopts_units(_pytest_addopts(head)):
+        seen[unit] += 1
+        if seen[unit] > base_counts[unit] and not allowed:
+            added.append(unit)
+    return added
 
 
 def _removed_test_ids(repo_root: Path) -> frozenset[str]:

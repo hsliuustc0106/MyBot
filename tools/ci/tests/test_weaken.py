@@ -2006,6 +2006,10 @@ def test_nested_dot_ignore_future_pattern_fails_closed(tmp_path: Path) -> None:
         '["-xoxfail_strict=false"]',
         '["-lcfoo.ini"]',
         '["-svpno:cacheprovider"]',
+        '["-q", "--co"]',
+        '["-q", "--collect-only"]',
+        '["-q", "--setup-plan"]',
+        '["-q", "--setup-only"]',
     ],
 )
 def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
@@ -2030,6 +2034,9 @@ def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
         '["-qrA"]',
         '["-q", "-W", "ignore::DeprecationWarning"]',
         '["-q", "--tb=short"]',
+        '["-q", "--tb", "short"]',
+        '["-qq"]',
+        '["-vv"]',
     ],
 )
 def test_safe_addopts_clusters_pass(tmp_path: Path, addopts: str) -> None:
