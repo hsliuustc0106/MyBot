@@ -26,6 +26,34 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag02_positive_jsonschema_arg",
     "ag02_positive_return_public_api",
     "ag02_positive_list_public_api",
+    "ag02_positive_print_json",
+    "ag02_positive_return_json",
+    "ag02_positive_inspect_getfile_os",
+    "ag02_positive_find_spec_json",
+    "ag02_positive_shadow_sys",
+    "ag02_positive_shadow_builtins",
+    "ag02_positive_sys_handles",
+    "ag02_positive_dunder_import_json",
+    "ag02_positive_ordinary_strings",
+    "ag02_positive_pkgutil_json",
+    "ag02_positive_mock_patch_json",
+    "ag02_positive_builtins_get_len",
+    "ag02_positive_unittest_alias_json",
+    "ag02_positive_self_modules_assign",
+    "ag02_positive_pydoc_locate_json",
+    "ag02_positive_resources_files_json",
+    "ag02_positive_help_shadow",
+    "ag02_positive_help_describe",
+    "ag02_positive_help_usage",
+    "ag02_positive_unittest_testcase",
+    "ag02_positive_argparse_help",
+    "ag02_positive_resources_files_own",
+    "ag02_positive_logging_dictconfig_literal",
+    "ag02_positive_docstring_internal",
+    "ag02_positive_bare_string_internal",
+    "ag02_positive_logger_internal",
+    "ag02_positive_print_internal",
+    "ag02_positive_valueerror_internal",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -126,6 +154,192 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_import_submodule", "AG-02"),
     ("ag02_negative_vars_components", "AG-02"),
     ("ag02_negative_vars_components_get", "AG-02"),
+    ("ag02_negative_sys_alias_modules", "AG-02"),
+    ("ag02_negative_passthrough_module", "AG-02"),
+    ("ag02_negative_varargs_module", "AG-02"),
+    ("ag02_negative_closure_module", "AG-02"),
+    ("ag02_negative_builtins_subscript", "AG-02"),
+    ("ag02_negative_from_builtins_exec", "AG-02"),
+    ("ag02_negative_from_builtins_eval", "AG-02"),
+    ("ag02_negative_builtins_alias_import", "AG-02"),
+    ("ag02_negative_globals_lookup", "AG-02"),
+    ("ag02_negative_locals_lookup", "AG-02"),
+    ("ag02_negative_vars_noarg", "AG-02"),
+    ("ag02_negative_global_assign", "AG-02"),
+    ("ag02_negative_find_spec", "AG-02"),
+    ("ag02_negative_find_spec_alias", "AG-02"),
+    ("ag02_negative_find_spec_from", "AG-02"),
+    ("ag02_negative_lazy_loader", "AG-02"),
+    ("ag02_negative_machinery_find_spec", "AG-02"),
+    ("ag02_negative_builtins_subscript_exec", "AG-02"),
+    ("ag02_negative_builtins_get_exec", "AG-02"),
+    ("ag02_negative_builtins_dict_exec", "AG-02"),
+    ("ag02_negative_builtins_getattr_exec", "AG-02"),
+    ("ag02_negative_builtins_vars_exec", "AG-02"),
+    ("ag02_negative_os_sys_modules", "AG-02"),
+    ("ag02_negative_typing_sys_modules", "AG-02"),
+    ("ag02_negative_os_sys_alias", "AG-02"),
+    ("ag02_negative_inspect_sys_modules", "AG-02"),
+    ("ag02_negative_logging_sys_modules", "AG-02"),
+    ("ag02_negative_importlib_sys_modules", "AG-02"),
+    ("ag02_negative_os_sys_modules_get", "AG-02"),
+    ("ag02_negative_os_sys_bind_modules", "AG-02"),
+    ("ag02_negative_dunder_import_util_find_spec", "AG-02"),
+    ("ag02_negative_dunder_import_importlib", "AG-02"),
+    ("ag02_negative_dunder_import_sys", "AG-02"),
+    ("ag02_negative_dunder_import_builtins", "AG-02"),
+    ("ag02_negative_dunder_import_nonliteral", "AG-02"),
+    ("ag02_negative_remember_module", "AG-02"),
+    ("ag02_negative_source_file_loader", "AG-02"),
+    ("ag02_negative_spec_from_file_location", "AG-02"),
+    ("ag02_negative_sourceless_loader", "AG-02"),
+    ("ag02_negative_extension_loader", "AG-02"),
+    ("ag02_negative_spec_from_loader", "AG-02"),
+    ("ag02_negative_module_from_spec", "AG-02"),
+    ("ag02_negative_pathfinder_find_spec_json", "AG-02"),
+    ("ag02_negative_file_finder", "AG-02"),
+    ("ag02_negative_local_sys_modules_alias", "AG-02"),
+    ("ag02_negative_local_sys_alias", "AG-02"),
+    ("ag02_negative_local_importlib_alias", "AG-02"),
+    ("ag02_negative_local_builtins_alias", "AG-02"),
+    ("ag02_negative_builtins_dict_items", "AG-02"),
+    ("ag02_negative_builtins_vars_items", "AG-02"),
+    ("ag02_negative_dunder_builtins_dict_items", "AG-02"),
+    ("ag02_negative_pkgutil_resolve_name", "AG-02"),
+    ("ag02_negative_pkgutil_resolve_alias", "AG-02"),
+    ("ag02_negative_pkgutil_resolve_from", "AG-02"),
+    ("ag02_negative_pkgutil_get_loader", "AG-02"),
+    ("ag02_negative_pkgutil_find_loader", "AG-02"),
+    ("ag02_negative_pkgutil_iter_modules", "AG-02"),
+    ("ag02_negative_pkgutil_walk_packages", "AG-02"),
+    ("ag02_negative_pkgutil_nonliteral", "AG-02"),
+    ("ag02_negative_runpy_run_module", "AG-02"),
+    ("ag02_negative_runpy_run_path", "AG-02"),
+    ("ag02_negative_runpy_alias", "AG-02"),
+    ("ag02_negative_runpy_from", "AG-02"),
+    ("ag02_negative_zipimport", "AG-02"),
+    ("ag02_negative_zipimport_from", "AG-02"),
+    ("ag02_negative_mock_patch", "AG-02"),
+    ("ag02_negative_mock_patch_from", "AG-02"),
+    ("ag02_negative_mock_patch_alias", "AG-02"),
+    ("ag02_negative_mock_patch_object", "AG-02"),
+    ("ag02_negative_mock_patch_dict", "AG-02"),
+    ("ag02_negative_mock_patch_multiple", "AG-02"),
+    ("ag02_negative_string_internal", "AG-02"),
+    ("ag02_negative_string_component_path", "AG-02"),
+    ("ag02_negative_string_assigned_call", "AG-02"),
+    ("ag02_negative_builtins_getitem", "AG-02"),
+    ("ag02_negative_builtins_alias_items", "AG-02"),
+    ("ag02_negative_builtins_attr_alias", "AG-02"),
+    ("ag02_negative_builtins_subscript_alias", "AG-02"),
+    ("ag02_negative_pkgutil_colon", "AG-02"),
+    ("ag02_negative_pkgutil_colon_private", "AG-02"),
+    ("ag02_negative_sys_attr_assign", "AG-02"),
+    ("ag02_negative_dunder_import_pkgutil", "AG-02"),
+    ("ag02_negative_pkgutil_getattr", "AG-02"),
+    ("ag02_negative_pkgutil_dunder_call", "AG-02"),
+    ("ag02_negative_pkgutil_pass_module", "AG-02"),
+    ("ag02_negative_unittest_alias_chain", "AG-02"),
+    ("ag02_negative_builtins_get_nonliteral", "AG-02"),
+    ("ag02_negative_builtins_dunder_get_exec", "AG-02"),
+    ("ag02_negative_import_module_pkgutil", "AG-02"),
+    ("ag02_negative_dunder_import_runpy", "AG-02"),
+    ("ag02_negative_dunder_import_zipimport", "AG-02"),
+    ("ag02_negative_dunder_import_unittest", "AG-02"),
+    ("ag02_negative_dunder_import_mock", "AG-02"),
+    ("ag02_negative_runpy_getattr", "AG-02"),
+    ("ag02_negative_pkgutil_pass_func", "AG-02"),
+    ("ag02_negative_print_pkgutil", "AG-02"),
+    ("ag02_negative_pkgutil_attr_assign", "AG-02"),
+    ("ag02_negative_string_alias_chain", "AG-02"),
+    ("ag02_negative_partial_pkgutil", "AG-02"),
+    ("ag02_negative_partial_run_module", "AG-02"),
+    ("ag02_negative_partial_mock_patch", "AG-02"),
+    ("ag02_negative_partial_locate", "AG-02"),
+    ("ag02_negative_partial_help", "AG-02"),
+    ("ag02_negative_partial_getattr", "AG-02"),
+    ("ag02_negative_partial_eval", "AG-02"),
+    ("ag02_negative_partial_dunder_import", "AG-02"),
+    ("ag02_negative_methodcaller_resolve_name", "AG-02"),
+    ("ag02_negative_attrgetter_resolve_name", "AG-02"),
+    ("ag02_negative_methodcaller_locate", "AG-02"),
+    ("ag02_negative_pydoc_locate", "AG-02"),
+    ("ag02_negative_pydoc_locate_literal", "AG-02"),
+    ("ag02_negative_pydoc_safeimport", "AG-02"),
+    ("ag02_negative_pydoc_resolve", "AG-02"),
+    ("ag02_negative_pydoc_render_doc", "AG-02"),
+    ("ag02_negative_pydoc_alias", "AG-02"),
+    ("ag02_negative_pydoc_from", "AG-02"),
+    ("ag02_negative_pydoc_getattr", "AG-02"),
+    ("ag02_negative_pydoc_dunder_call", "AG-02"),
+    ("ag02_negative_dunder_import_pydoc", "AG-02"),
+    ("ag02_negative_import_module_pydoc", "AG-02"),
+    ("ag02_negative_resources_files", "AG-02"),
+    ("ag02_negative_resources_files_literal", "AG-02"),
+    ("ag02_negative_resources_path", "AG-02"),
+    ("ag02_negative_resources_read_text", "AG-02"),
+    ("ag02_negative_resources_read_binary", "AG-02"),
+    ("ag02_negative_resources_contents", "AG-02"),
+    ("ag02_negative_resources_open_text", "AG-02"),
+    ("ag02_negative_resources_open_binary", "AG-02"),
+    ("ag02_negative_resources_is_resource", "AG-02"),
+    ("ag02_negative_resources_as_file", "AG-02"),
+    ("ag02_negative_resources_from", "AG-02"),
+    ("ag02_negative_resources_alias", "AG-02"),
+    ("ag02_negative_pickle_loads", "AG-02"),
+    ("ag02_negative_pickle_load", "AG-02"),
+    ("ag02_negative_pickle_unpickler", "AG-02"),
+    ("ag02_negative_pickle_alias", "AG-02"),
+    ("ag02_negative_dunder_import_pickle", "AG-02"),
+    ("ag02_negative_pickle_c_loads", "AG-02"),
+    ("ag02_negative_pickle_from_unpickler", "AG-02"),
+    ("ag02_negative_logging_dictconfig", "AG-02"),
+    ("ag02_negative_logging_fileconfig", "AG-02"),
+    ("ag02_negative_logging_listen", "AG-02"),
+    ("ag02_negative_logging_config_alias", "AG-02"),
+    ("ag02_negative_logging_config_from", "AG-02"),
+    ("ag02_negative_help_concat", "AG-02"),
+    ("ag02_negative_help_default", "AG-02"),
+    ("ag02_negative_help_lambda_default", "AG-02"),
+    ("ag02_negative_help_assign_help", "AG-02"),
+    ("ag02_negative_help_comprehension", "AG-02"),
+    ("ag02_negative_help_literal", "AG-02"),
+    ("ag02_negative_builtins_get_help", "AG-02"),
+    ("ag02_negative_builtins_subscript_help", "AG-02"),
+    ("ag02_negative_builtins_getattr_help", "AG-02"),
+    ("ag02_negative_pkgutil_dict_resolve", "AG-02"),
+    ("ag02_negative_pydoc_dict_locate", "AG-02"),
+    ("ag02_negative_pydoc_doc", "AG-02"),
+    ("ag02_negative_unittest_default_loader", "AG-02"),
+    ("ag02_negative_unittest_testloader", "AG-02"),
+    ("ag02_negative_pkgutil_get_data", "AG-02"),
+    ("ag02_negative_vars_pkgutil_dict", "AG-02"),
+    ("ag02_negative_logging_dictconfig_dynamic", "AG-02"),
+    ("ag02_negative_resources_files_cross", "AG-02"),
+    ("ag02_negative_from_pydoc_doc", "AG-02"),
+    ("ag02_negative_from_unittest_default_loader", "AG-02"),
+    ("ag02_negative_from_unittest_loader_testloader", "AG-02"),
+    ("ag02_negative_from_pkgutil_get_data", "AG-02"),
+    ("ag02_negative_from_logging_dictconfigurator", "AG-02"),
+    ("ag02_negative_from_pydoc_star", "AG-02"),
+    ("ag02_negative_logging_dictconfig_ext", "AG-02"),
+    ("ag02_negative_pydoc_locate_globals", "AG-02"),
+    ("ag02_negative_resolve_name_globals", "AG-02"),
+    ("ag02_negative_import_module_globals", "AG-02"),
+    ("ag02_negative_import_unittest_loader", "AG-02"),
+    ("ag02_negative_import_unittest_loader_as", "AG-02"),
+    ("ag02_negative_from_importlib_bootstrap", "AG-02"),
+    ("ag02_negative_import_importlib_bootstrap", "AG-02"),
+    ("ag02_negative_patch_multiple_alias", "AG-02"),
+    ("ag02_negative_patch_dict_alias", "AG-02"),
+    ("ag02_negative_patch_stopall_globals", "AG-02"),
+    ("ag02_negative_local_func_globals", "AG-02"),
+    ("ag02_negative_importlib_bootstrap_attr", "AG-02"),
+    ("ag02_negative_importlib_bootstrap_alias_attr", "AG-02"),
+    ("ag02_negative_importlib_dict_bootstrap", "AG-02"),
+    ("ag02_negative_getattr_globals", "AG-02"),
+    ("ag02_negative_attrgetter_dotted_globals", "AG-02"),
+    ("ag02_negative_attrgetter_multi_globals", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -176,74 +390,38 @@ def test_negative_fixture_is_rejected(name: str, rule_id: str, tmp_path: Path) -
     assert rule_id in completed.stdout
 
 
-_MATERIALIZED_SOURCES: dict[str, tuple[str, str]] = {
-    "ag02_negative_syntax_error": ("components/alpha/api.py", "def broken(\n"),
-    "ag03_negative_bad_pyproject": (
-        "components/alpha/pyproject.toml",
-        "[[[not valid toml\n",
-    ),
-    "ag02_negative_star_import": ("components/alpha/api.py", "from beta import *\n"),
-    "ag02_negative_components_star": (
-        "components/alpha/api.py",
-        "import components.beta\nfrom components import *\n\nVALUE = beta.internal\n",
-    ),
-    "ag02_negative_lambda_arg": (
-        "components/alpha/api.py",
-        "import beta\n\nf = lambda m: m.internal\nVALUE = f(beta)\n",
-    ),
-    "ag02_negative_builtins_getattr": (
-        "components/alpha/api.py",
-        'VALUE = getattr(__builtins__, "__import__")("beta.internal")\n',
-    ),
-    "ag02_positive_lambda_shadow": (
-        "components/alpha/api.py",
-        "import beta\n\nload = lambda beta: beta.internal\n"
-        'VALUE = load(type("X", (), {"internal": 1})())\n',
-    ),
-    "ag02_positive_local_shadow": (
-        "components/alpha/api.py",
-        "import beta\n\n\ndef read() -> int:\n"
-        '    beta = type("X", (), {"internal": 1})()\n'
-        "    return beta.internal\n\n"
-        "class Holder:\n"
-        '    beta = type("X", (), {"internal": 2})()\n'
-        "    value = beta.internal\n",
-    ),
-    "ag02_negative_paren_binding": (
-        "components/alpha/api.py",
-        "import beta\n\nb = (beta)\nVALUE = b.internal\n",
-    ),
-    "ag02_negative_unpack_import": (
-        "components/alpha/api.py",
-        'b, = (__import__("beta"),)\nVALUE = b.internal\n',
-    ),
-    "ag02_negative_walrus_import": (
-        "components/alpha/api.py",
-        'if (b := __import__("beta")):\n    VALUE = b.internal\n',
-    ),
-    "ag02_negative_from_components_unpack": (
-        "components/alpha/api.py",
-        "from components import beta\n\nx, = (beta,)\nVALUE = x.internal\n",
-    ),
-    "ag02_negative_from_components_walrus": (
-        "components/alpha/api.py",
-        "from components import beta\n\nif (x := beta):\n    VALUE = x.internal\n",
-    ),
-}
+def _fixture_sources(root: Path) -> tuple[Path, ...]:
+    return tuple(sorted(path for path in root.rglob("*.fixture") if path.is_file()))
 
 
 def _materialize_fixture(name: str, tmp_path: Path) -> Path:
     source = FIXTURES / name
-    override = _MATERIALIZED_SOURCES.get(name)
-    if override is None:
+    fixture_files = _fixture_sources(source)
+    if not fixture_files:
         return source
     root = tmp_path / name
     shutil.copytree(source, root)
-    relative, content = override
-    target = root / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    for fixture_file in fixture_files:
+        relative = fixture_file.relative_to(source)
+        target = root / relative.with_suffix("")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(fixture_file.read_text(encoding="utf-8"), encoding="utf-8")
     return root
+
+
+def _negative_fixture_dirs() -> tuple[Path, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in FIXTURES.iterdir()
+            if path.is_dir() and path.name.startswith("ag") and "_negative" in path.name
+        )
+    )
+
+
+def _rule_id_for_fixture(name: str) -> str:
+    prefix = name.split("_", maxsplit=1)[0]
+    return f"AG-{prefix[2:]}"
 
 
 def test_ag04_select_is_not_a_write() -> None:
@@ -317,3 +495,43 @@ def test_ag06_does_not_skip_unknown_negative_prefix(tmp_path: Path) -> None:
     result = check_repo(tmp_path)
     assert not result.ok
     assert any(violation.rule_id == "AG-06" for violation in result.violations)
+
+
+def test_component_module_escape_reports_once(tmp_path: Path) -> None:
+    for name in ("ag02_negative_passthrough_module", "ag02_negative_remember_module"):
+        root = _materialize_fixture(name, tmp_path)
+        completed = run_archgate(root)
+        assert completed.returncode != 0, name
+        assert completed.stdout.count("组件模块对象作为值流出") == 1, completed.stdout
+        assert "AG-03" not in completed.stdout
+
+
+def test_every_negative_fixture_dir_is_rejected(tmp_path: Path) -> None:
+    dirs = _negative_fixture_dirs()
+    assert dirs
+    for fixture_dir in dirs:
+        rule_id = _rule_id_for_fixture(fixture_dir.name)
+        root = _materialize_fixture(fixture_dir.name, tmp_path)
+        result = check_repo(root)
+        assert not result.ok, fixture_dir.name
+        assert any(violation.rule_id == rule_id for violation in result.violations), (
+            fixture_dir.name
+        )
+        completed = run_archgate(root)
+        assert completed.returncode != 0, fixture_dir.name
+        assert rule_id in completed.stdout, fixture_dir.name
+
+
+def test_negative_fixture_dirs_commit_violation_source() -> None:
+    missing: list[str] = []
+    for fixture_dir in _negative_fixture_dirs():
+        fixture_files = _fixture_sources(fixture_dir)
+        if fixture_files:
+            empty = [path.name for path in fixture_files if not path.read_text(encoding="utf-8")]
+            if empty:
+                missing.append(f"{fixture_dir.name}: empty {', '.join(empty)}")
+            continue
+        result = check_repo(fixture_dir)
+        if result.ok:
+            missing.append(fixture_dir.name)
+    assert missing == []

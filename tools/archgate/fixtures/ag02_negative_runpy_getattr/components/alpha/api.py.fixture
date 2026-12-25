@@ -1,0 +1,3 @@
+import runpy
+
+getattr(runpy, "run_module")("json")
