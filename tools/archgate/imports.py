@@ -82,12 +82,24 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
                 continue
             star = any(alias.name == "*" for alias in node.names)
             names = tuple(alias.name for alias in node.names if alias.name != "*")
+            module = normalize_module(resolved)
+            if module == "components" and not star:
+                for alias in node.names:
+                    refs.append(
+                        ImportRef(
+                            module=alias.name,
+                            names=(),
+                            lineno=node.lineno,
+                            bound_name=alias.asname or alias.name,
+                        )
+                    )
+                continue
             refs.append(
                 ImportRef(
-                    module=normalize_module(resolved),
+                    module=module,
                     names=names,
                     lineno=node.lineno,
-                    star=star,
+                    star=star or module == "components",
                 )
             )
         elif isinstance(node, ast.Call):
@@ -492,25 +504,28 @@ def _package_attribute_refs(
     extra: list[ImportRef] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr != "__call__":
-            module = _package_module_of(node.value, packages, bindings)
-            if module is None:
+            module = _resolve_expr_module(node, packages, bindings)
+            if module is None or module == "components":
                 continue
             extra.append(
                 ImportRef(
-                    module=f"{module}.{node.attr}",
+                    module=module,
                     names=(),
                     lineno=node.lineno,
                 )
             )
         elif isinstance(node, ast.Call) and _is_getattr_call(node) and len(node.args) >= 2:
-            module = _package_module_of(node.args[0], packages, bindings)
+            module = _resolve_expr_module(node.args[0], packages, bindings)
             if module is None:
                 continue
             attr = node.args[1]
             if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                resolved = _join_module(module, attr.value)
+                if resolved == "components":
+                    continue
                 extra.append(
                     ImportRef(
-                        module=f"{module}.{attr.value}",
+                        module=resolved,
                         names=(),
                         lineno=node.lineno,
                     )
@@ -562,19 +577,30 @@ def _dynamic_package_module(node: ast.expr, bindings: _Bindings) -> str | None:
     first = node.args[0]
     if isinstance(first, ast.Constant) and isinstance(first.value, str) and first.value:
         module = normalize_module(first.value)
-        if "." not in module:
+        if module == "components" or "." not in module:
             return module
     return None
 
 
-def _package_module_of(
+def _resolve_expr_module(
     node: ast.expr,
     packages: dict[str, str],
     bindings: _Bindings,
 ) -> str | None:
     if isinstance(node, ast.Name):
         return packages.get(node.id)
+    if isinstance(node, ast.Attribute):
+        parent = _resolve_expr_module(node.value, packages, bindings)
+        if parent is None:
+            return None
+        return _join_module(parent, node.attr)
     return _dynamic_package_module(node, bindings)
+
+
+def _join_module(parent: str, attr: str) -> str:
+    if parent == "components":
+        return attr
+    return f"{parent}.{attr}"
 
 
 def iter_all_python_files(files: tuple[Path, ...]) -> tuple[Path, ...]:
