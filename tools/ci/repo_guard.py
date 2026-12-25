@@ -33,7 +33,14 @@ def main(argv: list[str] | None = None) -> int:
         print("repo-guard：--base 与 --head 必须是已存在的目录", file=sys.stderr)
         return 2
 
-    report = compare_trees(base, head)
+    try:
+        report = compare_trees(base, head)
+    except Exception as exc:
+        print("repo-guard 削弱检测报告")
+        print("发现问题：")
+        print(f"- [detector-crash] 削弱检测未能完成：{type(exc).__name__}: {exc}")
+        print("结果：失败")
+        return 1
     print(format_report(report))
     weaken_failed = report.failed
 

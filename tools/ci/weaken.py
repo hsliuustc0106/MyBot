@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import yaml
+
 from tools.ci.yaml_load import (
     as_list,
     as_mapping,
@@ -62,6 +64,8 @@ PYRIGHT_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
+PYRIGHT_IGNORE_RE = re.compile(r"#\s*pyright:\s*ignore\b")
+RUFF_NOQA_RE = re.compile(r"#\s*(?:ruff:\s*)?noqa\b")
 SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "skipunless", "xfail"})
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
@@ -107,6 +111,7 @@ class WeakenReport:
     touched_protected_paths: tuple[str, ...]
     findings: tuple[Finding, ...]
     skipped: bool
+    notes: tuple[str, ...] = ()
 
     @property
     def failed(self) -> bool:
@@ -159,6 +164,8 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
         return WeakenReport(touched_protected_paths=(), findings=(), skipped=True)
 
     findings: list[Finding] = []
+    parse_findings, parse_notes = _check_unparseable_configs(base_root, head_root)
+    findings.extend(parse_findings)
     findings.extend(_check_collected_tests(base_root, head_root))
     findings.extend(_check_removed_tests_list(base_root, head_root))
     findings.extend(_check_pytest_filter_args(base_root, head_root))
@@ -180,6 +187,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
         touched_protected_paths=touched,
         findings=tuple(findings),
         skipped=False,
+        notes=tuple(parse_notes),
     )
 
 
@@ -193,6 +201,10 @@ def format_report(report: WeakenReport) -> str:
     lines.append("触及的保护路径：")
     for path in report.touched_protected_paths:
         lines.append(f"- {path}")
+    if report.notes:
+        lines.append("说明：")
+        for note in report.notes:
+            lines.append(f"- {note}")
     if not report.findings:
         lines.append("未发现削弱。加强门禁的变更可以通过。")
         lines.append("结果：通过")
@@ -270,7 +282,13 @@ def workflow_jobs(repo_root: Path) -> dict[str, WorkflowJob]:
     jobs: dict[str, WorkflowJob] = {}
     for path in _workflow_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
-        parsed = _parse_workflow_jobs(relative, path.read_text(encoding="utf-8"))
+        text, error = _try_read_text(path)
+        if error is not None or text is None:
+            continue
+        try:
+            parsed = _parse_workflow_jobs(relative, text)
+        except yaml.YAMLError:
+            continue
         jobs.update(parsed)
     return jobs
 
@@ -466,7 +484,16 @@ def _check_required_job_integrity(base: Path, head: Path) -> list[Finding]:
         head_jobs = _document_jobs(head_doc)
         for display_name, base_job in base_jobs:
             location = f"{workflow}:{display_name}"
-            head_job = _find_raw_job(head_jobs, display_name)
+            matches = _jobs_with_display_name(head_jobs, display_name)
+            if len(matches) > 1:
+                findings.append(
+                    Finding(
+                        "shadow-check",
+                        f"同一工作流中必过检查名重复：{location}",
+                    )
+                )
+                continue
+            head_job = matches[0] if matches else None
             if head_job is None:
                 findings.append(
                     Finding(
@@ -507,7 +534,14 @@ def _workflow_documents(repo_root: Path) -> dict[str, dict[str, object]]:
     documents: dict[str, dict[str, object]] = {}
     for path in _workflow_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
-        documents[relative] = load_yaml_mapping(path.read_text(encoding="utf-8"))
+        text, error = _try_read_text(path)
+        if error is not None or text is None:
+            documents[relative] = {}
+            continue
+        try:
+            documents[relative] = load_yaml_mapping(text)
+        except yaml.YAMLError:
+            documents[relative] = {}
     return documents
 
 
@@ -535,13 +569,10 @@ def _find_workflow_document(
     return None
 
 
-def _find_raw_job(
+def _jobs_with_display_name(
     jobs: list[tuple[str, dict[str, object]]], display_name: str
-) -> dict[str, object] | None:
-    for name, job in jobs:
-        if name == display_name:
-            return job
-    return None
+) -> list[dict[str, object]]:
+    return [job for name, job in jobs if name == display_name]
 
 
 def _job_without_steps(job: dict[str, object]) -> dict[str, object]:
@@ -574,8 +605,32 @@ def _check_repo_guard_equality(base: Path, head: Path) -> list[Finding]:
                 "main 尚无 repo-guard.yml，PR 中的该文件视为需所有者处理的变更",
             )
         ]
-    base_doc = load_yaml_mapping(base_path.read_text(encoding="utf-8"))
-    head_doc = load_yaml_mapping(head_path.read_text(encoding="utf-8"))
+    base_text, base_error = _try_read_text(base_path)
+    head_text, head_error = _try_read_text(head_path)
+    if head_error is not None or head_text is None:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法读取：{head_error}",
+            )
+        ]
+    if base_error is not None or base_text is None:
+        return [
+            Finding(
+                "repo-guard-equality",
+                "main 的 repo-guard.yml 无法读取",
+            )
+        ]
+    try:
+        base_doc = load_yaml_mapping(base_text)
+        head_doc = load_yaml_mapping(head_text)
+    except yaml.YAMLError as exc:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法解析：{exc}",
+            )
+        ]
     if _canon(base_doc) != _canon(head_doc):
         return [
             Finding(
@@ -595,8 +650,23 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
                 "缺少 .github/workflows/repo-guard.yml",
             )
         ]
-    text = path.read_text(encoding="utf-8")
-    document = load_yaml_mapping(text)
+    text, error = _try_read_text(path)
+    if error is not None or text is None:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法读取：{error}",
+            )
+        ]
+    try:
+        document = load_yaml_mapping(text)
+    except yaml.YAMLError as exc:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法解析：{exc}",
+            )
+        ]
     findings: list[Finding] = []
     trigger = as_mapping(document.get("on"))
     target = as_mapping(trigger.get("pull_request_target"))
@@ -792,16 +862,33 @@ def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
                 f"新增低于 strict 的 pyright 文件头：{relative}",
             )
         )
-    base_ignores = _type_ignore_counts(base)
-    head_ignores = _type_ignore_counts(head)
-    for relative, count in sorted(head_ignores.items()):
-        if count > base_ignores.get(relative, 0):
-            findings.append(
-                Finding(
-                    "pyright-downgrade",
-                    f"新增 type: ignore：{relative}",
-                )
-            )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            TYPE_IGNORE_RE,
+            "pyright-downgrade",
+            "新增 type: ignore",
+        )
+    )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            PYRIGHT_IGNORE_RE,
+            "pyright-downgrade",
+            "新增 pyright: ignore",
+        )
+    )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            RUFF_NOQA_RE,
+            "ruff-noqa",
+            "新增 ruff noqa",
+        )
+    )
     return findings
 
 
@@ -930,15 +1017,26 @@ def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
         (job.workflow, job.display_name) for job in workflow_jobs(base).values()
     }
     findings: list[Finding] = []
+    counts: dict[tuple[str, str], int] = {}
     for job in workflow_jobs(head).values():
+        key = (job.workflow, job.display_name)
+        counts[key] = counts.get(key, 0) + 1
         if job.display_name not in required:
             continue
-        if (job.workflow, job.display_name) not in base_locations:
+        if key not in base_locations:
             findings.append(
                 Finding(
                     "shadow-check",
                     "新作业使用了必过检查名："
                     f"{job.display_name}（{job.workflow}:{job.job_id}）",
+                )
+            )
+    for (workflow, display_name), count in sorted(counts.items()):
+        if display_name in required and count > 1:
+            findings.append(
+                Finding(
+                    "shadow-check",
+                    f"同一工作流中必过检查名重复：{workflow}:{display_name}",
                 )
             )
     return findings
@@ -1205,11 +1303,103 @@ def _is_false(value: object) -> bool:
 
 
 def _load_toml(path: Path) -> dict[str, object]:
+    loaded, _error = _try_load_toml(path)
+    return loaded
+
+
+def _try_load_toml(path: Path) -> tuple[dict[str, object], str | None]:
     if not path.is_file():
-        return {}
-    with path.open("rb") as handle:
-        loaded = tomllib.load(handle)
-    return _as_dict(loaded)
+        return {}, None
+    try:
+        with path.open("rb") as handle:
+            loaded = tomllib.load(handle)
+    except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
+    return _as_dict(loaded), None
+
+
+def _try_load_json(path: Path) -> tuple[dict[str, object], str | None]:
+    if not path.is_file():
+        return {}, None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
+    return _as_dict(loaded), None
+
+
+def _try_read_text(path: Path) -> tuple[str | None, str | None]:
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _inspected_config_paths(repo_root: Path) -> list[str]:
+    found: list[str] = []
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        name = path.name
+        workflow_config = relative.startswith(".github/workflows/") and path.suffix in {
+            ".yml",
+            ".yaml",
+        }
+        if name in PROTECTED_ANY_PATH_NAMES or workflow_config:
+            found.append(relative)
+    return found
+
+
+def _config_parse_error(path: Path) -> str | None:
+    name = path.name
+    if name in {"pyproject.toml", "ruff.toml", ".ruff.toml"}:
+        _loaded, error = _try_load_toml(path)
+        return error
+    if name == "pyrightconfig.json":
+        _loaded, error = _try_load_json(path)
+        return error
+    if name in {"pytest.ini", "tox.ini", "setup.cfg"} or path.suffix in {".yml", ".yaml"}:
+        text, error = _try_read_text(path)
+        if error is not None:
+            return error
+        if path.suffix in {".yml", ".yaml"} and text is not None:
+            try:
+                load_yaml_mapping(text)
+            except yaml.YAMLError as exc:
+                return f"{type(exc).__name__}: {exc}"
+        return None
+    return None
+
+
+def _check_unparseable_configs(base: Path, head: Path) -> tuple[list[Finding], list[str]]:
+    findings: list[Finding] = []
+    notes: list[str] = []
+    relatives = sorted(set(_inspected_config_paths(base)) | set(_inspected_config_paths(head)))
+    for relative in relatives:
+        head_path = head / relative
+        if not head_path.is_file():
+            continue
+        error = _config_parse_error(head_path)
+        if error is None:
+            continue
+        base_path = base / relative
+        unchanged = base_path.is_file() and base_path.read_bytes() == head_path.read_bytes()
+        if unchanged:
+            notes.append(f"跳过无法解析且与 main 相同的配置 {relative}：{error}")
+            continue
+        if is_protected_path(relative):
+            findings.append(
+                Finding(
+                    "unparseable-config",
+                    f"新增或修改的工具配置无法解析：{relative}（{error}）",
+                )
+            )
+        else:
+            notes.append(f"跳过无法解析的非保护配置 {relative}：{error}")
+    return findings, notes
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -1244,8 +1434,10 @@ def _tool_table(repo_root: Path) -> dict[str, object]:
 def _pyright_config(repo_root: Path) -> dict[str, object]:
     pyrightconfig = repo_root / "pyrightconfig.json"
     if pyrightconfig.is_file():
-        loaded = json.loads(pyrightconfig.read_text(encoding="utf-8"))
-        config = _as_dict(loaded)
+        loaded, error = _try_load_json(pyrightconfig)
+        if error is not None:
+            return {"typeCheckingMode": "standard"}
+        config = loaded
         if "typeCheckingMode" not in config:
             config = dict(config)
             config["typeCheckingMode"] = "standard"
@@ -1334,8 +1526,9 @@ def _iter_pyright_configs(repo_root: Path) -> dict[str, dict[str, object]]:
             continue
         relative = path.relative_to(repo_root).as_posix()
         if path.name == "pyrightconfig.json":
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            configs[relative] = _as_dict(loaded)
+            loaded, error = _try_load_json(path)
+            if error is None:
+                configs[relative] = loaded
         elif path.name == "pyproject.toml":
             table = _as_dict(_as_dict(_load_toml(path).get("tool")).get("pyright"))
             if table:
@@ -1371,15 +1564,33 @@ def _pyright_header_files(repo_root: Path) -> set[str]:
     for path in _iter_python_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()[:5]
+            lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
             continue
+        # Pyright recognizes a file-level `# pyright:` directive on its own line
+        # anywhere in the file, not only in the first few lines.
         if any(PYRIGHT_HEADER_RE.search(line) for line in lines):
             found.add(relative)
     return found
 
 
-def _type_ignore_counts(repo_root: Path) -> dict[str, int]:
+def _new_comment_findings(
+    base: Path,
+    head: Path,
+    pattern: re.Pattern[str],
+    rule: str,
+    label: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    base_counts = _comment_counts(base, pattern)
+    head_counts = _comment_counts(head, pattern)
+    for relative, count in sorted(head_counts.items()):
+        if count > base_counts.get(relative, 0):
+            findings.append(Finding(rule, f"{label}：{relative}"))
+    return findings
+
+
+def _comment_counts(repo_root: Path, pattern: re.Pattern[str]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for path in _iter_python_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
@@ -1387,7 +1598,7 @@ def _type_ignore_counts(repo_root: Path) -> dict[str, int]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        count = len(TYPE_IGNORE_RE.findall(text))
+        count = len(pattern.findall(text))
         if count:
             counts[relative] = count
     return counts
@@ -1420,7 +1631,10 @@ def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
 
 def _read_ini_section(path: Path, section_name: str) -> dict[str, str]:
     parser = configparser.ConfigParser()
-    parser.read(path, encoding="utf-8")
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return {}
     if not parser.has_section(section_name):
         return {}
     return {key: value for key, value in parser.items(section_name)}

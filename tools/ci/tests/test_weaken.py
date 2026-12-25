@@ -1087,3 +1087,128 @@ jobs:
     report = compare_trees(base, head)
     assert any(finding.rule == "shadow-check" for finding in report.findings)
 
+
+def test_shadow_required_check_after_original_job_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW
+        + "  shadow:\n    name: ruff, pyright, pytest\n"
+        + "    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "shadow-check" for finding in report.findings)
+
+
+def test_shadow_required_check_before_original_job_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        """
+name: pr
+on:
+  pull_request:
+jobs:
+  shadow:
+    name: ruff, pyright, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+  python-checks:
+    name: ruff, pyright, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest
+""".lstrip(),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "shadow-check" for finding in report.findings)
+
+
+def test_pyright_ignore_comment_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True  # pyright: ignore\n\n"
+        "def test_beta() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any("pyright: ignore" in finding.detail for finding in report.findings)
+
+
+def test_pyright_ignore_rule_comment_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n"
+        "    assert True  # pyright: ignore[reportAssignmentType]\n\n"
+        "def test_beta() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any("pyright: ignore" in finding.detail for finding in report.findings)
+
+
+def test_ruff_file_noqa_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ci/tests/test_sample.py", "# ruff: noqa\n" + BASE_TEST)
+    report = compare_trees(base, head)
+    assert any(finding.rule == "ruff-noqa" for finding in report.findings)
+
+
+def test_ruff_inline_noqa_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True  # noqa\n\n"
+        "def test_beta() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "ruff-noqa" for finding in report.findings)
+
+
+def test_invalid_nested_pyproject_fails_closed(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/archgate/fixtures/ag03_negative_bad_pyproject/components/alpha/pyproject.toml",
+        "this is not valid toml [[[\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "unparseable-config" for finding in report.findings)
+    assert "无法解析" in format_report(report)
+
+
+def test_unchanged_invalid_pyproject_does_not_crash(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    bad = "this is not valid toml [[[\n"
+    relative = (
+        "tools/archgate/fixtures/ag03_negative_bad_pyproject/"
+        "components/alpha/pyproject.toml"
+    )
+    _write(base, relative, bad)
+    _write(head, relative, bad)
+    _write(head, "tools/ci/weaken.py", "VALUE = 1\n")
+    report = compare_trees(base, head)
+    assert not any(finding.rule == "unparseable-config" for finding in report.findings)
+    assert any("跳过无法解析且与 main 相同的配置" in note for note in report.notes)
+
+
+def test_pyright_basic_header_after_long_preamble_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    preamble = "\n".join(f"# note {index}" for index in range(8))
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        preamble + "\n# pyright: basic\n" + BASE_TEST,
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
