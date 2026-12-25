@@ -182,7 +182,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_name_loader_refs(tree, root, loaders, path))
     refs.extend(_name_loader_handle_refs(tree, bindings, packages, loaders))
     refs.extend(_non_name_handle_assign_refs(tree, bindings, packages, loaders))
-    refs.extend(_dunder_globals_refs(tree))
+    refs.extend(_dunder_globals_refs(tree, bindings))
     return ParseResult(refs=tuple(refs))
 
 
@@ -2249,6 +2249,7 @@ _DANGEROUS_LOADER_METHODS = frozenset(
         "help",
         "find_spec",
         "modules",
+        "__globals__",
     }
 )
 
@@ -3071,6 +3072,9 @@ def _collect_name_loaders(tree: ast.AST) -> _NameLoaders:
                     loaders.mock_module_names.add(alias.asname or alias.name)
                 elif alias.name == _IMPORTLIB:
                     loaders.importlib_names.add(alias.asname or alias.name)
+                elif alias.name in {_IMPORTLIB_UTIL, _IMPORTLIB_MACHINERY}:
+                    if alias.asname is None:
+                        loaders.importlib_names.add(_IMPORTLIB)
                 elif alias.name == _IMPORTLIB_RESOURCES:
                     if alias.asname:
                         loaders.resources_names.add(alias.asname)
@@ -3528,6 +3532,7 @@ def _name_loader_handle_refs(
             and (
                 _is_name_loader_module_handle(node.args[0], loaders, packages)
                 or _is_name_loader_func_handle(node.args[0], loaders, packages)
+                or _is_importlib_module_handle(node.args[0], loaders, packages)
             )
         ):
             _fail(node)
@@ -3544,6 +3549,13 @@ def _name_loader_handle_refs(
             isinstance(node, ast.Attribute)
             and _is_name_loader_module_handle(node.value, loaders, packages)
             and not _allowed_loader_module_attr(node.value, node.attr, loaders)
+        ):
+            _fail(node)
+            continue
+        if (
+            isinstance(node, ast.Attribute)
+            and _is_importlib_module_handle(node.value, loaders, packages)
+            and node.attr not in _loader_import_allowlist("importlib")
         ):
             _fail(node)
             continue
@@ -3616,12 +3628,46 @@ def _is_patch_attr_handle(node: ast.expr, loaders: _NameLoaders) -> bool:
     )
 
 
-def _dunder_globals_refs(tree: ast.AST) -> list[ImportRef]:
-    return [
-        _unresolved_ref(node.lineno)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr == "__globals__"
-    ]
+def _dunder_globals_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
+    tainted_names, tainted_attrs = _tainted_string_bindings(tree)
+    refs: list[ImportRef] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "__globals__":
+            refs.append(_unresolved_ref(node.lineno))
+            continue
+        if not isinstance(node, ast.Call) or not _is_getattr_call(node, bindings):
+            continue
+        attr_node = _getattr_attr_arg(node)
+        if attr_node is None:
+            continue
+        if "__globals__" in _resolved_strings(attr_node, tainted_names, tainted_attrs):
+            refs.append(_unresolved_ref(node.lineno))
+    return refs
+
+
+def _getattr_attr_arg(node: ast.Call) -> ast.expr | None:
+    if len(node.args) >= 2:
+        return node.args[1]
+    for keyword in node.keywords:
+        if keyword.arg in {"name", "attr"}:
+            return keyword.value
+    return None
+
+
+def _resolved_strings(
+    node: ast.expr,
+    tainted_names: dict[str, set[str]],
+    tainted_attrs: dict[str, set[str]],
+) -> set[str]:
+    flowing = _strings_flowing_into(node, tainted_names, tainted_attrs)
+    if flowing:
+        return flowing
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _resolved_strings(node.left, tainted_names, tainted_attrs)
+        right = _resolved_strings(node.right, tainted_names, tainted_attrs)
+        if left and right:
+            return {f"{prefix}{suffix}" for prefix in left for suffix in right}
+    return set()
 
 
 def _is_patch_func_handle(node: ast.expr, loaders: _NameLoaders) -> bool:
@@ -3667,6 +3713,18 @@ def _allowed_loader_module_attr(
     if _is_mock_module_expr(receiver, loaders):
         return attr == "patch"
     return False
+
+
+def _is_importlib_module_handle(
+    node: ast.expr,
+    loaders: _NameLoaders,
+    packages: _PkgTable,
+) -> bool:
+    if not isinstance(node, ast.Name):
+        return False
+    if not isinstance(node.ctx, ast.Load) or packages.is_param_name(node, node.id):
+        return False
+    return node.id in loaders.importlib_names
 
 
 def _is_name_loader_module_handle(
