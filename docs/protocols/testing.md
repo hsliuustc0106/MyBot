@@ -21,7 +21,7 @@ uv run pyright
 uv run pytest
 ```
 
-`.github/workflows/pr.yml` 在拉取请求上跑同样三项。`main.yml`、`repo-guard.yml` 与完整 L0 一条命令留给 S0 的 PR 4。
+`.github/workflows/pr.yml` 在拉取请求上跑同样三项。`repo-guard.yml` 按 [ADR-0007](../adr/0007-automated-merge-policy.md) 提前到下一个 PR：由 `pull_request_target` 触发，从 `main` 取闸门脚本与测试，对 PR 代码运行。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试跑 PR 代码。
 
 ## 注册与隔离（后续）
 
