@@ -334,7 +334,7 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
             "--collect-only",
             "-q",
             "-o",
-            "addopts=" + " ".join(kept_addopts),
+            "addopts=" + shlex.join(kept_addopts),
             "-p",
             "no:cacheprovider",
         ],
@@ -2299,39 +2299,43 @@ def _ini_options_as_section(ini_options: dict[str, object]) -> dict[str, str]:
     return section
 
 
-def _pytest_toml_section(path: Path) -> dict[str, str] | None:
+def _pytest_toml_table(path: Path) -> dict[str, object] | None:
     loaded, error = _try_load_toml(path)
     if error is not None:
         return {}
     table = _as_dict(loaded.get("pytest"))
     if not table and "pytest" not in loaded:
         return None
-    return _ini_options_as_section(table)
+    return table
 
 
-def _pytest_config_source(repo_root: Path) -> tuple[str, dict[str, str]] | None:
+def _pytest_raw_options(repo_root: Path) -> dict[str, object] | None:
+    source = _pytest_config_source(repo_root)
+    if source is None:
+        return None
+    return source[1]
+
+
+def _pytest_config_source(repo_root: Path) -> tuple[str, dict[str, object]] | None:
     for name in PYTEST_CONFIG_PRECEDENCE:
         path = repo_root / name
         if name == "pyproject.toml":
             if _pyproject_has_pytest_ini_options(repo_root):
-                return (
-                    "pyproject.toml",
-                    _ini_options_as_section(_pyproject_pytest_ini_options(repo_root)),
-                )
+                return ("pyproject.toml", _pyproject_pytest_ini_options(repo_root))
             continue
         if not path.is_file():
             continue
         if name in {"pytest.toml", ".pytest.toml"}:
-            section = _pytest_toml_section(path)
-            if section is not None:
-                return (name, section)
+            table = _pytest_toml_table(path)
+            if table is not None:
+                return (name, table)
             continue
         if name in {"pytest.ini", ".pytest.ini"}:
-            return (name, _read_ini_section(path, "pytest"))
+            return (name, dict(_read_ini_section(path, "pytest")))
         if name == "tox.ini" and _ini_has_section(path, "pytest"):
-            return (name, _read_ini_section(path, "pytest"))
+            return (name, dict(_read_ini_section(path, "pytest")))
         if name == "setup.cfg" and _ini_has_section(path, "tool:pytest"):
-            return (name, _read_ini_section(path, "tool:pytest"))
+            return (name, dict(_read_ini_section(path, "tool:pytest")))
     return None
 
 
@@ -2346,7 +2350,7 @@ def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
     source = _pytest_config_source(repo_root)
     if source is None:
         return None
-    return source[1]
+    return _ini_options_as_section(source[1])
 
 
 def _ini_has_section(path: Path, section_name: str) -> bool:
@@ -2380,16 +2384,28 @@ def _pytest_testpaths(repo_root: Path) -> tuple[str, ...]:
 
 
 def _pytest_addopts(repo_root: Path) -> tuple[str, ...]:
-    section = _pytest_ini_section(repo_root)
-    if section is None:
+    options = _pytest_raw_options(repo_root)
+    if options is None:
         return ()
-    raw = section.get("addopts", "")
-    if not raw:
+    return _tokenize_addopts(options.get("addopts", ""))
+
+
+def _tokenize_addopts(raw: object) -> tuple[str, ...]:
+    if raw is None or raw == "":
         return ()
-    try:
-        return tuple(shlex.split(raw))
-    except ValueError:
-        return tuple(raw.split())
+    if isinstance(raw, list):
+        tokens: list[str] = []
+        for item in cast(list[object], raw):
+            if not isinstance(item, str):
+                return ("<invalid-addopts>",)
+            tokens.append(item)
+        return tuple(tokens)
+    if isinstance(raw, str):
+        try:
+            return tuple(shlex.split(raw))
+        except ValueError:
+            return tuple(raw.split())
+    return ("<invalid-addopts>",)
 
 
 _ALLOWED_ADDOPTS_VERBOSITY_CHARS: frozenset[str] = frozenset("qv")

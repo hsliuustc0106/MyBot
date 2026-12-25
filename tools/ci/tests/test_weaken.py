@@ -2049,3 +2049,18 @@ def test_safe_addopts_clusters_pass(tmp_path: Path, addopts: str) -> None:
     report = compare_trees(base, head)
     assert not any(finding.rule == "pytest-filter-args" for finding in report.findings)
     assert report.failed is False
+
+
+def test_toml_list_addopts_quote_differential_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'addopts = ["-q"]',
+            'addopts = ["-q", "-W", "ignore:\'", "--co", "-W", "ignore:\'"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-filter-args" for finding in report.findings)
