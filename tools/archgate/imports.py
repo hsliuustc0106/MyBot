@@ -3514,6 +3514,13 @@ def _name_loader_handle_refs(
         ):
             _fail(node)
             continue
+        if (
+            isinstance(node, ast.Attribute)
+            and _is_name_loader_func_handle(node.value, loaders, packages)
+            and not _allowed_loader_func_attr(node.value, node.attr, loaders)
+        ):
+            _fail(node)
+            continue
         if not isinstance(node, ast.expr):
             continue
         is_module = _is_name_loader_module_handle(node, loaders, packages)
@@ -3539,9 +3546,11 @@ def _allowed_name_loader_handle_use(
     if parent is None or isinstance(parent, ast.Expr):
         return True
     if isinstance(parent, ast.Attribute) and parent.value is node:
+        if is_func:
+            return _allowed_loader_func_attr(node, parent.attr, loaders)
         if parent.attr in {"__call__", "__dict__"}:
             return False
-        return is_func or _allowed_loader_module_attr(node, parent.attr, loaders)
+        return _allowed_loader_module_attr(node, parent.attr, loaders)
     if isinstance(parent, ast.Call) and parent.func is node:
         return is_func
     if isinstance(parent, ast.Assign) and parent.value is node:
@@ -3549,6 +3558,26 @@ def _allowed_name_loader_handle_use(
     if isinstance(parent, ast.AnnAssign) and parent.value is node:
         return isinstance(parent.target, ast.Name)
     return isinstance(parent, ast.NamedExpr) and parent.value is node
+
+
+def _allowed_loader_func_attr(
+    node: ast.expr,
+    attr: str,
+    loaders: _NameLoaders,
+) -> bool:
+    if not _is_patch_func_handle(node, loaders):
+        return False
+    return attr in {"object", "dict", "multiple", "stopall"}
+
+
+def _is_patch_func_handle(node: ast.expr, loaders: _NameLoaders) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in loaders.mock_patch_names
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "patch"
+        and _is_mock_module_expr(node.value, loaders)
+    )
 
 
 def _allowed_loader_module_attr(
