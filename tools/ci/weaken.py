@@ -146,8 +146,10 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_skip_markers(base_root, head_root))
     findings.extend(_check_workflow_soft_fail(head_root))
     findings.extend(_check_required_job_integrity(base_root, head_root))
+    findings.extend(_check_repo_guard_equality(base_root, head_root))
     findings.extend(_check_repo_guard_security(head_root))
     findings.extend(_check_pyright_strict(head_root))
+    findings.extend(_check_pyright_scope(base_root, head_root))
     findings.extend(_check_ruff_rules(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
@@ -278,20 +280,22 @@ def _check_collected_tests(base: Path, head: Path) -> list[Finding]:
 
 
 def _check_removed_tests_list(base: Path, head: Path) -> list[Finding]:
-    base_ids = _removed_test_ids(base)
-    head_ids = _removed_test_ids(head)
-    if head_ids != base_ids:
+    base_path = base / REMOVED_TESTS_FILE
+    head_path = head / REMOVED_TESTS_FILE
+    if head_path.is_file() and (
+        not base_path.is_file() or base_path.read_bytes() != head_path.read_bytes()
+    ):
         return [
             Finding(
                 "removed-tests-list",
-                f"{REMOVED_TESTS_FILE} 有变更，视为削弱，交所有者处理",
+                f"{REMOVED_TESTS_FILE} 被新增或修改，视为削弱，交所有者处理",
             )
         ]
-    if head_ids and not (base / REMOVED_TESTS_FILE).is_file():
+    if base_path.is_file() and not head_path.is_file():
         return [
             Finding(
                 "removed-tests-list",
-                f"{REMOVED_TESTS_FILE} 出现在 PR 中，视为削弱，交所有者处理",
+                f"{REMOVED_TESTS_FILE} 被删除，视为削弱，交所有者处理",
             )
         ]
     return []
@@ -391,98 +395,172 @@ def _check_workflow_soft_fail(head: Path) -> list[Finding]:
     return findings
 
 
+WORKFLOW_EQUAL_KEYS: tuple[str, ...] = (
+    "on",
+    "env",
+    "defaults",
+    "permissions",
+    "concurrency",
+)
+TRUSTED_CHECKOUT_REFS: frozenset[str] = frozenset(
+    {
+        "main",
+        "${{ github.event.pull_request.base.ref }}",
+    }
+)
+FORK_FAIL_CLOSED_IF = (
+    "github.event.pull_request.head.repo == null || "
+    "github.event.pull_request.head.repo.full_name != github.repository"
+)
+SECRETS_IDENTIFIER = re.compile(r"\bsecrets\b")
+
+
 def _check_required_job_integrity(base: Path, head: Path) -> list[Finding]:
-    base_jobs = list(workflow_jobs(base).values())
-    head_jobs = list(workflow_jobs(head).values())
+    base_docs = _workflow_documents(base)
+    head_docs = _workflow_documents(head)
     findings: list[Finding] = []
-    for base_job in sorted(base_jobs, key=lambda job: (job.workflow, job.display_name)):
-        head_job = _find_job_by_display_name(head_jobs, base_job)
-        location = f"{base_job.workflow}:{base_job.display_name}"
-        if head_job is None:
+    for workflow, base_doc in sorted(base_docs.items()):
+        base_jobs = _document_jobs(base_doc)
+        if not base_jobs:
+            continue
+        head_doc = _find_workflow_document(head_docs, workflow, base_jobs)
+        if head_doc is None:
             findings.append(
                 Finding(
                     "required-jobs",
-                    f"必过作业在 PR 中缺失：{base_job.display_name}（来自 {location}）",
+                    f"含必过作业的工作流在 PR 中缺失：{workflow}",
                 )
             )
             continue
-        if head_job.if_value != base_job.if_value:
-            findings.append(
-                Finding(
-                    "workflow-if",
-                    "已有作业的 if 被新增或修改："
-                    f"{location}（main={base_job.if_value!r}，PR={head_job.if_value!r}）",
-                )
-            )
-        unused = list(head_job.steps)
-        for step in base_job.steps:
-            matched = _match_head_step(step, unused)
-            if matched is None:
+        for key in WORKFLOW_EQUAL_KEYS:
+            if _canon(base_doc.get(key)) != _canon(head_doc.get(key)):
                 findings.append(
                     Finding(
-                        "required-job-steps",
-                        f"必过作业步骤被删除或命令被替换：{location}/{step.key}",
+                        "required-job-workflow",
+                        f"工作流级 {key} 与 main 不一致：{workflow}",
+                    )
+                )
+        head_jobs = _document_jobs(head_doc)
+        for display_name, base_job in base_jobs:
+            location = f"{workflow}:{display_name}"
+            head_job = _find_raw_job(head_jobs, display_name)
+            if head_job is None:
+                findings.append(
+                    Finding(
+                        "required-jobs",
+                        f"必过作业在 PR 中缺失：{display_name}（来自 {location}）",
                     )
                 )
                 continue
-            unused.remove(matched)
-            if matched.if_value != step.if_value:
+            if _canon(_job_without_steps(base_job)) != _canon(_job_without_steps(head_job)):
                 findings.append(
                     Finding(
-                        "workflow-if",
-                        "已有步骤的 if 被新增或修改："
-                        f"{location}/{step.key}"
-                        f"（main={step.if_value!r}，PR={matched.if_value!r}）",
+                        "required-job-keys",
+                        f"必过作业除追加步骤外必须与 main 深相等：{location}",
                     )
                 )
-            if (
-                matched.run != step.run
-                or matched.uses != step.uses
-                or matched.with_values != step.with_values
-                or matched.working_directory != step.working_directory
-            ):
+            base_steps = as_list(base_job.get("steps"))
+            head_steps = as_list(head_job.get("steps"))
+            if len(head_steps) < len(base_steps):
                 findings.append(
                     Finding(
                         "required-job-steps",
-                        f"必过作业步骤的 run/uses/with 被修改：{location}/{step.key}",
+                        f"必过作业步骤被删除：{location}",
                     )
                 )
+                continue
+            for index, base_step in enumerate(base_steps):
+                if _canon(base_step) != _canon(head_steps[index]):
+                    findings.append(
+                        Finding(
+                            "required-job-steps",
+                            f"必过作业已有步骤必须与 main 深相等：{location}#{index}",
+                        )
+                    )
     return findings
 
 
-def _find_job_by_display_name(
-    jobs: list[WorkflowJob], base_job: WorkflowJob
-) -> WorkflowJob | None:
-    same_file = [
-        job
-        for job in jobs
-        if job.display_name == base_job.display_name and job.workflow == base_job.workflow
-    ]
-    if same_file:
-        return same_file[0]
-    matches = [job for job in jobs if job.display_name == base_job.display_name]
-    if matches:
-        return matches[0]
+def _workflow_documents(repo_root: Path) -> dict[str, dict[str, object]]:
+    documents: dict[str, dict[str, object]] = {}
+    for path in _workflow_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        documents[relative] = load_yaml_mapping(path.read_text(encoding="utf-8"))
+    return documents
+
+
+def _document_jobs(document: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    jobs: list[tuple[str, dict[str, object]]] = []
+    for job_id, raw_job in as_mapping(document.get("jobs")).items():
+        job = as_mapping(raw_job)
+        display = as_optional_str(job.get("name")) or job_id
+        jobs.append((display, job))
+    return jobs
+
+
+def _find_workflow_document(
+    documents: dict[str, dict[str, object]],
+    workflow: str,
+    base_jobs: list[tuple[str, dict[str, object]]],
+) -> dict[str, object] | None:
+    if workflow in documents:
+        return documents[workflow]
+    wanted = {name for name, _job in base_jobs}
+    for document in documents.values():
+        names = {name for name, _job in _document_jobs(document)}
+        if wanted <= names:
+            return document
     return None
 
 
-def _match_head_step(
-    base_step: WorkflowStep, candidates: list[WorkflowStep]
-) -> WorkflowStep | None:
-    if base_step.name is not None:
-        for candidate in candidates:
-            if candidate.name == base_step.name:
-                return candidate
-        return None
-    for candidate in candidates:
-        if (
-            candidate.run == base_step.run
-            and candidate.uses == base_step.uses
-            and candidate.with_values == base_step.with_values
-            and candidate.working_directory == base_step.working_directory
-        ):
-            return candidate
+def _find_raw_job(
+    jobs: list[tuple[str, dict[str, object]]], display_name: str
+) -> dict[str, object] | None:
+    for name, job in jobs:
+        if name == display_name:
+            return job
     return None
+
+
+def _job_without_steps(job: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in job.items() if key != "steps"}
+
+
+def _canon(value: object) -> object:
+    if isinstance(value, dict):
+        mapping = as_mapping(cast(dict[object, object], value))
+        return {key: _canon(mapping[key]) for key in sorted(mapping)}
+    if isinstance(value, list):
+        return [_canon(item) for item in as_list(cast(list[object], value))]
+    return value
+
+
+def _check_repo_guard_equality(base: Path, head: Path) -> list[Finding]:
+    base_path = base / ".github" / "workflows" / "repo-guard.yml"
+    head_path = head / ".github" / "workflows" / "repo-guard.yml"
+    if not head_path.is_file():
+        return [
+            Finding(
+                "repo-guard-security",
+                "缺少 .github/workflows/repo-guard.yml",
+            )
+        ]
+    if not base_path.is_file():
+        return [
+            Finding(
+                "repo-guard-equality",
+                "main 尚无 repo-guard.yml，PR 中的该文件视为需所有者处理的变更",
+            )
+        ]
+    base_doc = load_yaml_mapping(base_path.read_text(encoding="utf-8"))
+    head_doc = load_yaml_mapping(head_path.read_text(encoding="utf-8"))
+    if _canon(base_doc) != _canon(head_doc):
+        return [
+            Finding(
+                "repo-guard-equality",
+                "repo-guard.yml 的解析结果与 main 不是深相等",
+            )
+        ]
+    return []
 
 
 def _check_repo_guard_security(head: Path) -> list[Finding]:
@@ -499,9 +577,9 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
     findings: list[Finding] = []
     trigger = as_mapping(document.get("on"))
     target = as_mapping(trigger.get("pull_request_target"))
-    if "pull_request_target" not in trigger:
+    if set(trigger) != {"pull_request_target"}:
         findings.append(
-            Finding("repo-guard-security", "repo-guard 触发器不再是 pull_request_target")
+            Finding("repo-guard-security", "repo-guard 只允许 pull_request_target 触发器")
         )
     branches = _string_list(target.get("branches"))
     if "main" not in branches:
@@ -529,7 +607,7 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
                 )
             )
     for value in _iter_strings(document):
-        if "secrets." in value:
+        if SECRETS_IDENTIFIER.search(value):
             findings.append(
                 Finding("repo-guard-security", "repo-guard 引用了 secrets")
             )
@@ -543,6 +621,13 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
     if not _has_fork_fail_closed(steps):
         findings.append(
             Finding("repo-guard-security", "repo-guard 去掉了 fork 失败关闭")
+        )
+    if not _trusted_checkout_is_allowlisted(steps):
+        findings.append(
+            Finding(
+                "repo-guard-security",
+                "repo-guard trusted 检出的 ref/repository 不在允许列表中",
+            )
         )
     for step in steps:
         uses = as_optional_str(step.get("uses")) or ""
@@ -591,6 +676,37 @@ def _check_pyright_strict(head: Path) -> list[Finding]:
             )
         ]
     return []
+
+
+def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
+    base_cfg = _pyright_config(base)
+    head_cfg = _pyright_config(head)
+    findings: list[Finding] = []
+    base_include = _optional_str_list(base_cfg, "include")
+    head_include = _optional_str_list(head_cfg, "include")
+    if base_include is None and head_include is not None:
+        findings.append(
+            Finding("pyright-scope", "pyright include 从全部文件收窄为显式列表")
+        )
+    elif base_include is not None:
+        missing = [path for path in base_include if path not in (head_include or [])]
+        if head_include is None:
+            missing = []
+        if missing:
+            findings.append(
+                Finding(
+                    "pyright-scope",
+                    "pyright include 被收窄，缺少：" + ", ".join(missing),
+                )
+            )
+    base_exclude = set(_optional_str_list(base_cfg, "exclude") or [])
+    head_exclude = set(_optional_str_list(head_cfg, "exclude") or [])
+    added = sorted(head_exclude - base_exclude)
+    if added:
+        findings.append(
+            Finding("pyright-scope", "pyright 新增 exclude：" + ", ".join(added))
+        )
+    return findings
 
 
 def _check_ruff_rules(base: Path, head: Path) -> list[Finding]:
@@ -853,9 +969,28 @@ def _has_fork_fail_closed(steps: list[dict[str, object]]) -> bool:
     for step in steps:
         condition = as_optional_str(step.get("if")) or ""
         run = as_optional_str(step.get("run")) or ""
-        if "head.repo" in condition and "exit 1" in run:
+        if _normalize_if(condition) == FORK_FAIL_CLOSED_IF and "exit 1" in run:
             return True
     return False
+
+
+def _trusted_checkout_is_allowlisted(steps: list[dict[str, object]]) -> bool:
+    for step in steps:
+        uses = as_optional_str(step.get("uses")) or ""
+        with_values = as_mapping(step.get("with"))
+        path = as_optional_str(with_values.get("path"))
+        if not uses.startswith("actions/checkout") or path != "trusted":
+            continue
+        ref = as_optional_str(with_values.get("ref"))
+        repository = as_optional_str(with_values.get("repository"))
+        if ref not in TRUSTED_CHECKOUT_REFS:
+            return False
+        return repository in {None, "${{ github.repository }}"}
+    return False
+
+
+def _normalize_if(value: str) -> str:
+    return " ".join(value.split())
 
 
 def _is_false(value: object) -> bool:
@@ -903,18 +1038,29 @@ def _tool_table(repo_root: Path) -> dict[str, object]:
     return _as_dict(data.get("tool"))
 
 
-def _pyright_mode(repo_root: Path) -> str | None:
+def _pyright_config(repo_root: Path) -> dict[str, object]:
     pyrightconfig = repo_root / "pyrightconfig.json"
     if pyrightconfig.is_file():
         loaded = json.loads(pyrightconfig.read_text(encoding="utf-8"))
-        mode = _as_dict(loaded).get("typeCheckingMode")
-        if isinstance(mode, str):
-            return mode
-    table = _as_dict(_tool_table(repo_root).get("pyright"))
-    mode_value = table.get("typeCheckingMode")
+        config = _as_dict(loaded)
+        if "typeCheckingMode" not in config:
+            config = dict(config)
+            config["typeCheckingMode"] = "standard"
+        return config
+    return _as_dict(_tool_table(repo_root).get("pyright"))
+
+
+def _pyright_mode(repo_root: Path) -> str | None:
+    mode_value = _pyright_config(repo_root).get("typeCheckingMode")
     if isinstance(mode_value, str):
         return mode_value
     return None
+
+
+def _optional_str_list(config: dict[str, object], key: str) -> list[str] | None:
+    if key not in config:
+        return None
+    return _as_str_list(config.get(key))
 
 
 @dataclass(frozen=True)

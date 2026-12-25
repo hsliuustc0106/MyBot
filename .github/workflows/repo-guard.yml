@@ -19,7 +19,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Fail closed on fork pull requests
-        if: github.event.pull_request.head.repo == null || github.event.pull_request.head.repo.full_name != github.repository
+        if: >-
+          github.event.pull_request.head.repo == null
+          || github.event.pull_request.head.repo.full_name != github.repository
         run: |
           echo "fork PR 失败关闭：repo-guard 不检出、不执行 fork 代码。"
           echo "请由仓库所有者处理该 fork PR。见 ADR-0007。"
@@ -29,7 +31,7 @@ jobs:
         if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.ref }}
           path: trusted
           persist-credentials: false
 

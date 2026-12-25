@@ -50,7 +50,7 @@
 #### 可信闸门
 
 - `repo-guard` 由 `pull_request_target` 触发，事件类型为 `opened`、`synchronize`、`reopened`、`ready_for_review`，且仅针对 `main`。
-- 它把 **base（`main`）** 检出到 `trusted/`，把 **PR head** 检出到 `pr/`。闸门脚本与测试只从 `trusted/` 运行。
+- 它把 **当前 `main`** 检出到 `trusted/`：trusted 使用 `ref: ${{ github.event.pull_request.base.ref }}`，以便落后的 PR 仍用最新 base 分支上的闸门，而不是事件里可能过期的 `base.sha`。PR head 检出到 `pr/`。闸门脚本与测试只从 `trusted/` 运行。
 - 两次检出都设置 `persist-credentials: false`。
 - 权限仅为 `contents: read`，不注入任何密钥。
 - 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
@@ -87,15 +87,15 @@
 
 一旦触及这些路径，`repo-guard` 对削弱行为硬失败，包括：
 
-- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件本身的出现或变更也视为削弱，交所有者处理
+- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件即使为空或只有注释，只要被新增或修改也视为削弱，交所有者处理
 - pytest `addopts` 新增过滤参数（如 `--deselect`、`-k`、`-m`、`--ignore`、`--ignore-glob`、`-p no:...`）
 - 新增 `skip` / `xfail` / `skipif`，以及测试或 `conftest.py` 中的 `pytest.skip()`、`pytest.importorskip()`、`pytest.xfail()`、`unittest.skip` / `skipIf` / `skipUnless`
 - `conftest.py` 新增 `collect_ignore`、`collect_ignore_glob` 或 `pytest_collection_modifyitems`
 - `continue-on-error`、`if: always()`、`|| true`、`|| :`、`|| echo`、`; true`、`set +e` 或同类软失败
 - 已有作业或步骤上新增或修改 `if:`
-- 必过作业按显示名对齐后，删除步骤，或改动步骤的 `run` / `uses` / `with`；允许只新增步骤
-- `repo-guard.yml` 放宽权限、引用 secrets、启用缓存、`persist-credentials` 不为 false、去掉 fork 失败关闭、改从 `pr/` 执行闸门脚本，或更改触发器
-- pyright 不再是 `strict`
+- 必过作业按显示名对齐后，作业映射必须与 main 深相等；只允许在已有步骤之后追加新步骤。已有步骤的全部键必须深相等。含必过作业的工作流，其 `on` / `env` / `defaults` / `permissions` / `concurrency` 必须与 main 深相等
+- `repo-guard.yml` 的解析结果必须与 main 深相等；并继续检查只读权限、secrets 标识符、缓存、`persist-credentials`、fork 失败关闭的精确条件、trusted 检出的允许 ref/repository、仅 `pull_request_target` 触发，以及不得从 `pr/` 执行闸门脚本
+- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include` 或新增 `exclude` 视为削弱
 - 删除或忽略 ruff 规则
 - 删除或重命名必过作业
 - 收窄 pytest `testpaths`

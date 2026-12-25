@@ -74,6 +74,10 @@ def test_workflow_uses_pull_request_target_and_read_only_permissions() -> None:
     assert "python -m tools.ci.repo_guard --base . --head ../pr" in text
     assert "working-directory: trusted" in text
     assert "working-directory: pr" not in text
+    assert "github.event.pull_request.base.ref" in text
+    assert "github.event.pull_request.base.sha" not in text
+    assert "secrets[" not in text
+    assert "toJSON(secrets)" not in text
 
 
 def test_workflow_fails_closed_on_forks() -> None:

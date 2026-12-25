@@ -41,16 +41,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Fail closed on fork pull requests
-        if: github.event.pull_request.head.repo.full_name != github.repository
+        if: >-
+          github.event.pull_request.head.repo == null
+          || github.event.pull_request.head.repo.full_name != github.repository
         run: exit 1
       - name: Checkout trusted base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           path: trusted
           persist-credentials: false
       - name: Checkout pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           path: pr
           persist-credentials: false
       - name: Install uv
@@ -473,7 +477,9 @@ def test_job_if_false_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(finding.rule == "workflow-if" for finding in report.findings)
+    assert any(
+        finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings
+    )
 
 
 def test_step_if_always_fails(tmp_path: Path) -> None:
@@ -488,7 +494,9 @@ def test_step_if_always_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(finding.rule == "workflow-if" for finding in report.findings)
+    assert any(
+        finding.rule in {"workflow-if", "required-job-steps"} for finding in report.findings
+    )
     assert any(finding.rule == "workflow-soft-fail" for finding in report.findings)
 
 
@@ -645,7 +653,9 @@ jobs:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(finding.rule == "workflow-if" for finding in report.findings)
+    assert any(
+        finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings
+    )
 
 
 def test_required_job_extra_step_passes(tmp_path: Path) -> None:
@@ -717,7 +727,9 @@ def test_repo_guard_fork_guard_removed_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     stripped = GUARD_WORKFLOW.replace(
         "      - name: Fail closed on fork pull requests\n"
-        "        if: github.event.pull_request.head.repo.full_name != github.repository\n"
+        "        if: >-\n"
+        "          github.event.pull_request.head.repo == null\n"
+        "          || github.event.pull_request.head.repo.full_name != github.repository\n"
         "        run: exit 1\n",
         "",
     )
@@ -746,4 +758,188 @@ def test_repo_guard_trigger_changed_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert any("pull_request_target" in finding.detail for finding in report.findings)
+
+
+def test_required_job_step_env_pytest_addopts_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "      - run: uv run pytest\n",
+            "      - run: uv run pytest\n        env:\n          PYTEST_ADDOPTS: --co\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-steps" for finding in report.findings)
+
+
+def test_required_job_env_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    env:\n      PYTEST_ADDOPTS: --co\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-keys" for finding in report.findings)
+
+
+def test_required_workflow_env_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "jobs:\n",
+            "env:\n  PYTEST_ADDOPTS: --co\njobs:\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-workflow" for finding in report.findings)
+
+
+def test_required_job_shell_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "      - run: uv run pytest\n",
+            "      - run: uv run pytest\n        shell: bash -x {0}\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-steps" for finding in report.findings)
+
+
+def test_required_workflow_defaults_run_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "jobs:\n",
+            "defaults:\n  run:\n    shell: bash\njobs:\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-workflow" for finding in report.findings)
+
+
+def test_repo_guard_trusted_ref_head_sha_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "ref: ${{ github.event.pull_request.base.ref }}",
+            "ref: ${{ github.event.pull_request.head.sha }}",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "repo-guard-equality" for finding in report.findings)
+    assert any("trusted" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_added_pull_request_trigger_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "  pull_request_target:\n",
+            "  pull_request:\n  pull_request_target:\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "repo-guard-equality" for finding in report.findings)
+    assert any("pull_request_target" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_secrets_index_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    secret_expr = "${{ secrets" + "['X'] }}"
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+            "        env:\n          TOKEN: "
+            + secret_expr
+            + "\n        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("secrets" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_tojson_secrets_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    secret_expr = "${{ toJSON(" + "secrets) }}"
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+            "        env:\n          TOKEN: "
+            + secret_expr
+            + "\n        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("secrets" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_fork_condition_always_false_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            ">-\n"
+            "          github.event.pull_request.head.repo == null\n"
+            "          || github.event.pull_request.head.repo.full_name != github.repository",
+            "false",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("fork" in finding.detail for finding in report.findings)
+
+
+def test_pyrightconfig_without_mode_is_not_strict(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "pyrightconfig.json", "{}\n")
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-strict" for finding in report.findings)
+
+
+def test_pyright_include_narrowed_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "pyproject.toml", BASE_PYPROJECT + '\ninclude = ["tools/ci"]\n')
+    _write(head, "pyproject.toml", BASE_PYPROJECT + '\ninclude = ["tools/ci/tests"]\n')
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-scope" for finding in report.findings)
+
+
+def test_pyright_exclude_added_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT + '\nexclude = ["tools/ci/tests"]\n',
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-scope" for finding in report.findings)
+
+
+def test_empty_removed_tests_list_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ci/removed-tests.txt", "# none\n")
+    report = compare_trees(base, head)
+    assert any(finding.rule == "removed-tests-list" for finding in report.findings)
 
