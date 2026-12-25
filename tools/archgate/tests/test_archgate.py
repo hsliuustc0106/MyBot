@@ -15,6 +15,11 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag01_positive",
     "ag02_positive",
     "ag02_positive_components_public_api",
+    "ag02_positive_scoped_call",
+    "ag02_positive_public_attr_arg",
+    "ag02_positive_public_annotation",
+    "ag02_positive_lambda_shadow",
+    "ag02_positive_local_shadow",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -102,6 +107,16 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_cast_arg", "AG-02"),
     ("ag02_negative_bool_or_left", "AG-02"),
     ("ag02_negative_paren_binding", "AG-02"),
+    ("ag02_negative_chained_assign", "AG-02"),
+    ("ag02_negative_walrus_expr", "AG-02"),
+    ("ag02_negative_vars_value", "AG-02"),
+    ("ag02_negative_from_sys_modules", "AG-02"),
+    ("ag02_negative_eval", "AG-02"),
+    ("ag02_negative_exec", "AG-02"),
+    ("ag02_negative_compile", "AG-02"),
+    ("ag02_negative_builtins_getattr", "AG-02"),
+    ("ag02_negative_sys_modules_as", "AG-02"),
+    ("ag02_negative_print_module", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -187,6 +202,27 @@ def test_ag06_scans_fixture_directory(tmp_path: Path) -> None:
     leak.write_text("leak\n", encoding="utf-8")
     (fixture_root / "DSH_HOME").mkdir()
     (fixture_root / "DSH_HOME" / "c.json").write_text("{}\n", encoding="utf-8")
+    result = check_repo(tmp_path)
+    assert not result.ok
+    assert any(violation.rule_id == "AG-06" for violation in result.violations)
+    completed = run_archgate(tmp_path)
+    assert completed.returncode != 0
+    assert "AG-06" in completed.stdout
+
+
+def test_ag06_does_not_skip_nested_known_negative_dir(tmp_path: Path) -> None:
+    leak = (
+        tmp_path
+        / "tools"
+        / "archgate"
+        / "fixtures"
+        / "ag02_positive"
+        / "ag06_negative"
+        / "logs"
+        / "real.log"
+    )
+    leak.parent.mkdir(parents=True)
+    leak.write_text("leak\n", encoding="utf-8")
     result = check_repo(tmp_path)
     assert not result.ok
     assert any(violation.rule_id == "AG-06" for violation in result.violations)

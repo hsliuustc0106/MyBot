@@ -143,12 +143,10 @@ def iter_fixture_files(root: Path) -> tuple[Path, ...]:
     files: list[Path] = []
     for current, dirnames, filenames in fixture_root.walk():
         current_path = Path(current)
-        dirnames[:] = [
-            name
-            for name in dirnames
-            if name not in {"__pycache__", ".git"} and name not in _AG06_NEGATIVE_FIXTURES
-        ]
-        if current_path.name in _AG06_NEGATIVE_FIXTURES:
+        dirnames[:] = [name for name in dirnames if name not in {"__pycache__", ".git"}]
+        if current_path == fixture_root:
+            dirnames[:] = [name for name in dirnames if name not in _AG06_NEGATIVE_FIXTURES]
+        elif current_path.parent == fixture_root and current_path.name in _AG06_NEGATIVE_FIXTURES:
             dirnames[:] = []
             continue
         for filename in filenames:
