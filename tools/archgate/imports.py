@@ -2399,17 +2399,18 @@ def _dynamic_code_refs(
     packages: _PkgTable | None = None,
 ) -> list[ImportRef]:
     refs: list[ImportRef] = []
-    code_names = _dynamic_code_names(tree, packages)
+    parents = _parent_map(tree)
+    code_names = _dynamic_code_names(tree, packages, parents)
     for node in ast.walk(tree):
         import_hit = isinstance(node, ast.ImportFrom) and _imports_dynamic_code(node)
         call_hit = isinstance(node, ast.Call) and _is_dynamic_code_callee(
-            node.func, bindings, code_names, packages
+            node.func, bindings, code_names, packages, parents
         )
         name_hit = (
             isinstance(node, ast.Name)
             and node.id in code_names
             and isinstance(node.ctx, ast.Load)
-            and not _dynamic_code_name_shadowed(node, packages)
+            and not _dynamic_code_name_shadowed(node, packages, parents)
         )
         if import_hit or call_hit or name_hit:
             refs.append(
@@ -2430,7 +2431,11 @@ def _imports_dynamic_code(node: ast.ImportFrom) -> bool:
     return any(alias.name == "*" or alias.name in _DYNAMIC_CODE for alias in node.names)
 
 
-def _dynamic_code_names(tree: ast.AST, packages: _PkgTable | None = None) -> set[str]:
+def _dynamic_code_names(
+    tree: ast.AST,
+    packages: _PkgTable | None = None,
+    parents: dict[ast.AST, ast.AST] | None = None,
+) -> set[str]:
     names = set(_DYNAMIC_CODE)
     assignments: list[tuple[str, ast.expr]] = []
     for node in ast.walk(tree):
@@ -2458,7 +2463,7 @@ def _dynamic_code_names(tree: ast.AST, packages: _PkgTable | None = None) -> set
             if name in names:
                 continue
             if isinstance(value, ast.Name) and value.id in names:
-                if _dynamic_code_name_shadowed(value, packages):
+                if _dynamic_code_name_shadowed(value, packages, parents):
                     continue
                 names.add(name)
                 changed = True
@@ -2596,9 +2601,10 @@ def _is_dynamic_code_callee(
     bindings: _Bindings,
     code_names: set[str],
     packages: _PkgTable | None = None,
+    parents: dict[ast.AST, ast.AST] | None = None,
 ) -> bool:
     if isinstance(node, ast.Name) and node.id in code_names:
-        return not _dynamic_code_name_shadowed(node, packages)
+        return not _dynamic_code_name_shadowed(node, packages, parents)
     return (
         isinstance(node, ast.Attribute)
         and node.attr in _DYNAMIC_CODE
@@ -2606,16 +2612,191 @@ def _is_dynamic_code_callee(
     )
 
 
-def _dynamic_code_name_shadowed(node: ast.Name, packages: _PkgTable | None) -> bool:
+def _dynamic_code_name_shadowed(
+    node: ast.Name,
+    packages: _PkgTable | None,
+    parents: dict[ast.AST, ast.AST] | None = None,
+) -> bool:
     if packages is None or node.id != "help":
         return False
+    header_owner = _help_header_owner(node, parents)
+    if header_owner is not None:
+        return _help_shadowed_in_enclosing_scope(header_owner, packages)
+    outer_comp = _help_comprehension_outer_iter_owner(node, parents)
+    if outer_comp is not None:
+        return _help_shadowed_in_enclosing_scope(outer_comp, packages)
+    if _help_is_prebind_assignment_rhs(node, parents):
+        return _help_already_bound_in_scope(node, packages, parents)
     scope_id = packages.node_scope.get(id(node))
     if scope_id is None:
         return False
     scope_node = packages.scope_nodes.get(scope_id)
+    if isinstance(scope_node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        return _help_comprehension_binding_is_safe(scope_node, packages, parents)
     if not isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         return False
     return packages.is_param_name(node, node.id) or packages.is_local_name(node, node.id)
+
+
+def _help_header_owner(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> ast.AST | None:
+    if parents is None:
+        return None
+    current: ast.AST = node
+    while current in parents:
+        parent = parents[current]
+        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                current in parent.decorator_list
+                or current is parent.returns
+                or current is parent.args
+            ):
+                return parent
+            if isinstance(current, ast.arg) and current.annotation is not None:
+                return parent
+        if isinstance(parent, ast.arguments) and (
+            current in parent.defaults
+            or current in parent.kw_defaults
+            or isinstance(current, ast.arg)
+        ):
+            owner = parents.get(parent)
+            if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return owner
+        if isinstance(parent, ast.Lambda) and current is parent.args:
+            return parent
+        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return None
+        current = parent
+    return None
+
+
+def _help_comprehension_outer_iter_owner(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> ast.AST | None:
+    if parents is None:
+        return None
+    current: ast.AST = node
+    while current in parents:
+        parent = parents[current]
+        if isinstance(parent, ast.comprehension) and current is parent.iter:
+            owner = parents.get(parent)
+            if (
+                isinstance(owner, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
+                and owner.generators
+                and owner.generators[0] is parent
+            ):
+                return owner
+            return None
+        if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return None
+        current = parent
+    return None
+
+
+def _help_is_prebind_assignment_rhs(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> bool:
+    if parents is None:
+        return False
+    current: ast.AST = node
+    while current in parents:
+        parent = parents[current]
+        if isinstance(parent, ast.Assign) and current is parent.value:
+            return any(_target_binds_help(target) for target in parent.targets)
+        if isinstance(parent, (ast.AnnAssign, ast.NamedExpr)) and current is parent.value:
+            return _target_binds_help(parent.target)
+        if isinstance(parent, ast.stmt):
+            return False
+        current = parent
+    return False
+
+
+def _target_binds_help(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == "help"
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_target_binds_help(elt) for elt in node.elts)
+    return False
+
+
+def _help_already_bound_in_scope(
+    node: ast.Name,
+    packages: _PkgTable,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> bool:
+    if packages.is_param_name(node, "help"):
+        header_owner = _help_header_owner(node, parents)
+        if header_owner is None:
+            return True
+    scope_id = packages.node_scope.get(id(node))
+    scope_node = packages.scope_nodes.get(scope_id) if scope_id is not None else None
+    if not isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return False
+    assign = _enclosing_help_assignment(node, parents)
+    if assign is None:
+        return False
+    for child in ast.walk(scope_node):
+        if child is assign:
+            return False
+        if isinstance(child, ast.Assign) and any(_target_binds_help(t) for t in child.targets):
+            return True
+        if isinstance(child, (ast.AnnAssign, ast.NamedExpr)) and _target_binds_help(child.target):
+            return True
+    return False
+
+
+def _enclosing_help_assignment(
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> ast.AST | None:
+    if parents is None:
+        return None
+    current: ast.AST = node
+    while current in parents:
+        parent = parents[current]
+        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            return parent
+        current = parent
+    return None
+
+
+def _help_shadowed_in_enclosing_scope(owner: ast.AST, packages: _PkgTable) -> bool:
+    scope_id = packages.parent.get(id(owner))
+    while scope_id is not None:
+        scope_node = packages.scope_nodes.get(scope_id)
+        if isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            params = packages.params.get(scope_id, set())
+            locals_ = packages.locals.get(scope_id, set())
+            if "help" in params or "help" in locals_:
+                return True
+        scope_id = packages.parent.get(scope_id)
+    return False
+
+
+def _help_comprehension_binding_is_safe(
+    scope_node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    packages: _PkgTable,
+    parents: dict[ast.AST, ast.AST] | None,
+) -> bool:
+    if not scope_node.generators:
+        return False
+    target = scope_node.generators[0].target
+    if not _target_binds_help(target):
+        return False
+    iter_node = scope_node.generators[0].iter
+    for child in ast.walk(iter_node):
+        if (
+            isinstance(child, ast.Name)
+            and child.id == "help"
+            and isinstance(child.ctx, ast.Load)
+            and not _dynamic_code_name_shadowed(child, packages, parents)
+        ):
+            return False
+    return True
 
 
 def _module_mapping_value_refs(
