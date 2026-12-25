@@ -16,7 +16,17 @@ _BUILTINS = "builtins"
 _IMPORT_MODULE = "import_module"
 _DUNDER_IMPORT = "__import__"
 _DYNAMIC_FUNCS = frozenset({_IMPORT_MODULE, _DUNDER_IMPORT})
-_REFLECTION_IMPORT_ROOTS = ("importlib", "sys", "builtins")
+_REFLECTION_IMPORT_ROOTS = (
+    "importlib",
+    "sys",
+    "builtins",
+    "pkgutil",
+    "runpy",
+    "zipimport",
+    "unittest",
+    "unittest.mock",
+    "mock",
+)
 _UTIL_LOADERS = frozenset(
     {
         "find_spec",
@@ -162,8 +172,10 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_dynamic_code_refs(tree, bindings))
     refs.extend(_builtins_access_refs(tree, bindings))
     refs.extend(_module_mapping_value_refs(tree, bindings, refs, root, packages))
-    refs.extend(_name_loader_refs(tree, root))
-    refs.extend(_non_name_handle_assign_refs(tree, bindings, packages))
+    loaders = _collect_name_loaders(tree)
+    refs.extend(_name_loader_refs(tree, root, loaders))
+    refs.extend(_name_loader_handle_refs(tree, bindings, packages, loaders))
+    refs.extend(_non_name_handle_assign_refs(tree, bindings, packages, loaders))
     return ParseResult(refs=tuple(refs))
 
 
@@ -499,7 +511,7 @@ def _dynamic_import_ref(node: ast.Call, bindings: _Bindings) -> ImportRef | None
                 dynamic=True,
                 unresolved_dynamic=True,
             )
-        if _is_dunder_import_call(node, bindings) and _is_reflection_import_name(resolved):
+        if _is_reflection_import_name(resolved):
             return ImportRef(
                 module="",
                 names=(),
@@ -559,10 +571,6 @@ def _callee_kind(func: ast.expr, bindings: _Bindings) -> str | None:
 def _is_reflection_import_name(name: str) -> bool:
     module = normalize_module(name)
     return any(module == root or module.startswith(f"{root}.") for root in _REFLECTION_IMPORT_ROOTS)
-
-
-def _is_dunder_import_call(node: ast.Call, bindings: _Bindings) -> bool:
-    return _is_dunder_import_value(node.func, bindings)
 
 
 def _is_dunder_import_value(node: ast.expr, bindings: _Bindings) -> bool:
@@ -2437,8 +2445,13 @@ class _NameLoaders:
     mock_patch_names: set[str]
 
 
-def _name_loader_refs(tree: ast.AST, root: Path) -> list[ImportRef]:
-    loaders = _collect_name_loaders(tree)
+def _name_loader_refs(
+    tree: ast.AST,
+    root: Path,
+    loaders: _NameLoaders | None = None,
+) -> list[ImportRef]:
+    if loaders is None:
+        loaders = _collect_name_loaders(tree)
     component_names = set(_component_dir_bindings(root))
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
@@ -2556,6 +2569,8 @@ def _name_loader_alias_bucket(value: ast.expr, loaders: _NameLoaders) -> set[str
             return loaders.zipimport_names
         if value.id in loaders.mock_module_names:
             return loaders.mock_module_names
+        if value.id in loaders.unittest_names:
+            return loaders.unittest_names
         if value.id in loaders.pkgutil_funcs:
             return loaders.pkgutil_funcs
         if value.id in loaders.pkgutil_path_funcs:
@@ -2686,11 +2701,125 @@ def _colon_name_to_dotted(value: str) -> str:
     return f"{module}.{attr}"
 
 
+def _name_loader_handle_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    packages: _PkgTable,
+    loaders: _NameLoaders,
+) -> list[ImportRef]:
+    parents = _parent_map(tree)
+    refs: list[ImportRef] = []
+    seen: set[int] = set()
+
+    def _fail(node: ast.AST) -> None:
+        marker = id(node)
+        if marker in seen:
+            return
+        seen.add(marker)
+        refs.append(_unresolved_ref(getattr(node, "lineno", 0)))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _is_getattr_call(node, bindings) and node.args:
+            target = node.args[0]
+            if _is_name_loader_module_handle(
+                target, loaders, packages
+            ) or _is_name_loader_func_handle(target, loaders, packages):
+                _fail(node)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "vars"
+            and node.args
+            and (
+                _is_name_loader_module_handle(node.args[0], loaders, packages)
+                or _is_name_loader_func_handle(node.args[0], loaders, packages)
+            )
+        ):
+            _fail(node)
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "__call__"
+            and (
+                _is_name_loader_func_handle(node.value, loaders, packages)
+                or _is_name_loader_module_handle(node.value, loaders, packages)
+            )
+        ):
+            _fail(node)
+        if not isinstance(node, ast.expr):
+            continue
+        is_module = _is_name_loader_module_handle(node, loaders, packages)
+        is_func = _is_name_loader_func_handle(node, loaders, packages)
+        if not is_module and not is_func:
+            continue
+        parent = parents.get(node)
+        if _allowed_name_loader_handle_use(node, parent, is_func):
+            continue
+        _fail(node)
+    return refs
+
+
+def _allowed_name_loader_handle_use(
+    node: ast.expr,
+    parent: ast.AST | None,
+    is_func: bool,
+) -> bool:
+    if parent is None or isinstance(parent, ast.Expr):
+        return True
+    if isinstance(parent, ast.Attribute) and parent.value is node:
+        return parent.attr != "__call__"
+    if isinstance(parent, ast.Call) and parent.func is node:
+        return is_func
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        return all(isinstance(target, ast.Name) for target in parent.targets)
+    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+        return isinstance(parent.target, ast.Name)
+    return isinstance(parent, ast.NamedExpr) and parent.value is node
+
+
+def _is_name_loader_module_handle(
+    node: ast.expr,
+    loaders: _NameLoaders,
+    packages: _PkgTable,
+) -> bool:
+    if isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load) or packages.is_param_name(node, node.id):
+            return False
+        return node.id in (
+            loaders.pkgutil_names
+            | loaders.runpy_names
+            | loaders.zipimport_names
+            | loaders.mock_module_names
+            | loaders.unittest_names
+        )
+    if not _is_mock_module_expr(node, loaders):
+        return False
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return not packages.is_param_name(node.value, node.value.id)
+    return True
+
+
+def _is_name_loader_func_handle(
+    node: ast.expr,
+    loaders: _NameLoaders,
+    packages: _PkgTable,
+) -> bool:
+    if isinstance(node, ast.Name) and (
+        not isinstance(node.ctx, ast.Load) or packages.is_param_name(node, node.id)
+    ):
+        return False
+    if isinstance(node, ast.Attribute) and node.attr == "__call__":
+        return False
+    return _name_loader_call_kind(node, loaders) is not None
+
+
 def _non_name_handle_assign_refs(
     tree: ast.AST,
     bindings: _Bindings,
     packages: _PkgTable,
+    loaders: _NameLoaders | None = None,
 ) -> list[ImportRef]:
+    if loaders is None:
+        loaders = _collect_name_loaders(tree)
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
         targets: list[ast.expr] = []
@@ -2713,7 +2842,7 @@ def _non_name_handle_assign_refs(
         elif isinstance(node, ast.With | ast.AsyncWith):
             for item in node.items:
                 if item.optional_vars is None:
-                    if _is_handle_or_mapping_value(item.context_expr, bindings, packages):
+                    if _is_handle_or_mapping_value(item.context_expr, bindings, packages, loaders):
                         refs.append(_unresolved_ref(lineno))
                     continue
                 targets.append(item.optional_vars)
@@ -2721,7 +2850,8 @@ def _non_name_handle_assign_refs(
         if not targets or not values:
             continue
         if not any(
-            _value_contains_handle_or_mapping(value, bindings, packages) for value in values
+            _value_contains_handle_or_mapping(value, bindings, packages, loaders)
+            for value in values
         ):
             continue
         if all(_is_simple_name_target(target) for target in targets):
@@ -2748,11 +2878,14 @@ def _value_contains_handle_or_mapping(
     node: ast.expr,
     bindings: _Bindings,
     packages: _PkgTable,
+    loaders: _NameLoaders,
 ) -> bool:
-    if _is_handle_or_mapping_value(node, bindings, packages):
+    if _is_handle_or_mapping_value(node, bindings, packages, loaders):
         return True
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return any(_value_contains_handle_or_mapping(elt, bindings, packages) for elt in node.elts)
+        return any(
+            _value_contains_handle_or_mapping(elt, bindings, packages, loaders) for elt in node.elts
+        )
     return False
 
 
@@ -2760,8 +2893,13 @@ def _is_handle_or_mapping_value(
     node: ast.expr,
     bindings: _Bindings,
     packages: _PkgTable,
+    loaders: _NameLoaders,
 ) -> bool:
     if _is_builtins_mapping_source(node, bindings):
+        return True
+    if _is_name_loader_module_handle(node, loaders, packages) or _is_name_loader_func_handle(
+        node, loaders, packages
+    ):
         return True
     if isinstance(node, ast.Name):
         return (
