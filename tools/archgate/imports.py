@@ -2154,6 +2154,7 @@ def _operator_access_refs(
     loaders: _NameLoaders,
 ) -> list[ImportRef]:
     operator_names, attrgetter_names, methodcaller_names = _operator_names(tree)
+    tainted_names, tainted_attrs = _tainted_string_bindings(tree)
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -2162,7 +2163,11 @@ def _operator_access_refs(
             node.func, operator_names, attrgetter_names, methodcaller_names
         ):
             continue
-        if _operator_call_touches_import(node, bindings, packages, loaders):
+        if _operator_call_touches_import(
+            node, bindings, packages, loaders
+        ) or _attrgetter_touches_globals(
+            node, operator_names, attrgetter_names, tainted_names, tainted_attrs
+        ):
             refs.append(
                 ImportRef(
                     module="",
@@ -2208,6 +2213,41 @@ def _is_operator_accessor(
         and isinstance(node.value, ast.Name)
         and node.value.id in operator_names
     )
+
+
+def _is_attrgetter_call(
+    node: ast.expr,
+    operator_names: set[str],
+    attrgetter_names: set[str],
+) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in attrgetter_names
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "attrgetter"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in operator_names
+    )
+
+
+def _attr_path_has_globals(value: str) -> bool:
+    return any(segment == "__globals__" for segment in value.split("."))
+
+
+def _attrgetter_touches_globals(
+    node: ast.Call,
+    operator_names: set[str],
+    attrgetter_names: set[str],
+    tainted_names: dict[str, set[str]],
+    tainted_attrs: dict[str, set[str]],
+) -> bool:
+    if not _is_attrgetter_call(node.func, operator_names, attrgetter_names):
+        return False
+    for arg in node.args:
+        for value in _resolved_strings(arg, tainted_names, tainted_attrs):
+            if _attr_path_has_globals(value):
+                return True
+    return False
 
 
 _DANGEROUS_LOADER_METHODS = frozenset(

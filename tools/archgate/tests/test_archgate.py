@@ -338,6 +338,8 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_importlib_bootstrap_alias_attr", "AG-02"),
     ("ag02_negative_importlib_dict_bootstrap", "AG-02"),
     ("ag02_negative_getattr_globals", "AG-02"),
+    ("ag02_negative_attrgetter_dotted_globals", "AG-02"),
+    ("ag02_negative_attrgetter_multi_globals", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
