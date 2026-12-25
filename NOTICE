@@ -1,0 +1,8 @@
+MyBot
+Copyright 2026 MyBot contributors
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+This repository does not yet vendor third-party runtime code.
+When DSH or other dependencies are introduced, their notices belong in this file.

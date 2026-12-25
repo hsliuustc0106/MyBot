@@ -1,0 +1,10 @@
+# 协议文档
+
+本目录是工作规则、测试、持久化与 harness 约束的精简版。架构取舍见 [`docs/adr/`](../adr/)。
+
+| 文档 | 内容 |
+| --- | --- |
+| [working-rules.md](working-rules.md) | 切片、评审、禁止入库、合入方式 |
+| [testing.md](testing.md) | 测试分层与本机/CI 检查 |
+| [persistence-and-harness.md](persistence-and-harness.md) | `control_store`、草稿/Final、DSH 接入与补丁 |
+| [archgate.md](archgate.md) | AG-01…AG-09 与 `component.toml` 字段 |
