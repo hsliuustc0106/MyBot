@@ -1964,3 +1964,50 @@ def test_gitignore_hiding_new_force_tracked_py_fails(tmp_path: Path) -> None:
     report = compare_trees(base, head)
     assert report.failed is True
     assert any(finding.rule == "ruff-scope" for finding in report.findings)
+
+
+def test_dot_ignore_future_pattern_fails_closed(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, ".ignore", "future-dir/\n")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any("新增 .ignore" in finding.detail for finding in report.findings)
+
+
+def test_nested_dot_ignore_future_pattern_fails_closed(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "pkg/.ignore", "later/**\n")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any("新增 .ignore" in finding.detail for finding in report.findings)
+
+
+@pytest.mark.parametrize(
+    "addopts",
+    [
+        '["-q", "-oxfail_strict=false"]',
+        '["-q", "-cfoo.ini"]',
+        '["-q", "-pno:cacheprovider"]',
+        '["-q", "--override-ini=python_files=test_noop.py"]',
+        '["-q", "--rootdir=tools"]',
+        '["-q", "--confcutdir=tools/ci"]',
+        '["-q", "--noconftest"]',
+        '["-q", "--ignore=tools/ci/tests"]',
+        '["-q", "--ignore-glob=test_*.py"]',
+        '["-q", "--deselect=tools/ci/tests/test_sample.py::test_beta"]',
+        '["-q", "-ktest_alpha"]',
+        '["-q", "-mnot_slow"]',
+    ],
+)
+def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace('addopts = ["-q"]', f"addopts = {addopts}"),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-filter-args" for finding in report.findings)

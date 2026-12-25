@@ -243,6 +243,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_pytest_config_files(base_root, head_root))
     findings.extend(_check_pytest_scope_keys(base_root, head_root))
     findings.extend(_check_git_excludes(base_root, head_root))
+    findings.extend(_check_ignore_files(base_root, head_root))
     findings.extend(_check_symlinks(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
     findings.extend(_check_shadow_required_checks(base_root, head_root))
@@ -1507,6 +1508,36 @@ def _check_git_excludes(base: Path, head: Path) -> list[Finding]:
     return findings
 
 
+def _iter_ignore_files(repo_root: Path) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for path in repo_root.rglob(".ignore"):
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        if path.is_file():
+            found[path.relative_to(repo_root).as_posix()] = path
+    return found
+
+
+def _check_ignore_files(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_files = _iter_ignore_files(base)
+    head_files = _iter_ignore_files(head)
+    for relative in sorted(set(base_files) | set(head_files)):
+        base_path = base_files.get(relative)
+        head_path = head_files.get(relative)
+        if base_path is None and head_path is not None:
+            findings.append(Finding("ruff-scope", f"新增 .ignore 文件：{relative}"))
+        elif base_path is not None and head_path is None:
+            findings.append(Finding("ruff-scope", f"删除 .ignore 文件：{relative}"))
+        elif (
+            base_path is not None
+            and head_path is not None
+            and base_path.read_bytes() != head_path.read_bytes()
+        ):
+            findings.append(Finding("ruff-scope", f"修改 .ignore 文件：{relative}"))
+    return findings
+
+
 def _check_symlinks(base: Path, head: Path) -> list[Finding]:
     base_links = _symlink_map(base)
     head_links = _symlink_map(head)
@@ -2360,43 +2391,32 @@ def _pytest_addopts(repo_root: Path) -> tuple[str, ...]:
         return tuple(raw.split())
 
 
+_ADDOPTS_LONG_REJECT: tuple[str, ...] = (
+    "--override-ini",
+    "--rootdir",
+    "--confcutdir",
+    "--noconftest",
+    "--ignore",
+    "--ignore-glob",
+    "--deselect",
+    "--config-file",
+)
+
+
+def _addopts_token_forbidden(token: str) -> bool:
+    if token.startswith(("-o", "-c", "-p", "-k", "-m")):
+        return True
+    flag = token.split("=", 1)[0]
+    if flag in FILTER_FLAGS or token in FILTER_FLAGS:
+        return True
+    return any(token == name or token.startswith(name + "=") for name in _ADDOPTS_LONG_REJECT)
+
+
 def _pytest_filter_args(repo_root: Path) -> frozenset[str]:
-    tokens = _pytest_addopts(repo_root)
     found: set[str] = set()
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        flag = token.split("=", 1)[0]
-        if flag in FILTER_FLAGS or token in FILTER_FLAGS:
-            found.add(token if "=" in token else flag)
-            if (
-                "=" not in token
-                and index + 1 < len(tokens)
-                and flag
-                in {
-                    "-o",
-                    "--override-ini",
-                    "-c",
-                    "--config-file",
-                    "--rootdir",
-                    "--confcutdir",
-                    "--deselect",
-                    "-k",
-                    "-m",
-                    "--ignore",
-                    "--ignore-glob",
-                }
-            ):
-                found.add(f"{flag} {tokens[index + 1]}")
-                index += 1
-        elif flag == "-p" or token.startswith("-p"):
-            value = token[2:] if token.startswith("-p") and token != "-p" else ""
-            if token == "-p" and index + 1 < len(tokens):
-                value = tokens[index + 1]
-                index += 1
-            if value.startswith("no:"):
-                found.add(f"-p {value}")
-        index += 1
+    for token in _pytest_addopts(repo_root):
+        if _addopts_token_forbidden(token):
+            found.add(token)
     return frozenset(found)
 
 
