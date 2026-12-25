@@ -44,12 +44,16 @@ REQUIRED_FILES: tuple[str, ...] = (
     "tools/ci/tests/test_repo_skeleton.py",
     "tools/ci/tests/test_weaken.py",
     "tools/ci/tests/test_repo_guard.py",
+    "tools/archgate/__init__.py",
+    "tools/archgate/__main__.py",
+    "tools/archgate/cli.py",
+    "tools/archgate/engine.py",
+    "tools/archgate/schemas/component.schema.json",
 )
 
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "components/",
     "contracts/",
-    "tools/archgate/",
     "testing/catalog/",
 )
 
@@ -62,11 +66,9 @@ def test_required_files_exist() -> None:
 def test_later_slice_trees_are_absent() -> None:
     # Slice-local invariant for the tree that owns this test file.
     # repo-guard sets MYBOT_REPO_ROOT to the PR tree; later slices may add
-    # tools/archgate/ or components/, so this check must not run against ROOT.
+    # components/, so this check must not run against ROOT.
     present = [
-        prefix
-        for prefix in FORBIDDEN_PREFIXES
-        if (_DEFAULT_ROOT / prefix.rstrip("/")).exists()
+        prefix for prefix in FORBIDDEN_PREFIXES if (_DEFAULT_ROOT / prefix.rstrip("/")).exists()
     ]
     assert present == []
 
@@ -82,8 +84,8 @@ def test_repo_guard_skeleton_allows_later_slice_dirs_on_pr_tree(tmp_path: Path) 
         shutil.copy2(source, target)
     archgate = pr_tree / "tools" / "archgate" / "placeholder.txt"
     component = pr_tree / "components" / "demo" / "placeholder.txt"
-    archgate.parent.mkdir(parents=True)
-    component.parent.mkdir(parents=True)
+    archgate.parent.mkdir(parents=True, exist_ok=True)
+    component.parent.mkdir(parents=True, exist_ok=True)
     archgate.write_text("ok\n", encoding="utf-8")
     component.write_text("ok\n", encoding="utf-8")
     env = os.environ.copy()

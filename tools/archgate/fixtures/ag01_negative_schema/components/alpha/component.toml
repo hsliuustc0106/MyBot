@@ -1,0 +1,5 @@
+name = "alpha"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "缺少嵌套表"

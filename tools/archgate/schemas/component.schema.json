@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mybot.local/schemas/component.schema.json",
+  "title": "component.toml",
+  "description": "每个 components/<name>/ 目录必须提供一份通过本 schema 校验的 component.toml。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "kind",
+    "language",
+    "owner",
+    "summary",
+    "interfaces",
+    "state",
+    "dependencies",
+    "tests"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "组件唯一名称，必须与目录名一致。"
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "description": "组件种类，例如 service、library、ui、tool。"
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1,
+      "description": "实现语言，例如 python、typescript。"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "维护责任人。"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "一句话职责。"
+    },
+    "interfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["public"],
+      "properties": {
+        "public": {
+          "type": "array",
+          "description": "允许其他组件依赖的公开接口。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sole_writer"],
+      "properties": {
+        "sole_writer": {
+          "type": "array",
+          "description": "本组件作为唯一写者的状态或存储。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed"],
+      "properties": {
+        "allowed": {
+          "type": "array",
+          "description": "允许依赖的组件或外部包。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roots"],
+      "properties": {
+        "roots": {
+          "type": "array",
+          "description": "本组件测试所在的根路径。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

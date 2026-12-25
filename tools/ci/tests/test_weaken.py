@@ -278,7 +278,7 @@ def test_pyright_not_strict_fails(tmp_path: Path) -> None:
 
 def test_pyright_strict_passes(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
-    _write(head, "pyproject.toml", BASE_PYPROJECT + "\npythonVersion = \"3.12\"\n")
+    _write(head, "pyproject.toml", BASE_PYPROJECT + '\npythonVersion = "3.12"\n')
     report = compare_trees(base, head)
     assert not any(finding.rule == "pyright-strict" for finding in report.findings)
 
@@ -421,8 +421,7 @@ def test_conftest_collection_modifyitems_fails(tmp_path: Path) -> None:
     _write(
         head,
         "conftest.py",
-        "def pytest_collection_modifyitems(config, items):\n"
-        "    items.clear()\n",
+        "def pytest_collection_modifyitems(config, items):\n    items.clear()\n",
     )
     report = compare_trees(base, head)
     assert report.failed is True
@@ -489,9 +488,7 @@ def test_job_if_false_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(
-        finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings
-    )
+    assert any(finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings)
 
 
 def test_step_if_always_fails(tmp_path: Path) -> None:
@@ -506,9 +503,7 @@ def test_step_if_always_fails(tmp_path: Path) -> None:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(
-        finding.rule in {"workflow-if", "required-job-steps"} for finding in report.findings
-    )
+    assert any(finding.rule in {"workflow-if", "required-job-steps"} for finding in report.findings)
     assert any(finding.rule == "workflow-soft-fail" for finding in report.findings)
 
 
@@ -665,9 +660,7 @@ jobs:
     )
     report = compare_trees(base, head)
     assert report.failed is True
-    assert any(
-        finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings
-    )
+    assert any(finding.rule in {"workflow-if", "required-job-keys"} for finding in report.findings)
 
 
 def test_required_job_extra_step_passes(tmp_path: Path) -> None:
@@ -968,7 +961,7 @@ def test_nested_ruff_toml_exclude_all_fails(tmp_path: Path) -> None:
 
 def test_nested_pyproject_change_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
-    _write(head, "tools/pyproject.toml", "[tool.ruff]\nexclude = [\"*\"]\n")
+    _write(head, "tools/pyproject.toml", '[tool.ruff]\nexclude = ["*"]\n')
     report = compare_trees(base, head)
     assert any(finding.rule == "nested-tool-config" for finding in report.findings)
 
@@ -1053,8 +1046,7 @@ def test_ruff_extend_per_file_ignores_fails(tmp_path: Path) -> None:
         "pyproject.toml",
         BASE_PYPROJECT.replace(
             'select = ["E", "F", "I"]',
-            'select = ["E", "F", "I"]\n'
-            'extend-per-file-ignores = { "tools/ci/tests/*" = ["E501"] }',
+            'select = ["E", "F", "I"]\nextend-per-file-ignores = { "tools/ci/tests/*" = ["E501"] }',
         ),
     )
     report = compare_trees(base, head)
@@ -1210,10 +1202,7 @@ def test_invalid_nested_pyproject_fails_closed(tmp_path: Path) -> None:
 def test_unchanged_invalid_pyproject_does_not_crash(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     bad = "this is not valid toml [[[\n"
-    relative = (
-        "tools/archgate/fixtures/ag03_negative_bad_pyproject/"
-        "components/alpha/pyproject.toml"
-    )
+    relative = "tools/archgate/fixtures/ag03_negative_bad_pyproject/components/alpha/pyproject.toml"
     _write(base, relative, bad)
     _write(head, relative, bad)
     _write(head, "tools/ci/weaken.py", "VALUE = 1\n")
@@ -1330,14 +1319,11 @@ def test_nested_conftest_collect_ignore_fails(tmp_path: Path) -> None:
         ),
         (
             "tools/ci/tests/test_sample.py",
-            "# pyright: reportUnusedImport = none, reportAssignmentType = warning\n"
-            + BASE_TEST,
+            "# pyright: reportUnusedImport = none, reportAssignmentType = warning\n" + BASE_TEST,
         ),
     ],
 )
-def test_pyright_file_rule_override_fails(
-    tmp_path: Path, relative: str, content: str
-) -> None:
+def test_pyright_file_rule_override_fails(tmp_path: Path, relative: str, content: str) -> None:
     base, head = _pair(tmp_path)
     _write(head, relative, content)
     report = compare_trees(base, head)
@@ -1428,4 +1414,3 @@ def test_collect_node_ids_from_this_repository() -> None:
         "tools/ci/tests/test_repo_guard.py::test_workflow_does_not_contain_assembled_fake_tokens"
         in node_ids
     )
-

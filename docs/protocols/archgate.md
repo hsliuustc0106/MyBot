@@ -1,6 +1,14 @@
 # archgate 规则与 `component.toml`
 
-archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文只固定规则清单与字段。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。
+archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。
+
+本机与 PR 检查：
+
+```bash
+uv run python -m tools.archgate
+```
+
+可用 `--root` 指向夹具目录。`--root` 指向不存在的路径时必须失败。默认扫描真实仓库时，AG-01…AG-05 跳过 `tools/archgate/fixtures/` 中故意违规的夹具内容；AG-06 仍扫描该目录，但只跳过 `fixtures/` 的直接子目录中已知的 `ag06_negative` 负例夹具，不按前缀跳过，也不跳过更深层的同名目录。
 
 ## 规则
 
@@ -10,11 +18,24 @@ archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文
 | AG-02 | 硬失败 | 其他组件只能引用目标组件在 `interfaces.public` 中列出的公开接口。 |
 | AG-03 | 硬失败 | 组件的实际依赖必须是其 `dependencies.allowed` 的子集。 |
 | AG-04 | 硬失败 | `state.sole_writer` 所声明的状态只允许该组件写入。S0 先用夹具中的 SQL 验证规则本身。 |
-| AG-05 | 硬失败 | 组件测试必须位于该组件 `tests.roots` 声明的路径下。仓库级测试不属于任何组件，放在 `tools/ci/tests/`。 |
+| AG-05 | 硬失败 | 组件测试必须位于该组件 `tests.roots` 声明的路径下。仓库级测试不属于任何组件，放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。 |
 | AG-06 | 硬失败 | 入库文件不得超过约定体积；禁止提交生成物、DSH 运行时、`DSH_HOME` 与日志。 |
 | AG-07 | 硬失败 | 密钥扫描：仓库中不得出现密钥、令牌或同类凭据。正例假密钥必须在测试运行时拼出，不得把完整的逼真令牌字符串写入仓库。 |
 | AG-08 | 硬失败 | 契约一致性：由契约生成的类型与实现必须与当前契约 schema 一致（S0 只建骨架，具体契约内容属 S1）。 |
 | AG-09 | 警告 | 降级检测：见下一节。当前为警告级，不阻断合并。 |
+
+## AG-01…AG-06 的实现约定
+
+JSON Schema 位于 [`tools/archgate/schemas/component.schema.json`](../../tools/archgate/schemas/component.schema.json)。实现位于 `tools/archgate/`。正例与负例夹具位于 `tools/archgate/fixtures/`。
+
+- **AG-01**：`components/` 不存在或为空时通过。每个子目录必须有 `component.toml`；`name` 必须与目录名一致且全局唯一；内容必须通过 schema。未知字段失败。
+- **AG-02**：扫描仓库内全部 Python 文件（含 `tools/`、`testing/` 等组件外代码）。引用其他组件时，模块路径必须被该组件 `interfaces.public` 中的某一项覆盖（相等或为其前缀）。例如公开接口 `api` 允许 `beta.api` 与 `from beta import api`，不允许 `beta.internal`。导入组件包本身之后，对该绑定名的属性访问、`getattr`，以及 `__import__(..., fromlist=...)` 的 fromlist 项，都按公开接口检查；无法静态解析的属性访问硬失败。模块路径若以 `components.` 开头，先去掉该前缀再判定组件名。`import components`、`from components import beta`（含别名）以及动态导入裸名 `components` 都视为进入组件包；之后的属性访问与 `getattr` 按该组件的公开接口检查。`import_module.__call__` 与 `__import__.__call__` 视为对该函数的调用。跨组件 `from X import *` 一律拒绝。相对导入先解析成绝对模块路径再检查。`importlib.import_module` 与 `__import__` 的字符串字面量按普通导入检查，包括 `importlib` / `import_module` / `builtins.__import__` 的别名、赋值别名，以及 `getattr(importlib, "import_module")`。若这类调用的模块参数无法静态解析，或别名被重新绑定到未知对象后再调用，视为违规。`import_module` 或 `__import__`（含已跟踪别名、`builtins.__import__`，以及 `getattr` / `vars` / `globals` / `locals` / `__dict__` 查找）只要作为值出现、而不是作为参数已被检查的直接调用目标，即视为无法静态解析的动态导入并硬失败。这覆盖元组/列表/字典/集合字面量、解包赋值、海象运算符、默认参数、关键字参数、返回值、作为参数传递、属性存储与上述查找。已跟踪的组件模块、`components` 包、`sys.modules`、`importlib` 同样只能作为直接名字绑定，或直接属性访问、直接调用；出现在其他表达式位置即硬失败。这些位置包括非 `sys.modules["..."]` 字面量的下标、三元表达式、布尔运算、容器字面量、星号解包、返回值，以及除 `getattr`、`vars` 和动态导入 `package=` 以外的调用参数。`operator.attrgetter` 与 `operator.methodcaller` 访问 `importlib`、`import_module` 或 `__import__` 也硬失败。括号包裹的名字仍视为直接绑定。链式赋值的每个目标都绑定到同一个值。海象表达式的结果继续按模块对象解析。`vars()` 或 `__dict__` 若取自已跟踪模块且作为值使用，而不是立刻下标或 `.get`，硬失败。`from sys import modules` 与 `sys.modules` 同样解析。绑定按模块、函数、类、lambda 与推导式作用域区分；参数或局部名只在自身作用域内视为组件模块。作用域无法判定时保持失败即拒绝。`eval`、`exec` 与 `compile` 视为无法静态解析的动态代码并硬失败。经 `builtins` 或 `__builtins__` 访问 `__import__`、`eval`、`exec`、`getattr` 或 `vars` 同样硬失败。公开属性链如 `beta.api.X` 是对公开接口的已解析访问，可以作为调用参数或注解。把裸的已跟踪模块对象本身当作值传递，例如 `print(beta)`，仍按失败即拒绝处理。注释与字符串中的提及不扫描。无法解析的 Python 文件是硬失败。目前不扫描 `pkgutil.resolve_name`、`runpy.run_module` 与 `runpy.run_path`。
+- **AG-03**：实际依赖包括对其他组件的导入（含相对导入与可解析的动态导入）、非标准库的第三方导入，以及组件内 `pyproject.toml` 声明的依赖。上述集合必须是 `dependencies.allowed` 的子集。允许列表可以包含尚未使用的项。无法解析的 Python 文件或 `pyproject.toml` 是硬失败。无法静态解析的动态导入视为违规。
+- **AG-04**：同一状态不得被两个组件同时声明为 `sole_writer`。S0 扫描 SQL 文件中的写入语句（`INSERT` / `UPDATE` / `DELETE` / `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE` / `TRUNCATE` / `REPLACE`），包括 SQLite 冲突子句如 `INSERT OR IGNORE INTO` 与 `UPDATE OR REPLACE`，以及 `CREATE TABLE` / `CREATE TEMP TABLE` / `CREATE TEMPORARY TABLE`（含 `IF NOT EXISTS`）。表名可为未加引号标识符，或 `"runs"`、`` `runs` ``、`[runs]`，也可带 schema 前缀如 `main.runs`。`SELECT` 不算写入。真实仓库只扫描 `components/` 下的 SQL；规则本身用夹具验证。真实组件出现后再扩展到实现代码。
+- **AG-05**：`test_*.py`、`*_test.py`、`conftest.py` 以及 `*.test.ts` / `*.spec.ts` 等视为测试文件。位于某组件目录内的测试必须落在该组件 `tests.roots` 下。`tests.roots` 必须是组件目录内的相对路径，拒绝 `.`、`..`、绝对路径以及逃出组件目录的路径。组件外的测试只能放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。
+- **AG-06**：单文件上限 **1 MiB**（1,048,576 字节）。禁止出现 `DSH_HOME/`、`.dsh/`、`dsh-home/`、`logs/`、`log/`、`*.log`、`node_modules/`、`__pycache__/`、`dist/`、`build/` 以及 `*.pyc`。禁止目录名按大小写不敏感匹配，例如 `dsh_home/`、`Logs/`。
+
+夹具命名：`agXX_positive_*` 必须通过全部规则；`agXX_negative_*` 必须至少被对应规则拒绝。
 
 ## AG-09 降级检测（草案，开放问题）
 
@@ -36,8 +57,10 @@ archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文
 | `dependencies.allowed` | 允许依赖的组件或外部包 |
 | `tests.roots` | 本组件测试所在的根路径 |
 
+TOML 中上述嵌套字段写作 `[interfaces] public = [...]`、`[state] sole_writer = [...]`、`[dependencies] allowed = [...]`、`[tests] roots = [...]`。
+
 ## 仓库级测试位置
 
-根目录不设 `tests/`。仓库骨架、门禁与 CI 辅助代码的测试放在 `tools/ci/tests/`，不受任何组件的 `tests.roots` 约束。组件测试在组件出现后必须落在该组件声明的 `tests.roots` 下。
+根目录不设 `tests/`。仓库骨架、门禁与 CI 辅助代码的测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不受任何组件的 `tests.roots` 约束。组件测试在组件出现后必须落在该组件声明的 `tests.roots` 下。
 
-JSON Schema 与 AG-01…AG-06 的正负例夹具在 S0 的 PR 2 入库。`components/*` 由 S1–S3 随各自首个调用者创建。PR 2 会补齐 `tools/` 下的 archgate 与 CI 辅助代码；在此之前 pyright 只检查 `tools/ci/tests/`。
+`components/*` 由 S1–S3 随各自首个调用者创建。AG-07、AG-08 与完整 CI 仍属 S0 后续 PR。

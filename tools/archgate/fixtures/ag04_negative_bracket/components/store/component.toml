@@ -1,0 +1,17 @@
+name = "store"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "夹具组件"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = ["runs"]
+
+[dependencies]
+allowed = []
+
+[tests]
+roots = ["tests"]
