@@ -187,13 +187,22 @@ def _component_string_target(
     path_hit = _component_path_target(value, targets)
     if path_hit is not None:
         return path_hit
-    dotted = normalize_module(value)
+    dotted = normalize_module(_colon_name_to_dotted(value))
     if not _is_dotted_name(dotted):
         return None
     target_name, interface = dotted.split(".", maxsplit=1)
     if target_name in targets:
         return (target_name, interface)
     return None
+
+
+def _colon_name_to_dotted(value: str) -> str:
+    if ":" not in value:
+        return value
+    module, attr = value.split(":", maxsplit=1)
+    if not attr:
+        return module
+    return f"{module}.{attr}"
 
 
 def _is_dotted_name(value: str) -> bool:

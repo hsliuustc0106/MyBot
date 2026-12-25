@@ -163,6 +163,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_builtins_access_refs(tree, bindings))
     refs.extend(_module_mapping_value_refs(tree, bindings, refs, root, packages))
     refs.extend(_name_loader_refs(tree, root))
+    refs.extend(_non_name_handle_assign_refs(tree, bindings, packages))
     return ParseResult(refs=tuple(refs))
 
 
@@ -213,7 +214,7 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
         dunder_import_names={_DUNDER_IMPORT},
         tainted_names=set(),
         mapping_names=set(),
-        builtins_mapping_names=set(),
+        builtins_mapping_names={"__builtins__"},
         getattr_names={"getattr"},
     )
     assignments: list[tuple[str, ast.expr]] = []
@@ -1907,6 +1908,8 @@ def _allowed_sensitive_use(
     if isinstance(parent, ast.NamedExpr) and parent.value is node:
         return True
     if isinstance(parent, ast.Subscript) and parent.value is node:
+        if _is_builtins_mapping_source(node, bindings):
+            return True
         return _is_handled_sys_modules_access(
             node,
             parent.slice,
@@ -2253,7 +2256,10 @@ def _builtins_access_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]
         elif isinstance(node, ast.Call) and _is_builtins_mapping_get(node, bindings):
             guarded = _guarded_mapping_key(node.args[0]) if node.args else True
         elif isinstance(node, ast.expr) and _is_builtins_dict_expr(node, bindings):
-            guarded = not _allowed_builtins_dict_use(node, parents.get(node), parents)
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                guarded = False
+            else:
+                guarded = not _allowed_builtins_dict_use(node, parents.get(node), parents)
         elif (
             isinstance(node, ast.Attribute)
             and node.attr in _BUILTINS_DICT_ATTRS
@@ -2300,7 +2306,9 @@ def _is_builtins_mapping(node: ast.expr, bindings: _Bindings) -> bool:
 
 
 def _is_builtins_mapping_source(node: ast.expr, bindings: _Bindings) -> bool:
-    if isinstance(node, ast.Name) and node.id in bindings.builtins_mapping_names:
+    if isinstance(node, ast.Name) and (
+        node.id in bindings.builtins_mapping_names or node.id == "__builtins__"
+    ):
         return True
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
         return _is_builtins_expr(node.value, bindings)
@@ -2314,17 +2322,7 @@ def _is_builtins_mapping_source(node: ast.expr, bindings: _Bindings) -> bool:
 
 
 def _is_builtins_dict_expr(node: ast.expr, bindings: _Bindings) -> bool:
-    if isinstance(node, ast.Name) and node.id in bindings.builtins_mapping_names:
-        return True
-    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-        return _is_builtins_expr(node.value, bindings)
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "vars"
-        and bool(node.args)
-        and _is_builtins_expr(node.args[0], bindings)
-    )
+    return _is_builtins_mapping_source(node, bindings)
 
 
 def _allowed_builtins_dict_use(
@@ -2337,7 +2335,11 @@ def _allowed_builtins_dict_use(
     if isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == "get":
         call = parents.get(parent)
         return isinstance(call, ast.Call) and call.func is parent
-    return isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        return all(isinstance(target, ast.Name) for target in parent.targets)
+    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+        return isinstance(parent.target, ast.Name)
+    return isinstance(parent, ast.NamedExpr) and parent.value is node
 
 
 def _is_builtins_mapping_get(node: ast.Call, bindings: _Bindings) -> bool:
@@ -2666,7 +2668,7 @@ def _name_loader_target_arg(node: ast.Call, kind: str) -> ast.expr | None:
 
 
 def _literal_loader_target_is_safe(value: str, component_names: set[str]) -> bool:
-    dotted = normalize_module(value)
+    dotted = normalize_module(_colon_name_to_dotted(value))
     first = dotted.split(".", maxsplit=1)[0]
     if first in component_names or first == "components" or dotted == "components":
         return False
@@ -2675,17 +2677,273 @@ def _literal_loader_target_is_safe(value: str, component_names: set[str]) -> boo
     return "components" not in parts
 
 
+def _colon_name_to_dotted(value: str) -> str:
+    if ":" not in value:
+        return value
+    module, attr = value.split(":", maxsplit=1)
+    if not attr:
+        return module
+    return f"{module}.{attr}"
+
+
+def _non_name_handle_assign_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> list[ImportRef]:
+    refs: list[ImportRef] = []
+    for node in ast.walk(tree):
+        targets: list[ast.expr] = []
+        values: list[ast.expr] = []
+        lineno = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+            values = [node.value]
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is None:
+                continue
+            targets = [node.target]
+            values = [node.value]
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            targets = [node.target]
+            values = [node.value]
+        elif isinstance(node, ast.For | ast.AsyncFor):
+            targets = [node.target]
+            values = [node.iter]
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is None:
+                    if _is_handle_or_mapping_value(item.context_expr, bindings, packages):
+                        refs.append(_unresolved_ref(lineno))
+                    continue
+                targets.append(item.optional_vars)
+                values.append(item.context_expr)
+        if not targets or not values:
+            continue
+        if not any(
+            _value_contains_handle_or_mapping(value, bindings, packages) for value in values
+        ):
+            continue
+        if all(_is_simple_name_target(target) for target in targets):
+            continue
+        refs.append(_unresolved_ref(lineno))
+    return refs
+
+
+def _unresolved_ref(lineno: int) -> ImportRef:
+    return ImportRef(
+        module="",
+        names=(),
+        lineno=lineno,
+        dynamic=True,
+        unresolved_dynamic=True,
+    )
+
+
+def _is_simple_name_target(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name)
+
+
+def _value_contains_handle_or_mapping(
+    node: ast.expr,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> bool:
+    if _is_handle_or_mapping_value(node, bindings, packages):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(_value_contains_handle_or_mapping(elt, bindings, packages) for elt in node.elts)
+    return False
+
+
+def _is_handle_or_mapping_value(
+    node: ast.expr,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> bool:
+    if _is_builtins_mapping_source(node, bindings):
+        return True
+    if isinstance(node, ast.Name):
+        return (
+            node.id == "__builtins__"
+            or node.id in bindings.importlib_names
+            or node.id in bindings.builtins_names
+            or node.id in bindings.util_names
+            or node.id in bindings.machinery_names
+            or node.id in bindings.loader_names
+            or node.id in bindings.dynamic_names
+            or node.id in packages.sys_names
+            or node.id in packages.modules_names
+        )
+    if isinstance(node, ast.Attribute):
+        if node.attr in {"sys", "modules", "importlib", "util", "machinery"}:
+            return True
+        if node.attr == "__dict__":
+            return _is_builtins_expr(node.value, bindings) or _is_importlib_expr(
+                node.value, bindings
+            )
+        return _is_sys_modules_attr(node, packages.sys_names)
+    return False
+
+
+_LOG_METHODS = frozenset(
+    {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
+)
+_LOGGER_NAMES = frozenset({"logger", "log", "logging"})
+
+
 def iter_python_string_literals(path: Path) -> tuple[tuple[str, int], ...]:
     try:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
     except (OSError, SyntaxError):
         return ()
+    tainted_names, tainted_attrs = _tainted_string_bindings(tree)
     found: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            found.append((node.value, getattr(node, "lineno", 0)))
+        if not isinstance(node, ast.Call):
+            continue
+        for index, arg in enumerate(node.args):
+            if _is_sink_argument(node, index, None):
+                continue
+            for value in _strings_flowing_into(arg, tainted_names, tainted_attrs):
+                item = (value, getattr(arg, "lineno", node.lineno))
+                if item not in seen:
+                    seen.add(item)
+                    found.append(item)
+        for keyword in node.keywords:
+            if _is_sink_argument(node, None, keyword.arg):
+                continue
+            for value in _strings_flowing_into(keyword.value, tainted_names, tainted_attrs):
+                item = (value, getattr(keyword.value, "lineno", node.lineno))
+                if item not in seen:
+                    seen.add(item)
+                    found.append(item)
     return tuple(found)
+
+
+def _tainted_string_bindings(tree: ast.AST) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    names: dict[str, set[str]] = {}
+    attrs: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+            value = node.value
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            targets = [node.target]
+            value = node.value
+        if value is None:
+            continue
+        strings = _literal_strings_in(value)
+        if not strings:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                names.setdefault(target.id, set()).update(strings)
+            elif isinstance(target, ast.Attribute):
+                attrs.setdefault(target.attr, set()).update(strings)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                for elt in target.elts:
+                    if isinstance(elt, ast.Name):
+                        names.setdefault(elt.id, set()).update(strings)
+    return names, attrs
+
+
+def _literal_strings_in(node: ast.expr) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        found: set[str] = set()
+        for elt in node.elts:
+            found.update(_literal_strings_in(elt))
+        return found
+    if isinstance(node, ast.Dict):
+        found = set()
+        for key in node.keys:
+            if key is not None:
+                found.update(_literal_strings_in(key))
+        for value in node.values:
+            found.update(_literal_strings_in(value))
+        return found
+    return set()
+
+
+def _strings_flowing_into(
+    node: ast.expr,
+    tainted_names: dict[str, set[str]],
+    tainted_attrs: dict[str, set[str]],
+) -> set[str]:
+    if isinstance(node, ast.Starred):
+        return _strings_flowing_into(node.value, tainted_names, tainted_attrs)
+    literal = _literal_strings_in(node)
+    if literal:
+        return literal
+    if isinstance(node, ast.Name):
+        return set(tainted_names.get(node.id, ()))
+    if isinstance(node, ast.Attribute):
+        return set(tainted_attrs.get(node.attr, ()))
+    if isinstance(node, ast.Subscript):
+        return _strings_flowing_into(node.value, tainted_names, tainted_attrs)
+    return set()
+
+
+def _is_sink_argument(call: ast.Call, index: int | None, keyword: str | None) -> bool:
+    if _is_print_call(call) or _is_logging_call(call) or _is_warn_call(call):
+        return True
+    if not _is_exception_constructor(call):
+        return False
+    if keyword in {"message", "msg"}:
+        return True
+    return index == 0 and keyword is None
+
+
+def _is_print_call(call: ast.Call) -> bool:
+    func = call.func
+    return isinstance(func, ast.Name) and func.id == "print"
+
+
+def _is_warn_call(call: ast.Call) -> bool:
+    func = call.func
+    if isinstance(func, ast.Name) and func.id == "warn":
+        return True
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "warn"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "warnings"
+    )
+
+
+def _is_logging_call(call: ast.Call) -> bool:
+    func = call.func
+    if not isinstance(func, ast.Attribute) or func.attr not in _LOG_METHODS:
+        return False
+    return _is_logger_expr(func.value)
+
+
+def _is_logger_expr(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in _LOGGER_NAMES or node.id.endswith("logger")
+    if isinstance(node, ast.Attribute):
+        if node.attr in _LOGGER_NAMES or node.attr.endswith("logger"):
+            return True
+        return _is_logger_expr(node.value)
+    if isinstance(node, ast.Call):
+        return _is_logger_expr(node.func)
+    return False
+
+
+def _is_exception_constructor(call: ast.Call) -> bool:
+    func = call.func
+    name = ""
+    if isinstance(func, ast.Name):
+        name = func.id
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+    return name == "Exception" or name.endswith(("Error", "Exception"))
 
 
 def iter_all_python_files(files: tuple[Path, ...]) -> tuple[Path, ...]:
