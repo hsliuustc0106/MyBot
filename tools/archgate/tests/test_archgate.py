@@ -29,6 +29,9 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag02_positive_print_json",
     "ag02_positive_return_json",
     "ag02_positive_inspect_getfile_os",
+    "ag02_positive_find_spec_json",
+    "ag02_positive_shadow_sys",
+    "ag02_positive_shadow_builtins",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -141,6 +144,16 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_locals_lookup", "AG-02"),
     ("ag02_negative_vars_noarg", "AG-02"),
     ("ag02_negative_global_assign", "AG-02"),
+    ("ag02_negative_find_spec", "AG-02"),
+    ("ag02_negative_find_spec_alias", "AG-02"),
+    ("ag02_negative_find_spec_from", "AG-02"),
+    ("ag02_negative_lazy_loader", "AG-02"),
+    ("ag02_negative_machinery_find_spec", "AG-02"),
+    ("ag02_negative_builtins_subscript_exec", "AG-02"),
+    ("ag02_negative_builtins_get_exec", "AG-02"),
+    ("ag02_negative_builtins_dict_exec", "AG-02"),
+    ("ag02_negative_builtins_getattr_exec", "AG-02"),
+    ("ag02_negative_builtins_vars_exec", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -296,6 +309,14 @@ def test_ag06_does_not_skip_unknown_negative_prefix(tmp_path: Path) -> None:
     result = check_repo(tmp_path)
     assert not result.ok
     assert any(violation.rule_id == "AG-06" for violation in result.violations)
+
+
+def test_component_module_escape_reports_once(tmp_path: Path) -> None:
+    root = _materialize_fixture("ag02_negative_passthrough_module", tmp_path)
+    completed = run_archgate(root)
+    assert completed.returncode != 0
+    assert "组件模块对象作为值流出" in completed.stdout
+    assert "AG-03" not in completed.stdout
 
 
 def test_every_negative_fixture_dir_is_rejected(tmp_path: Path) -> None:

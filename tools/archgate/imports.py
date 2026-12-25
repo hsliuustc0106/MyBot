@@ -10,10 +10,33 @@ from pathlib import Path
 from tools.archgate.paths import is_under
 
 _IMPORTLIB = "importlib"
+_IMPORTLIB_UTIL = "importlib.util"
+_IMPORTLIB_MACHINERY = "importlib.machinery"
 _BUILTINS = "builtins"
 _IMPORT_MODULE = "import_module"
 _DUNDER_IMPORT = "__import__"
 _DYNAMIC_FUNCS = frozenset({_IMPORT_MODULE, _DUNDER_IMPORT})
+_UTIL_LOADERS = frozenset(
+    {
+        "find_spec",
+        "spec_from_file_location",
+        "spec_from_loader",
+        "module_from_spec",
+        "LazyLoader",
+    }
+)
+_MACHINERY_LOADERS = frozenset(
+    {
+        "PathFinder",
+        "SourceFileLoader",
+        "SourcelessFileLoader",
+        "ExtensionFileLoader",
+        "BuiltinImporter",
+        "FrozenImporter",
+        "ModuleSpec",
+    }
+)
+_LOADER_FUNCS = _UTIL_LOADERS | _MACHINERY_LOADERS | frozenset({"find_spec"})
 
 
 @dataclass(frozen=True)
@@ -24,6 +47,7 @@ class ImportRef:
     star: bool = False
     dynamic: bool = False
     unresolved_dynamic: bool = False
+    module_escape: bool = False
     fromlist: tuple[str, ...] = ()
     bound_name: str | None = None
 
@@ -37,6 +61,9 @@ class ParseResult:
 @dataclass
 class _Bindings:
     importlib_names: set[str]
+    util_names: set[str]
+    machinery_names: set[str]
+    loader_names: set[str]
     builtins_names: set[str]
     dynamic_names: set[str]
     tainted_names: set[str]
@@ -109,6 +136,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
                 refs.append(dynamic)
     refs.extend(_value_leak_refs(tree, bindings))
     packages = _package_bindings(tree, bindings, refs, root)
+    refs.extend(_loader_refs(tree, bindings, packages))
     refs.extend(_package_attribute_refs(tree, bindings, refs, root, packages))
     refs.extend(_sensitive_leak_refs(tree, bindings, refs, root, packages))
     refs.extend(_operator_access_refs(tree, bindings))
@@ -157,7 +185,10 @@ def _resolve_import_from(
 def _collect_bindings(tree: ast.AST) -> _Bindings:
     bindings = _Bindings(
         importlib_names={_IMPORTLIB},
-        builtins_names={_BUILTINS},
+        util_names=set(),
+        machinery_names=set(),
+        loader_names=set(),
+        builtins_names=set(),
         dynamic_names=set(_DYNAMIC_FUNCS),
         tainted_names=set(),
         mapping_names=set(),
@@ -167,18 +198,48 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                bound = alias.asname or alias.name
                 if alias.name == _IMPORTLIB:
-                    bindings.importlib_names.add(bound)
+                    bindings.importlib_names.add(alias.asname or alias.name)
+                elif alias.name == _IMPORTLIB_UTIL:
+                    if alias.asname:
+                        bindings.util_names.add(alias.asname)
+                    else:
+                        bindings.importlib_names.add(_IMPORTLIB)
+                elif alias.name == _IMPORTLIB_MACHINERY:
+                    if alias.asname:
+                        bindings.machinery_names.add(alias.asname)
+                    else:
+                        bindings.importlib_names.add(_IMPORTLIB)
                 if alias.name == _BUILTINS:
-                    bindings.builtins_names.add(bound)
+                    bindings.builtins_names.add(alias.asname or alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module == _IMPORTLIB:
             for alias in node.names:
                 if alias.name == "*":
                     bindings.dynamic_names.add(_IMPORT_MODULE)
+                    bindings.util_names.add("util")
+                    bindings.machinery_names.add("machinery")
                     continue
+                bound_name = alias.asname or alias.name
                 if alias.name == _IMPORT_MODULE:
-                    bindings.dynamic_names.add(alias.asname or alias.name)
+                    bindings.dynamic_names.add(bound_name)
+                elif alias.name == "util":
+                    bindings.util_names.add(bound_name)
+                elif alias.name == "machinery":
+                    bindings.machinery_names.add(bound_name)
+        elif isinstance(node, ast.ImportFrom) and node.module == _IMPORTLIB_UTIL:
+            for alias in node.names:
+                if alias.name == "*":
+                    bindings.loader_names.update(_UTIL_LOADERS)
+                    continue
+                if alias.name in _UTIL_LOADERS:
+                    bindings.loader_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == _IMPORTLIB_MACHINERY:
+            for alias in node.names:
+                if alias.name == "*":
+                    bindings.loader_names.update(_MACHINERY_LOADERS)
+                    continue
+                if alias.name in _MACHINERY_LOADERS:
+                    bindings.loader_names.add(alias.asname or alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module == _BUILTINS:
             for alias in node.names:
                 if alias.name == "*":
@@ -211,6 +272,15 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
             elif kind == "dynamic" and name not in bindings.dynamic_names:
                 bindings.dynamic_names.add(name)
                 changed = True
+            elif kind == "util" and name not in bindings.util_names:
+                bindings.util_names.add(name)
+                changed = True
+            elif kind == "machinery" and name not in bindings.machinery_names:
+                bindings.machinery_names.add(name)
+                changed = True
+            elif kind == "loader" and name not in bindings.loader_names:
+                bindings.loader_names.add(name)
+                changed = True
             elif _is_namespace_mapping(value, bindings) and name not in bindings.mapping_names:
                 bindings.mapping_names.add(name)
                 changed = True
@@ -241,6 +311,12 @@ def _classify_value(value: ast.expr, bindings: _Bindings) -> str | None:
             return "dynamic"
         if value.id in bindings.importlib_names:
             return "importlib"
+        if value.id in bindings.util_names:
+            return "util"
+        if value.id in bindings.machinery_names:
+            return "machinery"
+        if value.id in bindings.loader_names:
+            return "loader"
         if value.id in bindings.builtins_names:
             return "builtins"
         if value.id in _DYNAMIC_FUNCS:
@@ -249,6 +325,12 @@ def _classify_value(value: ast.expr, bindings: _Bindings) -> str | None:
     if isinstance(value, ast.Attribute):
         if value.attr == _IMPORT_MODULE and _is_importlib_expr(value.value, bindings):
             return "dynamic"
+        if value.attr == "util" and _is_importlib_expr(value.value, bindings):
+            return "util"
+        if value.attr == "machinery" and _is_importlib_expr(value.value, bindings):
+            return "machinery"
+        if _is_loader_attr(value, bindings):
+            return "loader"
         if value.attr == _DUNDER_IMPORT:
             return "dynamic"
         return None
@@ -263,6 +345,43 @@ def _is_importlib_expr(node: ast.expr, bindings: _Bindings) -> bool:
     if isinstance(node, ast.Name) and node.id in bindings.importlib_names:
         return True
     return isinstance(node, ast.Attribute) and node.attr == _IMPORTLIB
+
+
+def _is_util_expr(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.util_names:
+        return True
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "util"
+        and _is_importlib_expr(node.value, bindings)
+    )
+
+
+def _is_machinery_expr(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.machinery_names:
+        return True
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "machinery"
+        and _is_importlib_expr(node.value, bindings)
+    )
+
+
+def _is_loader_attr(node: ast.expr, bindings: _Bindings) -> bool:
+    if not isinstance(node, ast.Attribute):
+        return False
+    if node.attr in _UTIL_LOADERS and _is_util_expr(node.value, bindings):
+        return True
+    if node.attr in _MACHINERY_LOADERS and _is_machinery_expr(node.value, bindings):
+        return True
+    if node.attr == "find_spec" and isinstance(node.value, ast.Name):
+        return node.value.id in bindings.loader_names
+    return (
+        node.attr == "find_spec"
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "PathFinder"
+        and _is_machinery_expr(node.value.value, bindings)
+    )
 
 
 def _is_builtins_expr(node: ast.expr, bindings: _Bindings) -> bool:
@@ -516,6 +635,108 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
     if name != "vars" or not node.args:
         return False
     return _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(node.args[0], bindings)
+
+
+def _loader_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> list[ImportRef]:
+    refs: list[ImportRef] = []
+    parents = _parent_map(tree)
+    seen: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _is_loader_callee(node.func, bindings):
+            refs.append(_loader_call_ref(node, packages))
+            continue
+        if not isinstance(node, ast.expr) or not _is_loader_value(node, bindings):
+            continue
+        parent = parents.get(node)
+        if isinstance(parent, ast.Call) and parent.func is node:
+            continue
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            continue
+        marker = id(node)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        refs.append(
+            ImportRef(
+                module="",
+                names=(),
+                lineno=getattr(node, "lineno", 0),
+                dynamic=True,
+                unresolved_dynamic=True,
+            )
+        )
+    return refs
+
+
+def _is_loader_callee(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.loader_names:
+        return True
+    return _is_loader_attr(node, bindings)
+
+
+def _is_loader_value(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and (
+        node.id in bindings.loader_names
+        or node.id in bindings.util_names
+        or node.id in bindings.machinery_names
+    ):
+        return True
+    return (
+        _is_loader_attr(node, bindings)
+        or _is_util_expr(node, bindings)
+        or _is_machinery_expr(node, bindings)
+    )
+
+
+def _loader_call_ref(node: ast.Call, packages: _PkgTable) -> ImportRef:
+    target = _loader_target_name(node)
+    if target is None:
+        return ImportRef(
+            module="",
+            names=(),
+            lineno=node.lineno,
+            dynamic=True,
+            unresolved_dynamic=True,
+        )
+    top = top_level_module(target)
+    if top in packages.component_names or top == "components":
+        return ImportRef(
+            module="",
+            names=(),
+            lineno=node.lineno,
+            dynamic=True,
+            unresolved_dynamic=True,
+        )
+    return ImportRef(
+        module=normalize_module(target),
+        names=(),
+        lineno=node.lineno,
+        dynamic=True,
+    )
+
+
+def _loader_target_name(node: ast.Call) -> str | None:
+    func = node.func
+    kind = None
+    if isinstance(func, ast.Name):
+        kind = func.id
+    elif isinstance(func, ast.Attribute):
+        kind = func.attr
+    if kind in {"LazyLoader", "module_from_spec", "PathFinder", "ModuleSpec"}:
+        return None
+    value: ast.expr | None = None
+    if node.args:
+        value = node.args[0]
+    for keyword in node.keywords:
+        if keyword.arg in {"name", "fullname"}:
+            value = keyword.value
+    if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value:
+        return value.value
+    return None
 
 
 def normalize_module(module: str) -> str:
@@ -1399,7 +1620,7 @@ def _sensitive_leak_refs(
                 names=(),
                 lineno=getattr(node, "lineno", 0),
                 dynamic=True,
-                unresolved_dynamic=True,
+                module_escape=True,
             )
         )
     return leaked
@@ -1418,14 +1639,27 @@ def _is_sensitive_expr(
         bound = packages.lookup(node, node.id)
         if bound is not None and _is_component_binding(bound, packages):
             return True
-        if node.id in sys_names or node.id in sys_modules_names:
+        shadowed = packages.is_local_name(node, node.id)
+        if not shadowed and (node.id in sys_names or node.id in sys_modules_names):
             return True
-        if node.id in bindings.importlib_names or node.id in bindings.builtins_names:
+        if not shadowed and (
+            node.id in bindings.importlib_names
+            or node.id in bindings.builtins_names
+            or node.id in bindings.util_names
+            or node.id in bindings.machinery_names
+            or node.id in bindings.loader_names
+        ):
+            return True
+        if node.id == "__builtins__":
             return True
         return node.id in bindings.dynamic_names or node.id in bindings.tainted_names
     if isinstance(node, ast.Attribute):
         if node.attr in _DYNAMIC_FUNCS or node.attr == "__call__":
             return _is_dynamic_func_value(node, bindings) or node.attr in _DYNAMIC_FUNCS
+        if _is_util_expr(node, bindings) or _is_machinery_expr(node, bindings):
+            return True
+        if _is_loader_attr(node, bindings):
+            return True
         if _is_sys_modules_attr(node, sys_names):
             return True
         resolved = _resolve_expr_module(node, packages, bindings)
@@ -1587,12 +1821,12 @@ def _is_sys_modules_attr(node: ast.expr, sys_names: set[str]) -> bool:
         isinstance(node, ast.Attribute)
         and node.attr == "modules"
         and isinstance(node.value, ast.Name)
-        and (node.value.id in sys_names or node.value.id == "sys")
+        and node.value.id in sys_names
     )
 
 
 def _sys_modules_names(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
-    sys_names = {"sys"}
+    sys_names: set[str] = set()
     imported_modules_names: set[str] = set()
     modules_names: set[str] = set()
     assignments: list[tuple[str, ast.expr]] = []
@@ -1788,34 +2022,79 @@ def _dynamic_code_names(tree: ast.AST) -> set[str]:
     return names
 
 
-_BUILTINS_GUARDED = frozenset({"__import__", "eval", "exec", "compile", "getattr", "vars"})
+_BUILTINS_GUARDED = frozenset(
+    {"__import__", "eval", "exec", "compile", "getattr", "vars", "globals", "locals"}
+)
 
 
 def _builtins_access_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
         guarded = False
+        lineno = getattr(node, "lineno", 0)
         if isinstance(node, ast.Attribute) and node.attr in _BUILTINS_GUARDED:
             guarded = _is_builtins_expr(node.value, bindings)
         elif (
             isinstance(node, ast.Call)
             and _is_getattr_call(node, bindings)
-            and len(node.args) >= 2
+            and node.args
             and _is_builtins_expr(node.args[0], bindings)
         ):
-            attr = node.args[1]
-            guarded = isinstance(attr, ast.Constant) and attr.value in _BUILTINS_GUARDED
+            if len(node.args) < 2:
+                guarded = True
+            else:
+                attr = node.args[1]
+                guarded = not (
+                    isinstance(attr, ast.Constant) and attr.value not in _BUILTINS_GUARDED
+                )
+        elif isinstance(node, ast.Subscript) and _is_builtins_mapping(node.value, bindings):
+            guarded = _guarded_mapping_key(node.slice)
+        elif isinstance(node, ast.Call) and _is_builtins_mapping_get(node, bindings):
+            guarded = _guarded_mapping_key(node.args[0]) if node.args else True
         if guarded:
             refs.append(
                 ImportRef(
                     module="",
                     names=(),
-                    lineno=getattr(node, "lineno", 0),
+                    lineno=lineno,
                     dynamic=True,
                     unresolved_dynamic=True,
                 )
             )
     return refs
+
+
+def _guarded_mapping_key(key: ast.expr) -> bool:
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return key.value in _BUILTINS_GUARDED
+    return True
+
+
+def _is_builtins_mapping(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and (
+        node.id in bindings.mapping_names or node.id == "__builtins__"
+    ):
+        return True
+    if _is_builtins_expr(node, bindings):
+        return True
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_builtins_expr(node.value, bindings)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "vars"
+        and bool(node.args)
+        and _is_builtins_expr(node.args[0], bindings)
+    )
+
+
+def _is_builtins_mapping_get(node: ast.Call, bindings: _Bindings) -> bool:
+    func = node.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "get"
+        and _is_builtins_mapping(func.value, bindings)
+    )
 
 
 def _is_dynamic_code_callee(node: ast.expr, bindings: _Bindings, code_names: set[str]) -> bool:

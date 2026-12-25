@@ -47,6 +47,14 @@ def _check_import(
     ref: ImportRef,
     targets: dict[str, Component],
 ) -> list[Violation]:
+    if ref.module_escape:
+        return [
+            Violation(
+                rule_id="AG-02",
+                path=path,
+                message=f"{source_name} 组件模块对象作为值流出（第 {ref.lineno} 行）",
+            )
+        ]
     if ref.unresolved_dynamic:
         return [
             Violation(

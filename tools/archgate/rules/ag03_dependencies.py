@@ -61,6 +61,8 @@ def _actual_dependencies(
             violations.append(Violation(rule_id="AG-03", path=relative, message=parsed.error))
             continue
         for ref in parsed.refs:
+            if ref.module_escape:
+                continue
             if ref.unresolved_dynamic:
                 violations.append(
                     Violation(
