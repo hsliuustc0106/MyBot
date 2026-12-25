@@ -13,39 +13,25 @@ from pathlib import Path
 from tools.archgate.models import Component, RepoContext, Violation
 from tools.archgate.paths import is_under, posix_relative
 
+_SQL_IDENT = (
+    r'(?:"(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)'
+)
+_SQL_TABLE = rf"(?:{_SQL_IDENT}\s*\.\s*)?({_SQL_IDENT})"
 _WRITE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"\bINSERT\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bREPLACE\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bUPDATE\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bDELETE\s+FROM\s+{_SQL_TABLE}", re.IGNORECASE),
     re.compile(
-        r"\bINSERT\s+INTO\s+([A-Za-z_][\w$]*)",
+        rf"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_SQL_TABLE}",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\bREPLACE\s+INTO\s+([A-Za-z_][\w$]*)",
+        rf"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_SQL_TABLE}",
         re.IGNORECASE,
     ),
-    re.compile(
-        r"\bUPDATE\s+([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bDELETE\s+FROM\s+([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bALTER\s+TABLE\s+([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bTRUNCATE\s+(?:TABLE\s+)?([A-Za-z_][\w$]*)",
-        re.IGNORECASE,
-    ),
+    re.compile(rf"\bALTER\s+TABLE\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bTRUNCATE\s+(?:TABLE\s+)?{_SQL_TABLE}", re.IGNORECASE),
 )
 
 
@@ -77,6 +63,8 @@ def check_ag04(context: RepoContext) -> list[Violation]:
         text = path.read_text(encoding="utf-8")
         for state_name in _written_states(text):
             declared = owners.get(state_name)
+            if declared is None:
+                declared = owners.get(state_name.split(".")[-1])
             if declared is None or declared.manifest is None:
                 continue
             if owner_component is declared:
@@ -127,8 +115,21 @@ def _written_states(sql: str) -> tuple[str, ...]:
     stripped = _strip_sql_comments(sql)
     for pattern in _WRITE_PATTERNS:
         for match in pattern.finditer(stripped):
-            found.append(match.group(1))
+            found.append(_normalize_sql_ident(match.group(1)))
     return tuple(found)
+
+
+def _normalize_sql_ident(raw: str) -> str:
+    ident = raw.strip()
+    if len(ident) >= 2 and ident[0] == ident[-1] and ident[0] in {'"', "`"}:
+        quote = ident[0]
+        inner = ident[1:-1]
+        if quote == '"':
+            inner = inner.replace('""', '"')
+        return inner
+    if len(ident) >= 2 and ident[0] == "[" and ident[-1] == "]":
+        return ident[1:-1]
+    return ident
 
 
 def _strip_sql_comments(sql: str) -> str:

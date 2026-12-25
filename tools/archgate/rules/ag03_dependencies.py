@@ -26,7 +26,8 @@ def check_ag03(context: RepoContext) -> list[Violation]:
     for component in context.components:
         if component.manifest is None:
             continue
-        actual = _actual_dependencies(context, component, component_names)
+        actual, extra = _actual_dependencies(context, component, component_names)
+        violations.extend(extra)
         allowed = set(component.manifest.allowed_dependencies)
         unexpected = sorted(actual - allowed)
         relative = posix_relative(context.root, component.directory)
@@ -48,30 +49,65 @@ def _actual_dependencies(
     context: RepoContext,
     component: Component,
     component_names: set[str],
-) -> set[str]:
+) -> tuple[set[str], list[Violation]]:
     assert component.manifest is not None
     found: set[str] = set()
+    violations: list[Violation] = []
     own_name = component.manifest.name
     for path in iter_python_files(context.files, component.directory):
-        for ref in parse_python_imports(path):
+        relative = posix_relative(context.root, path)
+        parsed = parse_python_imports(path, context.root)
+        if parsed.error is not None:
+            violations.append(
+                Violation(rule_id="AG-03", path=relative, message=parsed.error)
+            )
+            continue
+        for ref in parsed.refs:
+            if ref.unresolved_dynamic:
+                violations.append(
+                    Violation(
+                        rule_id="AG-03",
+                        path=relative,
+                        message=(
+                            f"{own_name} 使用了无法静态解析的动态导入或相对导入"
+                            f"（第 {ref.lineno} 行）"
+                        ),
+                    )
+                )
+                continue
+            if not ref.module:
+                continue
             top = top_level_module(ref.module)
             if top == own_name or is_stdlib(ref.module):
                 continue
             if top in component_names or top:
                 found.add(top)
-    found.update(_pyproject_dependencies(component.directory / "pyproject.toml"))
+    declared, pyproject_error = _pyproject_dependencies(
+        component.directory / "pyproject.toml"
+    )
+    if pyproject_error is not None:
+        violations.append(
+            Violation(
+                rule_id="AG-03",
+                path=posix_relative(context.root, component.directory / "pyproject.toml"),
+                message=pyproject_error,
+            )
+        )
+    found.update(declared)
     found.discard(own_name)
-    return found
+    return found, violations
 
 
-def _pyproject_dependencies(path: Path) -> set[str]:
+def _pyproject_dependencies(path: Path) -> tuple[set[str], str | None]:
     if not path.is_file():
-        return set()
+        return set(), None
     try:
         with path.open("rb") as handle:
             loaded = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
-        return set()
+    except tomllib.TOMLDecodeError as exc:
+        return set(), f"无法解析 pyproject.toml: {exc}"
+    except OSError as exc:
+        return set(), f"无法读取 pyproject.toml: {exc}"
 
     data = cast(dict[str, object], loaded)
     names: set[str] = set()
@@ -84,7 +120,7 @@ def _pyproject_dependencies(path: Path) -> set[str]:
         group_table = cast(dict[str, object], groups)
         for value in group_table.values():
             names.update(_requirement_names(value))
-    return names
+    return names, None
 
 
 def _requirement_names(value: object) -> set[str]:

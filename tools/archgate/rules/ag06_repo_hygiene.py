@@ -20,6 +20,7 @@ _FORBIDDEN_DIR_NAMES = frozenset(
         "build",
     }
 )
+_FORBIDDEN_DIR_NAMES_LOWER = frozenset(name.lower() for name in _FORBIDDEN_DIR_NAMES)
 _FORBIDDEN_SUFFIXES = frozenset({".log", ".pyc", ".pyo"})
 
 
@@ -66,7 +67,7 @@ def _check_forbidden_path(relative: str, seen_dirs: set[str]) -> list[Violation]
     for part in parts[:-1]:
         accumulated.append(part)
         current = "/".join(accumulated)
-        if part in _FORBIDDEN_DIR_NAMES and current not in seen_dirs:
+        if part.lower() in _FORBIDDEN_DIR_NAMES_LOWER and current not in seen_dirs:
             seen_dirs.add(current)
             violations.append(
                 Violation(
@@ -82,4 +83,4 @@ def _is_generated_artifact(path: Path) -> bool:
     name = path.name
     if path.suffix.lower() in _FORBIDDEN_SUFFIXES:
         return True
-    return ".log." in name
+    return ".log." in name.lower()

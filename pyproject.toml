@@ -26,6 +26,7 @@ members = ["components/*"]
 target-version = "py312"
 line-length = 100
 src = ["tools"]
+extend-exclude = ["tools/archgate/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -39,3 +40,4 @@ addopts = ["-q"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 include = ["tools/ci", "tools/archgate"]
+exclude = ["tools/archgate/fixtures"]

@@ -8,10 +8,26 @@ from tools.archgate.models import Component, RepoContext, Violation
 from tools.archgate.paths import REPO_TEST_ROOTS, is_under, posix_relative
 
 _TEST_FILE_NAMES = frozenset({"conftest.py"})
+_INVALID_ROOT_PARTS = frozenset({"", ".", ".."})
 
 
 def check_ag05(context: RepoContext) -> list[Violation]:
     violations: list[Violation] = []
+    for component in context.components:
+        if component.manifest is None:
+            continue
+        relative = posix_relative(context.root, component.directory)
+        for declared in component.manifest.test_roots:
+            error = _test_root_error(component, declared)
+            if error is not None:
+                violations.append(
+                    Violation(
+                        rule_id="AG-05",
+                        path=relative,
+                        message=error,
+                    )
+                )
+
     repo_roots = tuple((context.root / relative).resolve() for relative in REPO_TEST_ROOTS)
     for path in context.files:
         if not _is_test_file(path):
@@ -21,7 +37,7 @@ def check_ag05(context: RepoContext) -> list[Violation]:
         if owner is not None:
             if owner.manifest is None:
                 continue
-            if _is_under_declared_roots(context.root, owner, path):
+            if _is_under_declared_roots(owner, path):
                 continue
             violations.append(
                 Violation(
@@ -45,6 +61,22 @@ def check_ag05(context: RepoContext) -> list[Violation]:
     return violations
 
 
+def _test_root_error(component: Component, declared: str) -> str | None:
+    candidate = Path(declared)
+    if candidate.is_absolute() or declared.startswith(("/", "\\")):
+        return f"tests.roots 必须是组件目录内的相对路径，拒绝绝对路径 {declared!r}"
+    parts = candidate.parts
+    if not parts or any(part in _INVALID_ROOT_PARTS for part in parts):
+        return f"tests.roots 必须是组件目录内的相对路径，拒绝 {declared!r}"
+    resolved = (component.directory / candidate).resolve()
+    component_dir = component.directory.resolve()
+    if resolved != component_dir and not is_under(resolved, component_dir):
+        return f"tests.roots 路径 {declared!r} 超出组件目录"
+    if resolved == component_dir:
+        return f"tests.roots 必须是组件目录内的相对路径，拒绝 {declared!r}"
+    return None
+
+
 def _is_test_file(path: Path) -> bool:
     name = path.name
     if name in _TEST_FILE_NAMES:
@@ -65,16 +97,12 @@ def _component_for_path(context: RepoContext, path: Path) -> Component | None:
     return None
 
 
-def _is_under_declared_roots(root: Path, component: Component, path: Path) -> bool:
+def _is_under_declared_roots(component: Component, path: Path) -> bool:
     assert component.manifest is not None
     for declared in component.manifest.test_roots:
-        candidate = Path(declared)
-        resolved = (
-            (root / candidate).resolve()
-            if not candidate.is_absolute()
-            else candidate.resolve()
-        )
-        component_relative = (component.directory / candidate).resolve()
-        if is_under(path, resolved) or is_under(path, component_relative):
+        if _test_root_error(component, declared) is not None:
+            continue
+        resolved = (component.directory / declared).resolve()
+        if is_under(path, resolved):
             return True
     return False

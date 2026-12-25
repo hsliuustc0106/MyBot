@@ -29,11 +29,11 @@ uv run python -m tools.archgate
 JSON Schema 位于 [`tools/archgate/schemas/component.schema.json`](../../tools/archgate/schemas/component.schema.json)。实现位于 `tools/archgate/`。正例与负例夹具位于 `tools/archgate/fixtures/`。
 
 - **AG-01**：`components/` 不存在或为空时通过。每个子目录必须有 `component.toml`；`name` 必须与目录名一致且全局唯一；内容必须通过 schema。未知字段失败。
-- **AG-02**：扫描组件内 Python 导入。引用其他组件时，模块路径必须被该组件 `interfaces.public` 中的某一项覆盖（相等或为其前缀）。例如公开接口 `api` 允许 `beta.api` 与 `from beta import api`，不允许 `beta.internal`。
-- **AG-03**：实际依赖包括对其他组件的导入、非标准库的第三方导入，以及组件内 `pyproject.toml` 声明的依赖。上述集合必须是 `dependencies.allowed` 的子集。允许列表可以包含尚未使用的项。
-- **AG-04**：同一状态不得被两个组件同时声明为 `sole_writer`。S0 扫描 SQL 文件中的写入语句（`INSERT` / `UPDATE` / `DELETE` / `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE` / `TRUNCATE` / `REPLACE`）。`SELECT` 不算写入。真实仓库只扫描 `components/` 下的 SQL；规则本身用夹具验证。真实组件出现后再扩展到实现代码。
-- **AG-05**：`test_*.py`、`*_test.py`、`conftest.py` 以及 `*.test.ts` / `*.spec.ts` 等视为测试文件。位于某组件目录内的测试必须落在该组件 `tests.roots` 下（路径可相对仓库根或相对组件目录）。组件外的测试只能放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。
-- **AG-06**：单文件上限 **1 MiB**（1,048,576 字节）。禁止出现 `DSH_HOME/`、`.dsh/`、`dsh-home/`、`logs/`、`log/`、`*.log`、`node_modules/`、`__pycache__/`、`dist/`、`build/` 以及 `*.pyc`。
+- **AG-02**：扫描仓库内全部 Python 文件（含 `tools/`、`testing/` 等组件外代码）。引用其他组件时，模块路径必须被该组件 `interfaces.public` 中的某一项覆盖（相等或为其前缀）。例如公开接口 `api` 允许 `beta.api` 与 `from beta import api`，不允许 `beta.internal`。跨组件 `from X import *` 一律拒绝。相对导入先解析成绝对模块路径再检查。`importlib.import_module` 与 `__import__` 的字符串字面量按普通导入检查；无法静态解析的动态导入视为违规。无法解析的 Python 文件是硬失败。
+- **AG-03**：实际依赖包括对其他组件的导入（含相对导入与可解析的动态导入）、非标准库的第三方导入，以及组件内 `pyproject.toml` 声明的依赖。上述集合必须是 `dependencies.allowed` 的子集。允许列表可以包含尚未使用的项。无法解析的 Python 文件或 `pyproject.toml` 是硬失败。无法静态解析的动态导入视为违规。
+- **AG-04**：同一状态不得被两个组件同时声明为 `sole_writer`。S0 扫描 SQL 文件中的写入语句（`INSERT` / `UPDATE` / `DELETE` / `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE` / `TRUNCATE` / `REPLACE`）。表名可为未加引号标识符，或 `"runs"`、`` `runs` ``、`[runs]`，也可带 schema 前缀如 `main.runs`。`SELECT` 不算写入。真实仓库只扫描 `components/` 下的 SQL；规则本身用夹具验证。真实组件出现后再扩展到实现代码。
+- **AG-05**：`test_*.py`、`*_test.py`、`conftest.py` 以及 `*.test.ts` / `*.spec.ts` 等视为测试文件。位于某组件目录内的测试必须落在该组件 `tests.roots` 下。`tests.roots` 必须是组件目录内的相对路径，拒绝 `.`、`..`、绝对路径以及逃出组件目录的路径。组件外的测试只能放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。
+- **AG-06**：单文件上限 **1 MiB**（1,048,576 字节）。禁止出现 `DSH_HOME/`、`.dsh/`、`dsh-home/`、`logs/`、`log/`、`*.log`、`node_modules/`、`__pycache__/`、`dist/`、`build/` 以及 `*.pyc`。禁止目录名按大小写不敏感匹配，例如 `dsh_home/`、`Logs/`。
 
 夹具命名：`agXX_positive_*` 必须通过全部规则；`agXX_negative_*` 必须至少被对应规则拒绝。
 
