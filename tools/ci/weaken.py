@@ -96,9 +96,13 @@ class WeakenReport:
 @dataclass(frozen=True)
 class WorkflowStep:
     key: str
+    name: str | None
     if_value: str | None
     continue_on_error: bool
     run: str | None
+    uses: str | None
+    with_values: tuple[tuple[str, str], ...]
+    working_directory: str | None
 
 
 @dataclass(frozen=True)
@@ -141,7 +145,8 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_conftest_hooks(base_root, head_root))
     findings.extend(_check_skip_markers(base_root, head_root))
     findings.extend(_check_workflow_soft_fail(head_root))
-    findings.extend(_check_workflow_if_conditions(base_root, head_root))
+    findings.extend(_check_required_job_integrity(base_root, head_root))
+    findings.extend(_check_repo_guard_security(head_root))
     findings.extend(_check_pyright_strict(head_root))
     findings.extend(_check_ruff_rules(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
@@ -386,34 +391,190 @@ def _check_workflow_soft_fail(head: Path) -> list[Finding]:
     return findings
 
 
-def _check_workflow_if_conditions(base: Path, head: Path) -> list[Finding]:
-    base_jobs = workflow_jobs(base)
-    head_jobs = workflow_jobs(head)
+def _check_required_job_integrity(base: Path, head: Path) -> list[Finding]:
+    base_jobs = list(workflow_jobs(base).values())
+    head_jobs = list(workflow_jobs(head).values())
     findings: list[Finding] = []
-    for key, base_job in sorted(base_jobs.items()):
-        head_job = head_jobs.get(key)
+    for base_job in sorted(base_jobs, key=lambda job: (job.workflow, job.display_name)):
+        head_job = _find_job_by_display_name(head_jobs, base_job)
+        location = f"{base_job.workflow}:{base_job.display_name}"
         if head_job is None:
+            findings.append(
+                Finding(
+                    "required-jobs",
+                    f"必过作业在 PR 中缺失：{base_job.display_name}（来自 {location}）",
+                )
+            )
             continue
         if head_job.if_value != base_job.if_value:
             findings.append(
                 Finding(
                     "workflow-if",
                     "已有作业的 if 被新增或修改："
-                    f"{key}（main={base_job.if_value!r}，PR={head_job.if_value!r}）",
+                    f"{location}（main={base_job.if_value!r}，PR={head_job.if_value!r}）",
                 )
             )
-        head_steps = {step.key: step for step in head_job.steps}
+        unused = list(head_job.steps)
         for step in base_job.steps:
-            head_step = head_steps.get(step.key)
-            if head_step is None:
+            matched = _match_head_step(step, unused)
+            if matched is None:
+                findings.append(
+                    Finding(
+                        "required-job-steps",
+                        f"必过作业步骤被删除或命令被替换：{location}/{step.key}",
+                    )
+                )
                 continue
-            if head_step.if_value != step.if_value:
+            unused.remove(matched)
+            if matched.if_value != step.if_value:
                 findings.append(
                     Finding(
                         "workflow-if",
                         "已有步骤的 if 被新增或修改："
-                        f"{key}/{step.key}"
-                        f"（main={step.if_value!r}，PR={head_step.if_value!r}）",
+                        f"{location}/{step.key}"
+                        f"（main={step.if_value!r}，PR={matched.if_value!r}）",
+                    )
+                )
+            if (
+                matched.run != step.run
+                or matched.uses != step.uses
+                or matched.with_values != step.with_values
+                or matched.working_directory != step.working_directory
+            ):
+                findings.append(
+                    Finding(
+                        "required-job-steps",
+                        f"必过作业步骤的 run/uses/with 被修改：{location}/{step.key}",
+                    )
+                )
+    return findings
+
+
+def _find_job_by_display_name(
+    jobs: list[WorkflowJob], base_job: WorkflowJob
+) -> WorkflowJob | None:
+    same_file = [
+        job
+        for job in jobs
+        if job.display_name == base_job.display_name and job.workflow == base_job.workflow
+    ]
+    if same_file:
+        return same_file[0]
+    matches = [job for job in jobs if job.display_name == base_job.display_name]
+    if matches:
+        return matches[0]
+    return None
+
+
+def _match_head_step(
+    base_step: WorkflowStep, candidates: list[WorkflowStep]
+) -> WorkflowStep | None:
+    if base_step.name is not None:
+        for candidate in candidates:
+            if candidate.name == base_step.name:
+                return candidate
+        return None
+    for candidate in candidates:
+        if (
+            candidate.run == base_step.run
+            and candidate.uses == base_step.uses
+            and candidate.with_values == base_step.with_values
+            and candidate.working_directory == base_step.working_directory
+        ):
+            return candidate
+    return None
+
+
+def _check_repo_guard_security(head: Path) -> list[Finding]:
+    path = head / ".github" / "workflows" / "repo-guard.yml"
+    if not path.is_file():
+        return [
+            Finding(
+                "repo-guard-security",
+                "缺少 .github/workflows/repo-guard.yml",
+            )
+        ]
+    text = path.read_text(encoding="utf-8")
+    document = load_yaml_mapping(text)
+    findings: list[Finding] = []
+    trigger = as_mapping(document.get("on"))
+    target = as_mapping(trigger.get("pull_request_target"))
+    if "pull_request_target" not in trigger:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 触发器不再是 pull_request_target")
+        )
+    branches = _string_list(target.get("branches"))
+    if "main" not in branches:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 不再针对 main 分支")
+        )
+    types = set(_string_list(target.get("types")))
+    required_types = {"opened", "synchronize", "reopened", "ready_for_review"}
+    if not required_types <= types:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 触发类型被收窄或更改")
+        )
+    if not _permissions_are_read_only(document.get("permissions")):
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 权限被放宽或不再是 contents: read")
+        )
+    jobs = as_mapping(document.get("jobs"))
+    for job_id, raw_job in jobs.items():
+        job = as_mapping(raw_job)
+        if "permissions" in job and not _permissions_are_read_only(job.get("permissions")):
+            findings.append(
+                Finding(
+                    "repo-guard-security",
+                    f"repo-guard 作业权限被放宽：{job_id}",
+                )
+            )
+    for value in _iter_strings(document):
+        if "secrets." in value:
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 引用了 secrets")
+            )
+            break
+        if "actions/cache" in value:
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 启用了 actions/cache")
+            )
+            break
+    steps = _repo_guard_steps(document)
+    if not _has_fork_fail_closed(steps):
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 去掉了 fork 失败关闭")
+        )
+    for step in steps:
+        uses = as_optional_str(step.get("uses")) or ""
+        with_values = as_mapping(step.get("with"))
+        if uses.startswith("actions/checkout") and not _is_false(
+            with_values.get("persist-credentials")
+        ):
+            findings.append(
+                Finding(
+                    "repo-guard-security",
+                    "repo-guard checkout 未设置 persist-credentials: false",
+                )
+            )
+        if "enable-cache" in with_values and not _is_false(with_values.get("enable-cache")):
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 启用了缓存")
+            )
+        working = as_optional_str(step.get("working-directory"))
+        run = as_optional_str(step.get("run")) or ""
+        if "tools.ci.repo_guard" in run or "tools/ci/repo_guard" in run:
+            if working != "trusted":
+                findings.append(
+                    Finding(
+                        "repo-guard-security",
+                        "repo-guard 未从 trusted/ 运行闸门脚本",
+                    )
+                )
+            if working == "pr" or "python ../pr" in run or "pr/tools/ci" in run:
+                findings.append(
+                    Finding(
+                        "repo-guard-security",
+                        "repo-guard 执行了 pr/ 中的闸门脚本",
                     )
                 )
     return findings
@@ -603,12 +764,17 @@ def _parse_workflow_jobs(workflow: str, text: str) -> dict[str, WorkflowJob]:
             key = step_name if step_name else f"#{index}"
             run_value = step.get("run")
             run_text = run_value if isinstance(run_value, str) else None
+            uses_text = as_optional_str(step.get("uses"))
             steps.append(
                 WorkflowStep(
                     key=key,
+                    name=step_name,
                     if_value=as_optional_str(step.get("if")),
                     continue_on_error=is_truthy(step.get("continue-on-error")),
                     run=run_text,
+                    uses=uses_text,
+                    with_values=_freeze_with(step.get("with")),
+                    working_directory=as_optional_str(step.get("working-directory")),
                 )
             )
         jobs[f"{workflow}:{job_id}"] = WorkflowJob(
@@ -620,6 +786,84 @@ def _parse_workflow_jobs(workflow: str, text: str) -> dict[str, WorkflowJob]:
             steps=tuple(steps),
         )
     return jobs
+
+
+def _freeze_with(value: object) -> tuple[tuple[str, str], ...]:
+    mapping = as_mapping(value)
+    items: list[tuple[str, str]] = []
+    for key in sorted(mapping):
+        rendered = as_optional_str(mapping[key])
+        items.append((key, rendered if rendered is not None else ""))
+    return tuple(items)
+
+
+def _string_list(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    items: list[str] = []
+    for item in as_list(value):
+        text = as_optional_str(item)
+        if text is not None:
+            items.append(text)
+    return items
+
+
+def _permissions_are_read_only(value: object) -> bool:
+    if isinstance(value, str):
+        return False
+    mapping = as_mapping(value)
+    if mapping.get("contents") != "read":
+        return False
+    for key, item in mapping.items():
+        text = as_optional_str(item)
+        if text is None:
+            return False
+        if "write" in text:
+            return False
+        if key != "contents" and text not in {"read", "none"}:
+            return False
+    return True
+
+
+def _iter_strings(value: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        for key, item in as_mapping(cast(dict[object, object], value)).items():
+            found.append(key)
+            found.extend(_iter_strings(item))
+        return found
+    if isinstance(value, list):
+        for item in as_list(cast(list[object], value)):
+            found.extend(_iter_strings(item))
+    return found
+
+
+def _repo_guard_steps(document: dict[str, object]) -> list[dict[str, object]]:
+    steps: list[dict[str, object]] = []
+    for raw_job in as_mapping(document.get("jobs")).values():
+        job = as_mapping(raw_job)
+        for raw_step in as_list(job.get("steps")):
+            steps.append(as_mapping(raw_step))
+    return steps
+
+
+def _has_fork_fail_closed(steps: list[dict[str, object]]) -> bool:
+    for step in steps:
+        condition = as_optional_str(step.get("if")) or ""
+        run = as_optional_str(step.get("run")) or ""
+        if "head.repo" in condition and "exit 1" in run:
+            return True
+    return False
+
+
+def _is_false(value: object) -> bool:
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"false", "no", "off", "0"}
+    return False
 
 
 def _load_toml(path: Path) -> dict[str, object]:

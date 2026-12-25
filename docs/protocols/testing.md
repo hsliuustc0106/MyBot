@@ -21,7 +21,7 @@ uv run pyright
 uv run pytest
 ```
 
-`.github/workflows/pr.yml` 在拉取请求上跑同样三项。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：从 `main` 取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。收集 PR 的 pytest node id 时会 import PR 的 `conftest.py` 与测试模块，即执行 PR 代码。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
+`.github/workflows/pr.yml` 在拉取请求上跑同样三项。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：从 `main` 取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集 PR 的 pytest node id 时会 import PR 的 `conftest.py` 与测试模块，即执行 PR 代码。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
 
 ## 注册与隔离（后续）
 

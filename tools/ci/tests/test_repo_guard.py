@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from tools.ci.repo_guard import main
 
-ROOT = Path(__file__).resolve().parents[3]
+_DEFAULT_ROOT = Path(__file__).resolve().parents[3]
+_ENV_ROOT = os.environ.get("MYBOT_REPO_ROOT")
+ROOT = Path(_ENV_ROOT).resolve() if _ENV_ROOT else _DEFAULT_ROOT
 WORKFLOW = ROOT / ".github" / "workflows" / "repo-guard.yml"
 
 
@@ -63,12 +66,14 @@ def test_workflow_uses_pull_request_target_and_read_only_permissions() -> None:
     assert "enable-cache: false" in text
     assert "actions/cache" not in text
     assert "persist-credentials: false" in text
+    assert "persist-credentials: true" not in text
     assert "timeout-minutes:" in text
     assert "github.event.pull_request.number" in text
     assert "path: trusted" in text
     assert "path: pr" in text
     assert "python -m tools.ci.repo_guard --base . --head ../pr" in text
     assert "working-directory: trusted" in text
+    assert "working-directory: pr" not in text
 
 
 def test_workflow_fails_closed_on_forks() -> None:

@@ -31,12 +31,35 @@ GUARD_WORKFLOW = """
 name: repo-guard
 on:
   pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
 jobs:
   repo-guard:
     name: repo-guard
     runs-on: ubuntu-latest
     steps:
-      - run: uv run python -m tools.ci.repo_guard --base . --head ../pr
+      - name: Fail closed on fork pull requests
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - name: Checkout trusted base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: trusted
+          persist-credentials: false
+      - name: Checkout pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: pr
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Run trusted repo-guard
+        working-directory: trusted
+        run: uv run python -m tools.ci.repo_guard --base . --head ../pr
 """.lstrip()
 
 BASE_TEST = """
@@ -564,3 +587,163 @@ jobs:
     )
     report = compare_trees(base, head)
     assert any(finding.rule == "required-jobs" for finding in report.findings)
+
+
+def test_required_job_run_replaced_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace("uv run pytest", "echo ok"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-steps" for finding in report.findings)
+
+
+def test_required_job_collect_only_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace("uv run pytest", "uv run pytest --co"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-steps" for finding in report.findings)
+
+
+def test_required_job_step_deleted_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "      - run: uv run pytest\n",
+            "      - run: uv run ruff check\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-job-steps" for finding in report.findings)
+
+
+def test_required_job_id_renamed_with_if_false_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        """
+name: pr
+on:
+  pull_request:
+jobs:
+  lint-only:
+    name: ruff, pyright, pytest
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest
+""".lstrip(),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "workflow-if" for finding in report.findings)
+
+
+def test_required_job_extra_step_passes(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW + "      - run: uv run ruff check\n",
+    )
+    report = compare_trees(base, head)
+    assert not any(finding.rule == "required-job-steps" for finding in report.findings)
+    assert not any(finding.rule == "workflow-if" for finding in report.findings)
+
+
+def test_repo_guard_permissions_widened_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace("contents: read", "contents: write"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "repo-guard-security" for finding in report.findings)
+
+
+def test_repo_guard_secrets_reference_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    token_expr = "${{ secrets." + "GITHUB_TOKEN }}"
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+            "        env:\n          TOKEN: "
+            + token_expr
+            + "\n        run: uv run python -m tools.ci.repo_guard --base . --head ../pr",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("secrets" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_cache_enabled_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace("enable-cache: false", "enable-cache: true"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "repo-guard-security" for finding in report.findings)
+
+
+def test_repo_guard_persist_credentials_true_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace(
+            "persist-credentials: false",
+            "persist-credentials: true",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("persist-credentials" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_fork_guard_removed_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    stripped = GUARD_WORKFLOW.replace(
+        "      - name: Fail closed on fork pull requests\n"
+        "        if: github.event.pull_request.head.repo.full_name != github.repository\n"
+        "        run: exit 1\n",
+        "",
+    )
+    _write(head, ".github/workflows/repo-guard.yml", stripped)
+    report = compare_trees(base, head)
+    assert any("fork" in finding.detail for finding in report.findings)
+
+
+def test_repo_guard_executes_pr_scripts_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace("working-directory: trusted", "working-directory: pr"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "repo-guard-security" for finding in report.findings)
+
+
+def test_repo_guard_trigger_changed_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/repo-guard.yml",
+        GUARD_WORKFLOW.replace("pull_request_target:", "pull_request:"),
+    )
+    report = compare_trees(base, head)
+    assert any("pull_request_target" in finding.detail for finding in report.findings)
+

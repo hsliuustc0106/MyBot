@@ -1,4 +1,7 @@
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[3]
@@ -57,12 +60,51 @@ def test_required_files_exist() -> None:
 
 
 def test_later_slice_trees_are_absent() -> None:
+    # Slice-local invariant for the tree that owns this test file.
+    # repo-guard sets MYBOT_REPO_ROOT to the PR tree; later slices may add
+    # tools/archgate/ or components/, so this check must not run against ROOT.
     present = [
         prefix
         for prefix in FORBIDDEN_PREFIXES
-        if (ROOT / prefix.rstrip("/")).exists()
+        if (_DEFAULT_ROOT / prefix.rstrip("/")).exists()
     ]
     assert present == []
+
+
+def test_repo_guard_skeleton_allows_later_slice_dirs_on_pr_tree(tmp_path: Path) -> None:
+    if _ENV_ROOT:
+        return
+    pr_tree = tmp_path / "pr"
+    for relative in REQUIRED_FILES:
+        source = _DEFAULT_ROOT / relative
+        target = pr_tree / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    archgate = pr_tree / "tools" / "archgate" / "placeholder.txt"
+    component = pr_tree / "components" / "demo" / "placeholder.txt"
+    archgate.parent.mkdir(parents=True)
+    component.parent.mkdir(parents=True)
+    archgate.write_text("ok\n", encoding="utf-8")
+    component.write_text("ok\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["MYBOT_REPO_ROOT"] = str(pr_tree)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tools/ci/tests/test_repo_skeleton.py",
+            "-q",
+            "--override-ini",
+            "addopts=",
+        ],
+        cwd=_DEFAULT_ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_agents_md_is_at_most_one_page() -> None:

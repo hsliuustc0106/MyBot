@@ -55,7 +55,7 @@
 - 权限仅为 `contents: read`，不注入任何密钥。
 - 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
 - 绝不执行 PR 修改过的工作流或闸门脚本。削弱检测以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动。
-- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。
+- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。`test_later_slice_trees_are_absent` 只检查测试文件所在树，避免后续切片新增 `tools/archgate/` 或 `components/` 时被 `main` 上的旧断言卡住。工作流安全断言读取 `MYBOT_REPO_ROOT` 下的 `repo-guard.yml`。
 - 削弱检测里的 `collect_test_node_ids(head)` 会在 PR 树上调用 pytest 收集。这会 import PR 的 `conftest.py` 与测试模块，也就是在只读权限、无密钥的前提下执行 PR 代码。因此 fork PR 失败关闭。
 - `repo-guard` 的检查名是必过状态检查。
 - 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
@@ -93,6 +93,8 @@
 - `conftest.py` 新增 `collect_ignore`、`collect_ignore_glob` 或 `pytest_collection_modifyitems`
 - `continue-on-error`、`if: always()`、`|| true`、`|| :`、`|| echo`、`; true`、`set +e` 或同类软失败
 - 已有作业或步骤上新增或修改 `if:`
+- 必过作业按显示名对齐后，删除步骤，或改动步骤的 `run` / `uses` / `with`；允许只新增步骤
+- `repo-guard.yml` 放宽权限、引用 secrets、启用缓存、`persist-credentials` 不为 false、去掉 fork 失败关闭、改从 `pr/` 执行闸门脚本，或更改触发器
 - pyright 不再是 `strict`
 - 删除或忽略 ruff 规则
 - 删除或重命名必过作业

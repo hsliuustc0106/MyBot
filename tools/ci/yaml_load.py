@@ -9,7 +9,11 @@ import yaml
 
 def load_yaml_mapping(text: str) -> dict[str, object]:
     loaded: object = yaml.safe_load(text)
-    return as_mapping(loaded)
+    mapping = as_mapping(loaded)
+    # PyYAML treats the GitHub key `on` as boolean true.
+    if "on" not in mapping and "True" in mapping:
+        mapping["on"] = mapping.pop("True")
+    return mapping
 
 
 def as_mapping(value: object) -> dict[str, object]:
