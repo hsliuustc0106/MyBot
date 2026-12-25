@@ -6,13 +6,13 @@
 
 - 跟踪 issue 把工作拆成切片（S0、S1、…）。一次只做一个切片里的一个 PR。
 - 先读跟踪 issue 与当前切片 issue，它们是规格。未列入本 PR 范围的目录与实现不要提前创建。
-- S0 按切片 issue 推进。一次只做当前 PR 的范围。仓库级测试与闸门脚本放在 `tools/ci/`。
+- S0 按切片 issue 推进。一次只做当前 PR 的范围。仍不创建 `components/*`。仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，闸门脚本放在 `tools/ci/`。
 
 ## 门禁
 
 - 门禁必须硬失败。目前仅 AG-09（降级检测）为警告级。
-- 本机至少跑：`uv run ruff check`、`uv run pyright`、`uv run pytest`。
-- 后续切片补齐 archgate（AG-01…AG-09）、用例注册表与完整 CI 后，那些检查同样必须通过。
+- 本机至少跑：`uv run ruff check`、`uv run pyright`、`uv run pytest`、`uv run python -m tools.archgate`。
+- AG-01…AG-06 已由 archgate 硬失败执行。用例注册表、AG-07…AG-09 与完整 CI 由后续切片补齐后，那些检查同样必须通过。
 - 故意违规的样例必须被拒绝；不得为了让检查变绿而削弱规则。
 
 ## 禁止入库

@@ -1,0 +1,80 @@
+"""Positive and negative fixtures for AG-01 through AG-06."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tools.archgate.engine import check_repo
+from tools.archgate.paths import MAX_FILE_BYTES
+from tools.archgate.tests.conftest import FIXTURES, REPO_ROOT, run_archgate
+
+POSITIVE_FIXTURES: tuple[str, ...] = (
+    "empty_repo",
+    "ag01_positive",
+    "ag02_positive",
+    "ag03_positive",
+    "ag04_positive",
+    "ag05_positive",
+    "ag06_positive",
+)
+
+NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
+    ("ag01_negative_missing_toml", "AG-01"),
+    ("ag01_negative_schema", "AG-01"),
+    ("ag02_negative", "AG-02"),
+    ("ag03_negative", "AG-03"),
+    ("ag04_negative", "AG-04"),
+    ("ag05_negative", "AG-05"),
+    ("ag06_negative", "AG-06"),
+)
+
+
+def test_live_repo_without_components_passes() -> None:
+    result = check_repo(REPO_ROOT)
+    assert result.ok, [violation.format() for violation in result.violations]
+    completed = run_archgate(REPO_ROOT)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "AG-01..AG-06 passed" in completed.stdout
+
+
+@pytest.mark.parametrize("name", POSITIVE_FIXTURES)
+def test_positive_fixture_passes(name: str) -> None:
+    root = FIXTURES / name
+    result = check_repo(root)
+    assert result.ok, [violation.format() for violation in result.violations]
+    completed = run_archgate(root)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+@pytest.mark.parametrize(("name", "rule_id"), NEGATIVE_FIXTURES)
+def test_negative_fixture_is_rejected(name: str, rule_id: str) -> None:
+    root = FIXTURES / name
+    result = check_repo(root)
+    assert not result.ok
+    assert any(violation.rule_id == rule_id for violation in result.violations)
+    completed = run_archgate(root)
+    assert completed.returncode != 0
+    assert rule_id in completed.stdout
+
+
+def test_ag04_select_is_not_a_write() -> None:
+    result = check_repo(FIXTURES / "ag04_positive")
+    assert result.ok, [violation.format() for violation in result.violations]
+
+
+def test_ag06_rejects_oversized_file(tmp_path: Path) -> None:
+    oversized = tmp_path / "blob.bin"
+    oversized.write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+    result = check_repo(tmp_path)
+    assert not result.ok
+    assert any(violation.rule_id == "AG-06" for violation in result.violations)
+    completed = run_archgate(tmp_path)
+    assert completed.returncode != 0
+    assert "AG-06" in completed.stdout
+
+
+def test_each_rule_has_negative_fixture() -> None:
+    covered = {rule_id for _, rule_id in NEGATIVE_FIXTURES}
+    assert covered == {"AG-01", "AG-02", "AG-03", "AG-04", "AG-05", "AG-06"}

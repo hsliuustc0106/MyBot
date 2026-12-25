@@ -1,6 +1,14 @@
 # archgate 规则与 `component.toml`
 
-archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文只固定规则清单与字段。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。
+archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。
+
+本机与 PR 检查：
+
+```bash
+uv run python -m tools.archgate
+```
+
+可用 `--root` 指向夹具目录。默认扫描真实仓库时跳过 `tools/archgate/fixtures/`，因此负例夹具不会让空仓库失败。
 
 ## 规则
 
@@ -10,11 +18,24 @@ archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文
 | AG-02 | 硬失败 | 其他组件只能引用目标组件在 `interfaces.public` 中列出的公开接口。 |
 | AG-03 | 硬失败 | 组件的实际依赖必须是其 `dependencies.allowed` 的子集。 |
 | AG-04 | 硬失败 | `state.sole_writer` 所声明的状态只允许该组件写入。S0 先用夹具中的 SQL 验证规则本身。 |
-| AG-05 | 硬失败 | 组件测试必须位于该组件 `tests.roots` 声明的路径下。仓库级测试不属于任何组件，放在 `tools/ci/tests/`。 |
+| AG-05 | 硬失败 | 组件测试必须位于该组件 `tests.roots` 声明的路径下。仓库级测试不属于任何组件，放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。 |
 | AG-06 | 硬失败 | 入库文件不得超过约定体积；禁止提交生成物、DSH 运行时、`DSH_HOME` 与日志。 |
 | AG-07 | 硬失败 | 密钥扫描：仓库中不得出现密钥、令牌或同类凭据。正例假密钥必须在测试运行时拼出，不得把完整的逼真令牌字符串写入仓库。 |
 | AG-08 | 硬失败 | 契约一致性：由契约生成的类型与实现必须与当前契约 schema 一致（S0 只建骨架，具体契约内容属 S1）。 |
 | AG-09 | 警告 | 降级检测：见下一节。当前为警告级，不阻断合并。 |
+
+## AG-01…AG-06 的实现约定
+
+JSON Schema 位于 [`tools/archgate/schemas/component.schema.json`](../../tools/archgate/schemas/component.schema.json)。实现位于 `tools/archgate/`。正例与负例夹具位于 `tools/archgate/fixtures/`。
+
+- **AG-01**：`components/` 不存在或为空时通过。每个子目录必须有 `component.toml`；`name` 必须与目录名一致且全局唯一；内容必须通过 schema。未知字段失败。
+- **AG-02**：扫描组件内 Python 导入。引用其他组件时，模块路径必须被该组件 `interfaces.public` 中的某一项覆盖（相等或为其前缀）。例如公开接口 `api` 允许 `beta.api` 与 `from beta import api`，不允许 `beta.internal`。
+- **AG-03**：实际依赖包括对其他组件的导入、非标准库的第三方导入，以及组件内 `pyproject.toml` 声明的依赖。上述集合必须是 `dependencies.allowed` 的子集。允许列表可以包含尚未使用的项。
+- **AG-04**：同一状态不得被两个组件同时声明为 `sole_writer`。S0 扫描 SQL 文件中的写入语句（`INSERT` / `UPDATE` / `DELETE` / `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE` / `TRUNCATE` / `REPLACE`）。`SELECT` 不算写入。真实仓库只扫描 `components/` 下的 SQL；规则本身用夹具验证。真实组件出现后再扩展到实现代码。
+- **AG-05**：`test_*.py`、`*_test.py`、`conftest.py` 以及 `*.test.ts` / `*.spec.ts` 等视为测试文件。位于某组件目录内的测试必须落在该组件 `tests.roots` 下（路径可相对仓库根或相对组件目录）。组件外的测试只能放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。
+- **AG-06**：单文件上限 **1 MiB**（1,048,576 字节）。禁止出现 `DSH_HOME/`、`.dsh/`、`dsh-home/`、`logs/`、`log/`、`*.log`、`node_modules/`、`__pycache__/`、`dist/`、`build/` 以及 `*.pyc`。
+
+夹具命名：`agXX_positive_*` 必须通过全部规则；`agXX_negative_*` 必须至少被对应规则拒绝。
 
 ## AG-09 降级检测（草案，开放问题）
 
@@ -36,8 +57,10 @@ archgate 在 CI 强制组件边界。实现代码属于 S0 的后续 PR；本文
 | `dependencies.allowed` | 允许依赖的组件或外部包 |
 | `tests.roots` | 本组件测试所在的根路径 |
 
+TOML 中上述嵌套字段写作 `[interfaces] public = [...]`、`[state] sole_writer = [...]`、`[dependencies] allowed = [...]`、`[tests] roots = [...]`。
+
 ## 仓库级测试位置
 
-根目录不设 `tests/`。仓库骨架、门禁与 CI 辅助代码的测试放在 `tools/ci/tests/`，不受任何组件的 `tests.roots` 约束。组件测试在组件出现后必须落在该组件声明的 `tests.roots` 下。
+根目录不设 `tests/`。仓库骨架、门禁与 CI 辅助代码的测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不受任何组件的 `tests.roots` 约束。组件测试在组件出现后必须落在该组件声明的 `tests.roots` 下。
 
-JSON Schema 与 AG-01…AG-06 的正负例夹具在 S0 的 PR 2 入库。`components/*` 由 S1–S3 随各自首个调用者创建。PR 2 会补齐 `tools/` 下的 archgate 与 CI 辅助代码；在此之前 pyright 只检查 `tools/ci/tests/`。
+`components/*` 由 S1–S3 随各自首个调用者创建。AG-07、AG-08 与完整 CI 仍属 S0 后续 PR。

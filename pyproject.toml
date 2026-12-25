@@ -9,6 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
+    "jsonschema>=4.23.0",
     "pyright>=1.1.400",
     "pytest>=8.3.0",
     "pyyaml==6.0.3",
@@ -24,17 +25,17 @@ members = ["components/*"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["tools/ci"]
+src = ["tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
-testpaths = ["tools/ci/tests"]
+testpaths = ["tools/ci/tests", "tools/archgate/tests"]
 pythonpath = ["."]
 addopts = ["-q"]
 
 [tool.pyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-include = ["tools/ci"]
+include = ["tools/ci", "tools/archgate"]

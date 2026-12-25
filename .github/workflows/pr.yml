@@ -36,3 +36,6 @@ jobs:
 
       - name: Pytest
         run: uv run pytest
+
+      - name: Archgate
+        run: uv run python -m tools.archgate
