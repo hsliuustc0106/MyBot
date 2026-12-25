@@ -17,10 +17,11 @@ _SQL_IDENT = (
     r'(?:"(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)'
 )
 _SQL_TABLE = rf"(?:{_SQL_IDENT}\s*\.\s*)?({_SQL_IDENT})"
+_SQL_CONFLICT = r"(?:\s+OR\s+(?:REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?"
 _WRITE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(rf"\bINSERT\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
-    re.compile(rf"\bREPLACE\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
-    re.compile(rf"\bUPDATE\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bINSERT{_SQL_CONFLICT}\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bREPLACE{_SQL_CONFLICT}\s+INTO\s+{_SQL_TABLE}", re.IGNORECASE),
+    re.compile(rf"\bUPDATE{_SQL_CONFLICT}\s+{_SQL_TABLE}", re.IGNORECASE),
     re.compile(rf"\bDELETE\s+FROM\s+{_SQL_TABLE}", re.IGNORECASE),
     re.compile(
         rf"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_SQL_TABLE}",
