@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tokenize
@@ -39,12 +40,16 @@ PROTECTED_ROOT_FILES: frozenset[str] = frozenset(
     {
         "pyproject.toml",
         "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
         "tox.ini",
         "setup.cfg",
         "ruff.toml",
         ".ruff.toml",
         "pyrightconfig.json",
         ".pre-commit-config.yaml",
+        ".gitignore",
     }
 )
 PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
@@ -53,11 +58,34 @@ PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
         ".ruff.toml",
         "pyrightconfig.json",
         "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
         "tox.ini",
         "setup.cfg",
         "conftest.py",
         "pyproject.toml",
+        ".gitignore",
     }
+)
+PYTEST_CONFIG_FILE_NAMES: frozenset[str] = frozenset(
+    {
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+    }
+)
+PYTEST_CONFIG_PRECEDENCE: tuple[str, ...] = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
 )
 PYRIGHT_DOWNGRADE_VALUES: frozenset[str] = frozenset(
     {"false", "none", "warning", "information", "hint"}
@@ -195,6 +223,9 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_pyright_scope(base_root, head_root))
     findings.extend(_check_pyright_downgrades(base_root, head_root))
     findings.extend(_check_ruff_rules(base_root, head_root))
+    findings.extend(_check_ruff_lint_file_set(base_root, head_root))
+    findings.extend(_check_pyright_file_set(base_root, head_root))
+    findings.extend(_check_pytest_config_files(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
     findings.extend(_check_shadow_required_checks(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
@@ -1091,6 +1122,52 @@ def _ruff_config_findings(
                 f"ruff extend 指向其他配置（{relative}）：" + ", ".join(sorted(head_cfg.extend)),
             )
         )
+    if head_cfg.include_specified and (
+        not base_cfg.include_specified or not head_cfg.include >= base_cfg.include
+    ):
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff include 被收窄或新设（{relative}）：" + ", ".join(sorted(head_cfg.include)),
+            )
+        )
+    new_extend_include = sorted(head_cfg.extend_include - base_cfg.extend_include)
+    if new_extend_include and head_cfg.include_specified:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff 在收窄 include 的同时改写 extend-include（{relative}）："
+                + ", ".join(new_extend_include),
+            )
+        )
+    elif new_extend_include and not base_cfg.include_specified and head_cfg.include_specified:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增 ruff extend-include（{relative}）：" + ", ".join(new_extend_include),
+            )
+        )
+    if head_cfg.respect_gitignore is False and base_cfg.respect_gitignore is not False:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff respect-gitignore 被设为 false（{relative}）",
+            )
+        )
+    if head_cfg.respect_gitignore is not False and base_cfg.respect_gitignore is False:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff respect-gitignore 恢复为 true，可能缩小 lint 范围（{relative}）",
+            )
+        )
+    if head_cfg.force_exclude is True and base_cfg.force_exclude is not True:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff force-exclude 被启用（{relative}）",
+            )
+        )
     return findings
 
 
@@ -1168,6 +1245,173 @@ def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
                 Finding(
                     "shadow-check",
                     f"同一工作流中必过检查名重复：{workflow}:{display_name}",
+                )
+            )
+    return findings
+
+
+def _tool_executable(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    candidate = Path(sys.executable).resolve().parent / name
+    if candidate.is_file():
+        return str(candidate)
+    return None
+
+
+def _relative_posix_under(root: Path, raw_path: str) -> str | None:
+    path = Path(raw_path)
+    path = (root / path).resolve() if not path.is_absolute() else path.resolve()
+    try:
+        return path.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _ruff_linted_files(repo_root: Path) -> tuple[frozenset[str], str | None]:
+    ruff = _tool_executable("ruff")
+    if ruff is None:
+        return frozenset(), "找不到 ruff，无法比较 lint 文件集合"
+    completed = subprocess.run(
+        [ruff, "check", "--show-files", "--no-cache"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode not in {0, 1}:
+        detail = (completed.stderr or completed.stdout).strip() or (
+            f"ruff --show-files 失败，退出码 {completed.returncode}"
+        )
+        return frozenset(), detail
+    files: set[str] = set()
+    for line in completed.stdout.splitlines():
+        relative = _relative_posix_under(repo_root, line.strip())
+        if relative is not None:
+            files.add(relative)
+    return frozenset(files), None
+
+
+def _check_ruff_lint_file_set(base: Path, head: Path) -> list[Finding]:
+    base_files, base_error = _ruff_linted_files(base)
+    head_files, head_error = _ruff_linted_files(head)
+    if base_error is not None:
+        return [Finding("ruff-scope", f"main 无法列出 ruff lint 文件：{base_error}")]
+    if head_error is not None:
+        return [Finding("ruff-scope", f"PR 无法列出 ruff lint 文件：{head_error}")]
+    missing = sorted(
+        path
+        for path in base_files
+        if path.endswith(".py") and (head / path).is_file() and path not in head_files
+    )
+    if missing:
+        shown = ", ".join(missing[:12])
+        extra = "" if len(missing) <= 12 else f" 等 {len(missing)} 个文件"
+        return [
+            Finding(
+                "ruff-scope",
+                "ruff 不再 lint main 曾覆盖的 Python 文件：" + shown + extra,
+            )
+        ]
+    return []
+
+
+def _pyright_analyzed_files(repo_root: Path) -> frozenset[str]:
+    config = _pyright_config(repo_root)
+    includes = _optional_str_list(config, "include")
+    excludes = set(_optional_str_list(config, "exclude") or [])
+    files: set[str] = set()
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        if includes is not None and not _path_matches_prefixes(relative, includes):
+            continue
+        if _path_matches_prefixes(relative, excludes):
+            continue
+        files.add(relative)
+    return frozenset(files)
+
+
+def _path_matches_prefixes(relative: str, patterns: Iterable[str]) -> bool:
+    for pattern in patterns:
+        cleaned = pattern.rstrip("/")
+        if relative == cleaned or relative.startswith(cleaned + "/"):
+            return True
+        if Path(relative).match(pattern):
+            return True
+    return False
+
+
+def _check_pyright_file_set(base: Path, head: Path) -> list[Finding]:
+    base_files = _pyright_analyzed_files(base)
+    head_files = _pyright_analyzed_files(head)
+    missing = sorted(
+        path for path in base_files if (head / path).is_file() and path not in head_files
+    )
+    if missing:
+        shown = ", ".join(missing[:12])
+        extra = "" if len(missing) <= 12 else f" 等 {len(missing)} 个文件"
+        return [
+            Finding(
+                "pyright-scope",
+                "pyright 不再分析 main 曾覆盖的 Python 文件：" + shown + extra,
+            )
+        ]
+    return []
+
+
+def _iter_pytest_config_files(repo_root: Path) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for path in repo_root.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        if path.name in PYTEST_CONFIG_FILE_NAMES:
+            found[path.relative_to(repo_root).as_posix()] = path
+    return found
+
+
+def _check_pytest_config_files(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_files = _iter_pytest_config_files(base)
+    head_files = _iter_pytest_config_files(head)
+    base_ids, base_error = collect_test_node_ids(base)
+    head_ids, head_error = collect_test_node_ids(head)
+    collection_ok = base_error is None and head_error is None
+    strictly_more_tests = collection_ok and head_ids > base_ids
+    tests_not_shrunk = collection_ok and head_ids >= base_ids
+    for relative in sorted(set(base_files) | set(head_files)):
+        base_path = base_files.get(relative)
+        head_path = head_files.get(relative)
+        if base_path is None and head_path is not None:
+            if strictly_more_tests:
+                continue
+            findings.append(
+                Finding(
+                    "pytest-config",
+                    f"新增 pytest 配置文件且收集结果不是严格增加：{relative}",
+                )
+            )
+            continue
+        if base_path is not None and head_path is None:
+            findings.append(
+                Finding(
+                    "pytest-config",
+                    f"删除 pytest 配置文件：{relative}",
+                )
+            )
+            continue
+        if (
+            base_path is not None
+            and head_path is not None
+            and base_path.read_bytes() != head_path.read_bytes()
+            and not (strictly_more_tests or tests_not_shrunk)
+        ):
+            findings.append(
+                Finding(
+                    "pytest-config",
+                    f"修改 pytest 配置文件且测试收集被收缩：{relative}",
                 )
             )
     return findings
@@ -1492,7 +1736,13 @@ def _config_parse_error(path: Path) -> str | None:
     if name == "pyrightconfig.json":
         _loaded, error = _try_load_json(path)
         return error
-    if name in {"pytest.ini", "tox.ini", "setup.cfg"} or path.suffix in {".yml", ".yaml"}:
+    if name in {"pytest.toml", ".pytest.toml"}:
+        _loaded, error = _try_load_toml(path)
+        return error
+    if name in {"pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"} or path.suffix in {
+        ".yml",
+        ".yaml",
+    }:
         text, error = _try_read_text(path)
         if error is not None:
             return error
@@ -1600,6 +1850,11 @@ class _RuffLintConfig:
     exclude: frozenset[str]
     extend_exclude: frozenset[str]
     extend: frozenset[str]
+    include: frozenset[str]
+    include_specified: bool
+    extend_include: frozenset[str]
+    respect_gitignore: bool | None
+    force_exclude: bool | None
 
 
 def _iter_ruff_tables(repo_root: Path) -> list[tuple[str, dict[str, object]]]:
@@ -1674,7 +1929,18 @@ def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
         exclude=_ruff_union_str_lists(tables, "exclude"),
         extend_exclude=_ruff_union_str_lists(tables, "extend-exclude"),
         extend=_ruff_union_str_lists(tables, "extend"),
+        include=frozenset(_as_str_list(_ruff_first_value(tables, "include"))),
+        include_specified=_ruff_first_value(tables, "include") is not None,
+        extend_include=_ruff_union_str_lists(tables, "extend-include"),
+        respect_gitignore=_optional_bool(_ruff_first_value(tables, "respect-gitignore")),
+        force_exclude=_optional_bool(_ruff_first_value(tables, "force-exclude")),
     )
+
+
+def _optional_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    return None
 
 
 def _ignore_map(value: object) -> dict[str, frozenset[str]]:
@@ -1874,21 +2140,39 @@ def _ini_options_as_section(ini_options: dict[str, object]) -> dict[str, str]:
     return section
 
 
+def _pytest_toml_section(path: Path) -> dict[str, str] | None:
+    loaded, error = _try_load_toml(path)
+    if error is not None:
+        return {}
+    table = _as_dict(loaded.get("pytest"))
+    if not table and "pytest" not in loaded:
+        return None
+    return _ini_options_as_section(table)
+
+
 def _pytest_config_source(repo_root: Path) -> tuple[str, dict[str, str]] | None:
-    pytest_ini = repo_root / "pytest.ini"
-    if pytest_ini.is_file():
-        return ("pytest.ini", _read_ini_section(pytest_ini, "pytest"))
-    if _pyproject_has_pytest_ini_options(repo_root):
-        return (
-            "pyproject.toml",
-            _ini_options_as_section(_pyproject_pytest_ini_options(repo_root)),
-        )
-    tox_ini = repo_root / "tox.ini"
-    if tox_ini.is_file() and _ini_has_section(tox_ini, "pytest"):
-        return ("tox.ini", _read_ini_section(tox_ini, "pytest"))
-    setup_cfg = repo_root / "setup.cfg"
-    if setup_cfg.is_file() and _ini_has_section(setup_cfg, "tool:pytest"):
-        return ("setup.cfg", _read_ini_section(setup_cfg, "tool:pytest"))
+    for name in PYTEST_CONFIG_PRECEDENCE:
+        path = repo_root / name
+        if name == "pyproject.toml":
+            if _pyproject_has_pytest_ini_options(repo_root):
+                return (
+                    "pyproject.toml",
+                    _ini_options_as_section(_pyproject_pytest_ini_options(repo_root)),
+                )
+            continue
+        if not path.is_file():
+            continue
+        if name in {"pytest.toml", ".pytest.toml"}:
+            section = _pytest_toml_section(path)
+            if section is not None:
+                return (name, section)
+            continue
+        if name in {"pytest.ini", ".pytest.ini"}:
+            return (name, _read_ini_section(path, "pytest"))
+        if name == "tox.ini" and _ini_has_section(path, "pytest"):
+            return (name, _read_ini_section(path, "pytest"))
+        if name == "setup.cfg" and _ini_has_section(path, "tool:pytest"):
+            return (name, _read_ini_section(path, "tool:pytest"))
     return None
 
 

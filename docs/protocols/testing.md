@@ -28,9 +28,9 @@ uv run python -m tools.archgate
 
 削弱检测扫描下列配置，并按各工具自己的优先级判定实际生效的文件。新增或扩大排除、忽略、过滤，或收窄已启用规则，均视为削弱。
 
-- Ruff：任意深度的 `.ruff.toml`、`ruff.toml`，以及含 `[tool.ruff]` 的 `pyproject.toml`（跳过 `.git` / `.venv`）。同一目录内优先级为 `.ruff.toml` > `ruff.toml` > `pyproject.toml`；子目录配置覆盖父目录。检查顶层、`[lint]`、`[format]`、`[tool.ruff]`、`[tool.ruff.lint]`、`[tool.ruff.format]` 中的 `exclude`、`extend-exclude`、`per-file-ignores`、`extend-per-file-ignores`、`ignore`、`extend-ignore` 与 `select`。新增或改写指向其他文件的 `extend` 视为削弱。新增的嵌套配置若丢弃或覆盖根门禁，视为削弱。
-- pytest：按 `pytest.ini`、根 `pyproject.toml` 的 `[tool.pytest.ini_options]`、`tox.ini` 的 `[pytest]`、`setup.cfg` 的 `[tool:pytest]` 判定实际配置文件。删除或清空 `[tool.pytest.ini_options]` 视为削弱，因为 pytest 会改用后续文件。对实际生效文件中的 `addopts` 继续检查 `--deselect`、`-k`、`--ignore`、`-p no:` 等过滤参数。根目录新增带过滤参数的 `pytest.ini` 视为削弱。
-- pyright 文件级 `# pyright:` 注释只统计 tokenize 得到的 COMMENT。文档字符串或普通字符串里的同样文字不算削弱；真正的注释仍算削弱。
+- Ruff：任意深度的 `.ruff.toml`、`ruff.toml`，以及含 `[tool.ruff]` 的 `pyproject.toml`（跳过 `.git` / `.venv`）。同一目录内优先级为 `.ruff.toml` > `ruff.toml` > `pyproject.toml`；子目录配置覆盖父目录。检查顶层、`[lint]`、`[format]`、`[tool.ruff]`、`[tool.ruff.lint]`、`[tool.ruff.format]` 中的 `exclude`、`extend-exclude`、`per-file-ignores`、`extend-per-file-ignores`、`ignore`、`extend-ignore`、`select`、`include`、`extend-include`、`respect-gitignore` 与 `force-exclude`。新增或改写指向其他文件的 `extend` 视为削弱。新增的嵌套配置若丢弃或覆盖根门禁，视为削弱。另外用可信环境中的 `ruff check --show-files` 比较 main 与 PR 实际会 lint 的文件；main 曾覆盖、PR 仍存在却不再 lint 的 Python 文件视为削弱。`.gitignore` 把应检查文件排除在 ruff 之外，同样视为削弱。
+- pytest：按 pytest 9 的实际优先级判定配置文件：`pytest.toml`、`.pytest.toml`、`pytest.ini`、`.pytest.ini`、根 `pyproject.toml` 的 `[tool.pytest.ini_options]`、`tox.ini` 的 `[pytest]`、`setup.cfg` 的 `[tool:pytest]`。删除或清空 `[tool.pytest.ini_options]` 视为削弱。新增上述配置文件时，除非收集到的 node id 严格增加，否则视为削弱。收集 node id 时使用各树自己的配置解析。对实际生效文件中的 `addopts` 继续检查 `--deselect`、`-k`、`--ignore`、`-p no:` 等过滤参数。
+- pyright 文件级 `# pyright:` 注释只统计 tokenize 得到的 COMMENT。文档字符串或普通字符串里的同样文字不算削弱；真正的注释仍算削弱。同时比较 pyright 实际分析的 Python 文件集合，收窄视为削弱。
 
 ## 注册与隔离（后续）
 
