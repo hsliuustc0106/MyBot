@@ -1,0 +1,4 @@
+import functools
+import pkgutil
+
+functools.partial(getattr)(pkgutil, "resolve_name")
