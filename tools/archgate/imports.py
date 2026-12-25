@@ -38,6 +38,7 @@ class _Bindings:
     builtins_names: set[str]
     dynamic_names: set[str]
     tainted_names: set[str]
+    mapping_names: set[str]
 
 
 def parse_python_imports(path: Path, root: Path) -> ParseResult:
@@ -84,6 +85,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
             dynamic = _dynamic_import_ref(node, bindings)
             if dynamic is not None:
                 refs.append(dynamic)
+    refs.extend(_value_leak_refs(tree, bindings))
     return ParseResult(refs=tuple(refs))
 
 
@@ -129,6 +131,7 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
         builtins_names={_BUILTINS},
         dynamic_names=set(_DYNAMIC_FUNCS),
         tainted_names=set(),
+        mapping_names=set(),
     )
     assignments: list[tuple[str, ast.expr]] = []
     for node in ast.walk(tree):
@@ -177,6 +180,9 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
                 changed = True
             elif kind == "dynamic" and name not in bindings.dynamic_names:
                 bindings.dynamic_names.add(name)
+                changed = True
+            elif _is_namespace_mapping(value, bindings) and name not in bindings.mapping_names:
+                bindings.mapping_names.add(name)
                 changed = True
 
     for name, value in assignments:
@@ -309,6 +315,99 @@ def _callee_kind(func: ast.expr, bindings: _Bindings) -> str | None:
     if getattr_kind is not None:
         return getattr_kind
     return None
+
+
+def _value_leak_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
+    parents = _parent_map(tree)
+    refs: list[ImportRef] = []
+    seen: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.expr):
+            continue
+        if not _is_dynamic_func_value(node, bindings):
+            continue
+        parent = parents.get(node)
+        if (
+            isinstance(parent, ast.Call)
+            and parent.func is node
+            and _is_direct_dynamic_callee(node, bindings)
+        ):
+            continue
+        marker = id(node)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        refs.append(
+            ImportRef(
+                module="",
+                names=(),
+                lineno=getattr(node, "lineno", 0),
+                dynamic=True,
+                unresolved_dynamic=True,
+            )
+        )
+    return refs
+
+
+def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return parents
+
+
+def _is_direct_dynamic_callee(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        return _callee_kind(node, bindings) is not None
+    return isinstance(node, ast.Call) and _getattr_dynamic_kind(node, bindings) is not None
+
+
+def _is_dynamic_func_value(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name):
+        if node.id in bindings.tainted_names:
+            return True
+        return node.id in bindings.dynamic_names or node.id in _DYNAMIC_FUNCS
+    if isinstance(node, ast.Attribute):
+        if node.attr in _DYNAMIC_FUNCS:
+            return True
+        return isinstance(node.value, ast.Name) and node.value.id in bindings.tainted_names
+    if isinstance(node, ast.Call) and _getattr_dynamic_kind(node, bindings) is not None:
+        return True
+    return _lookup_dynamic_kind(node, bindings) is not None
+
+
+def _lookup_dynamic_kind(node: ast.expr, bindings: _Bindings) -> str | None:
+    if not isinstance(node, ast.Subscript):
+        return None
+    if not _is_namespace_mapping(node.value, bindings):
+        return None
+    key = node.slice
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        if key.value in _DYNAMIC_FUNCS:
+            return "dynamic"
+        return None
+    return "unresolved"
+
+
+def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Name) and node.id in bindings.mapping_names:
+        return True
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_importlib_expr(node.value, bindings) or _is_builtins_expr(
+            node.value, bindings
+        )
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else None
+    if name in {"globals", "locals"}:
+        return True
+    if name != "vars" or not node.args:
+        return False
+    return _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(
+        node.args[0], bindings
+    )
 
 
 def top_level_module(module: str) -> str:

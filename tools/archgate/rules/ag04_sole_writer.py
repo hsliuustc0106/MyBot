@@ -24,7 +24,7 @@ _WRITE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(rf"\bUPDATE{_SQL_CONFLICT}\s+{_SQL_TABLE}", re.IGNORECASE),
     re.compile(rf"\bDELETE\s+FROM\s+{_SQL_TABLE}", re.IGNORECASE),
     re.compile(
-        rf"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_SQL_TABLE}",
+        rf"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_SQL_TABLE}",
         re.IGNORECASE,
     ),
     re.compile(
