@@ -131,6 +131,7 @@ def test_protected_path_detection() -> None:
     assert is_protected_path("tox.ini")
     assert is_protected_path("setup.cfg")
     assert is_protected_path(".gitignore")
+    assert is_protected_path(".ignore")
     assert is_protected_path("ruff.toml")
     assert is_protected_path(".ruff.toml")
     assert is_protected_path("pyrightconfig.json")
@@ -148,6 +149,7 @@ def test_protected_path_detection() -> None:
     assert is_protected_path("pkg/tox.ini")
     assert is_protected_path("pkg/setup.cfg")
     assert is_protected_path("pkg/.gitignore")
+    assert is_protected_path("pkg/.ignore")
     assert is_protected_path("components/demo/pyproject.toml")
     assert not is_protected_path("README.md")
     assert not is_protected_path("uv.lock")
@@ -1748,7 +1750,7 @@ def test_ruff_extend_include_with_narrow_include_fails(tmp_path: Path) -> None:
     )
 
 
-def test_ruff_respect_gitignore_false_fails(tmp_path: Path) -> None:
+def test_ruff_respect_gitignore_false_passes(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     _write(
         head,
@@ -1759,8 +1761,10 @@ def test_ruff_respect_gitignore_false_fails(tmp_path: Path) -> None:
         ),
     )
     report = compare_trees(base, head)
-    assert report.failed is True
-    assert any("respect-gitignore" in finding.detail for finding in report.findings)
+    assert not any(
+        "respect-gitignore 被设为 false" in finding.detail for finding in report.findings
+    )
+    assert not any(finding.rule == "ruff-scope" for finding in report.findings)
 
 
 def test_ruff_force_exclude_enabled_fails(tmp_path: Path) -> None:
@@ -1779,3 +1783,184 @@ def test_ruff_force_exclude_enabled_fails(tmp_path: Path) -> None:
     report = compare_trees(base, head)
     assert report.failed is True
     assert any(finding.rule in {"ruff-rules", "ruff-scope"} for finding in report.findings)
+
+
+def test_dot_ignore_hiding_python_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, ".ignore", "*.py\n")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any(finding.rule == "ruff-scope" for finding in report.findings)
+
+
+def test_nested_dot_ignore_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/.ignore", "*.py\n")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+
+
+def test_pytest_toml_addopts_override_ini_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ci/tests/test_noop.py", "def test_noop() -> None:\n    assert True\n")
+    _write(
+        head,
+        "pytest.toml",
+        "[pytest]\n"
+        'testpaths = ["tools/ci/tests"]\n'
+        'pythonpath = ["."]\n'
+        'addopts = ["-q", "-o", "python_files=test_noop.py"]\n',
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-config" for finding in report.findings)
+    assert any(
+        finding.rule in {"pytest-filter-args", "collected-tests"} for finding in report.findings
+    )
+
+
+def test_pytest_addopts_dangerous_flags_fail(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'addopts = ["-q"]',
+            'addopts = ["-q", "--override-ini", "python_files=test_noop.py"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-filter-args" for finding in report.findings)
+
+
+def test_native_tool_pytest_table_narrowing_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    extra = "def test_archgate() -> None:\n    assert True\n"
+    _write(base, "tools/archgate/tests/test_archgate.py", extra)
+    _write(head, "tools/archgate/tests/test_archgate.py", extra)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            '[tool.pytest.ini_options]\ntestpaths = ["tools/ci/tests"]\naddopts = ["-q"]\n',
+            '[tool.pytest]\ntestpaths = ["tools/archgate/tests"]\n',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(
+        finding.rule in {"collected-tests", "pytest-testpaths", "pytest-config"}
+        for finding in report.findings
+    )
+
+
+def test_pytest_python_files_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'addopts = ["-q"]',
+            'addopts = ["-q"]\npython_files = ["test_noop.py"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any("python_files" in finding.detail for finding in report.findings)
+
+
+def test_pytest_norecursedirs_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'addopts = ["-q"]',
+            'addopts = ["-q"]\nnorecursedirs = ["tests"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any("norecursedirs" in finding.detail for finding in report.findings)
+
+
+def test_ruff_select_empty_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace('select = ["E", "F", "I"]', "select = []"),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "ruff-rules" for finding in report.findings)
+
+
+def test_ruff_ignore_all_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'select = ["E", "F", "I"]',
+            'select = ["E", "F", "I"]\nignore = ["ALL"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any("ignore" in finding.detail for finding in report.findings)
+
+
+def test_git_info_exclude_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    exclude = head / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("tools/ci/weaken.py\n", encoding="utf-8")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any(finding.rule == "ruff-scope" for finding in report.findings)
+
+
+def test_core_excludes_file_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "excludes.txt", "tools/ci/weaken.py\n")
+    subprocess.run(
+        ["git", "config", "core.excludesFile", "excludes.txt"],
+        cwd=head,
+        check=True,
+        capture_output=True,
+    )
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any("excludesFile" in finding.detail for finding in report.findings)
+
+
+def test_symlinked_directory_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    target = head / "shadow-tests"
+    target.mkdir()
+    (head / "tools" / "ci" / "linked-tests").symlink_to(target)
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any("符号链接" in finding.detail for finding in report.findings)
+
+
+def test_gitignore_hiding_new_force_tracked_py_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ci/hidden.py", "VALUE = 1\n")
+    _write(head, ".gitignore", "tools/ci/hidden.py\n")
+    subprocess.run(
+        ["git", "add", "-f", "tools/ci/hidden.py"],
+        cwd=head,
+        check=True,
+        capture_output=True,
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "ruff-scope" for finding in report.findings)

@@ -50,6 +50,7 @@ PROTECTED_ROOT_FILES: frozenset[str] = frozenset(
         "pyrightconfig.json",
         ".pre-commit-config.yaml",
         ".gitignore",
+        ".ignore",
     }
 )
 PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
@@ -66,6 +67,7 @@ PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
         "conftest.py",
         "pyproject.toml",
         ".gitignore",
+        ".ignore",
     }
 )
 PYTEST_CONFIG_FILE_NAMES: frozenset[str] = frozenset(
@@ -119,7 +121,20 @@ FILTER_FLAGS: frozenset[str] = frozenset(
         "--last-failed",
         "--failed-first",
         "--stepwise",
+        "-o",
+        "--override-ini",
+        "-c",
+        "--config-file",
+        "--rootdir",
+        "--confcutdir",
+        "--noconftest",
     }
+)
+PYTEST_SCOPE_KEYS: tuple[str, ...] = (
+    "norecursedirs",
+    "python_files",
+    "python_classes",
+    "python_functions",
 )
 CONFTEST_HOOK_NAMES: frozenset[str] = frozenset(
     {
@@ -226,6 +241,9 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_ruff_lint_file_set(base_root, head_root))
     findings.extend(_check_pyright_file_set(base_root, head_root))
     findings.extend(_check_pytest_config_files(base_root, head_root))
+    findings.extend(_check_pytest_scope_keys(base_root, head_root))
+    findings.extend(_check_git_excludes(base_root, head_root))
+    findings.extend(_check_symlinks(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
     findings.extend(_check_shadow_required_checks(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
@@ -277,12 +295,33 @@ def protected_paths_touched(base: Path, head: Path) -> list[str]:
             continue
         if base_path.read_bytes() != head_path.read_bytes():
             touched.add(relative)
+    for relative in (".git/info/exclude",):
+        base_path = base / relative
+        head_path = head / relative
+        base_exists = base_path.is_file()
+        head_exists = head_path.is_file()
+        if base_exists != head_exists or (
+            base_exists and head_exists and base_path.read_bytes() != head_path.read_bytes()
+        ):
+            touched.add(relative)
+    if _git_excludes_file(base) != _git_excludes_file(head):
+        touched.add("core.excludesFile")
+    if _symlink_map(base) != _symlink_map(head):
+        touched.add("symlink")
     return sorted(touched)
+
+
+_PYTEST_VERBOSITY_FLAGS: frozenset[str] = frozenset(
+    {"-q", "-qq", "-v", "-vv", "--quiet", "--verbose"}
+)
 
 
 def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
+    kept_addopts = [
+        token for token in _pytest_addopts(repo_root) if token not in _PYTEST_VERBOSITY_FLAGS
+    ]
     completed = subprocess.run(
         [
             sys.executable,
@@ -291,7 +330,7 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
             "--collect-only",
             "-q",
             "-o",
-            "addopts=",
+            "addopts=" + " ".join(kept_addopts),
             "-p",
             "no:cacheprovider",
         ],
@@ -1136,22 +1175,8 @@ def _ruff_config_findings(
         findings.append(
             Finding(
                 "ruff-rules",
-                f"ruff 在收窄 include 的同时改写 extend-include（{relative}）："
+                f"ruff 在限定 include 时改写 extend-include（{relative}）："
                 + ", ".join(new_extend_include),
-            )
-        )
-    elif new_extend_include and not base_cfg.include_specified and head_cfg.include_specified:
-        findings.append(
-            Finding(
-                "ruff-rules",
-                f"新增 ruff extend-include（{relative}）：" + ", ".join(new_extend_include),
-            )
-        )
-    if head_cfg.respect_gitignore is False and base_cfg.respect_gitignore is not False:
-        findings.append(
-            Finding(
-                "ruff-rules",
-                f"ruff respect-gitignore 被设为 false（{relative}）",
             )
         )
     if head_cfg.respect_gitignore is not False and base_cfg.respect_gitignore is False:
@@ -1300,18 +1325,23 @@ def _check_ruff_lint_file_set(base: Path, head: Path) -> list[Finding]:
         return [Finding("ruff-scope", f"main 无法列出 ruff lint 文件：{base_error}")]
     if head_error is not None:
         return [Finding("ruff-scope", f"PR 无法列出 ruff lint 文件：{head_error}")]
-    missing = sorted(
+    missing_from_base = sorted(
         path
         for path in base_files
         if path.endswith(".py") and (head / path).is_file() and path not in head_files
     )
+    head_python = {
+        path.relative_to(head).as_posix() for path in _iter_python_files(head) if path.is_file()
+    }
+    unlinted_head = sorted(path for path in head_python if path not in head_files)
+    missing = sorted(set(missing_from_base) | set(unlinted_head))
     if missing:
         shown = ", ".join(missing[:12])
         extra = "" if len(missing) <= 12 else f" 等 {len(missing)} 个文件"
         return [
             Finding(
                 "ruff-scope",
-                "ruff 不再 lint main 曾覆盖的 Python 文件：" + shown + extra,
+                "ruff 未覆盖应检查的 Python 文件：" + shown + extra,
             )
         ]
     return []
@@ -1379,18 +1409,15 @@ def _check_pytest_config_files(base: Path, head: Path) -> list[Finding]:
     base_ids, base_error = collect_test_node_ids(base)
     head_ids, head_error = collect_test_node_ids(head)
     collection_ok = base_error is None and head_error is None
-    strictly_more_tests = collection_ok and head_ids > base_ids
     tests_not_shrunk = collection_ok and head_ids >= base_ids
     for relative in sorted(set(base_files) | set(head_files)):
         base_path = base_files.get(relative)
         head_path = head_files.get(relative)
         if base_path is None and head_path is not None:
-            if strictly_more_tests:
-                continue
             findings.append(
                 Finding(
                     "pytest-config",
-                    f"新增 pytest 配置文件且收集结果不是严格增加：{relative}",
+                    f"新增 pytest 配置文件：{relative}",
                 )
             )
             continue
@@ -1406,7 +1433,7 @@ def _check_pytest_config_files(base: Path, head: Path) -> list[Finding]:
             base_path is not None
             and head_path is not None
             and base_path.read_bytes() != head_path.read_bytes()
-            and not (strictly_more_tests or tests_not_shrunk)
+            and not tests_not_shrunk
         ):
             findings.append(
                 Finding(
@@ -1414,6 +1441,79 @@ def _check_pytest_config_files(base: Path, head: Path) -> list[Finding]:
                     f"修改 pytest 配置文件且测试收集被收缩：{relative}",
                 )
             )
+    return findings
+
+
+def _git_excludes_file(repo_root: Path) -> str:
+    completed = subprocess.run(
+        ["git", "config", "--get", "core.excludesFile"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout.strip()
+
+
+def _symlink_map(repo_root: Path) -> dict[str, str]:
+    found: dict[str, str] = {}
+    if not repo_root.is_dir():
+        return found
+    for path in repo_root.rglob("*"):
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        if path.is_symlink():
+            try:
+                target = path.readlink().as_posix()
+            except OSError:
+                target = "<unreadable>"
+            found[path.relative_to(repo_root).as_posix()] = target
+    return found
+
+
+def _check_pytest_scope_keys(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_section = _pytest_ini_section(base) or {}
+    head_section = _pytest_ini_section(head) or {}
+    for key in PYTEST_SCOPE_KEYS:
+        base_value = base_section.get(key)
+        head_value = head_section.get(key)
+        if head_value is None:
+            continue
+        if base_value != head_value:
+            findings.append(
+                Finding(
+                    "pytest-config",
+                    f"pytest {key} 被新增或修改：{head_value}",
+                )
+            )
+    return findings
+
+
+def _check_git_excludes(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_exclude = base / ".git" / "info" / "exclude"
+    head_exclude = head / ".git" / "info" / "exclude"
+    if head_exclude.is_file() and (
+        not base_exclude.is_file() or base_exclude.read_bytes() != head_exclude.read_bytes()
+    ):
+        findings.append(Finding("ruff-scope", ".git/info/exclude 被新增或修改"))
+    base_core = _git_excludes_file(base)
+    head_core = _git_excludes_file(head)
+    if head_core and head_core != base_core:
+        findings.append(Finding("ruff-scope", f"core.excludesFile 被新增或修改：{head_core}"))
+    return findings
+
+
+def _check_symlinks(base: Path, head: Path) -> list[Finding]:
+    base_links = _symlink_map(base)
+    head_links = _symlink_map(head)
+    findings: list[Finding] = []
+    for relative, target in sorted(head_links.items()):
+        if base_links.get(relative) != target:
+            findings.append(Finding("ruff-scope", f"新增或修改符号链接：{relative} -> {target}"))
     return findings
 
 
@@ -2119,11 +2219,38 @@ def _pyproject_has_pytest_ini_options(repo_root: Path) -> bool:
     if not isinstance(pytest_raw, dict):
         return False
     pytest_table = _as_dict(cast(object, pytest_raw))
-    return "ini_options" in pytest_table
+    if "ini_options" in pytest_table:
+        return True
+    return _pyproject_has_native_pytest_table(repo_root)
+
+
+def _pyproject_has_native_pytest_table(repo_root: Path) -> bool:
+    table = _pyproject_pytest_table(repo_root)
+    if not table or "ini_options" in table:
+        return False
+    pytest_keys = {
+        "testpaths",
+        "pythonpath",
+        "addopts",
+        "norecursedirs",
+        "python_files",
+        "python_classes",
+        "python_functions",
+        "markers",
+        "filterwarnings",
+        "minversion",
+        "required_plugins",
+    }
+    return bool(pytest_keys & set(table))
 
 
 def _pyproject_pytest_ini_options(repo_root: Path) -> dict[str, object]:
-    return _as_dict(_pyproject_pytest_table(repo_root).get("ini_options"))
+    table = _pyproject_pytest_table(repo_root)
+    if "ini_options" in table:
+        return _as_dict(table.get("ini_options"))
+    if _pyproject_has_native_pytest_table(repo_root):
+        return table
+    return {}
 
 
 def _ini_options_as_section(ini_options: dict[str, object]) -> dict[str, str]:
@@ -2240,9 +2367,26 @@ def _pytest_filter_args(repo_root: Path) -> frozenset[str]:
     while index < len(tokens):
         token = tokens[index]
         flag = token.split("=", 1)[0]
-        if flag in FILTER_FLAGS:
+        if flag in FILTER_FLAGS or token in FILTER_FLAGS:
             found.add(token if "=" in token else flag)
-            if "=" not in token and index + 1 < len(tokens):
+            if (
+                "=" not in token
+                and index + 1 < len(tokens)
+                and flag
+                in {
+                    "-o",
+                    "--override-ini",
+                    "-c",
+                    "--config-file",
+                    "--rootdir",
+                    "--confcutdir",
+                    "--deselect",
+                    "-k",
+                    "-m",
+                    "--ignore",
+                    "--ignore-glob",
+                }
+            ):
                 found.add(f"{flag} {tokens[index + 1]}")
                 index += 1
         elif flag == "-p" or token.startswith("-p"):
