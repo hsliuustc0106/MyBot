@@ -8,6 +8,11 @@
 - 先读跟踪 issue 与当前切片 issue，它们是规格。未列入本 PR 范围的目录与实现不要提前创建。
 - S0 按切片 issue 推进。一次只做当前 PR 的范围。仍不创建 `components/*`。仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，闸门脚本放在 `tools/ci/`。
 
+## pstack
+
+- 开工前从 [pstack](https://github.com/cursor/plugins/tree/main/pstack) 加载技能。本仓库只保留链接，不复制技能正文或文件。
+- 开工加载 `poteto-mode` / `pstack-house-rules`。写代码前加载 `architect`。宣称完成前加载 `principle-prove-it-works`。高风险 diff 加载 `blast-radius` 与 `interrogate`。多阶段运行加载 `show-me-your-work`。文档、ADR 与 PR 说明加载 `technical-writing`。
+
 ## 门禁
 
 - 门禁必须硬失败。目前仅 AG-09（降级检测）为警告级。
