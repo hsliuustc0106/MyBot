@@ -3,7 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tools.ci.weaken import compare_trees, format_report, is_protected_path
+from tools.ci.weaken import (
+    collect_test_node_ids,
+    compare_trees,
+    format_report,
+    is_protected_path,
+)
 
 BASE_PYPROJECT = """
 [tool.ruff.lint]
@@ -11,6 +16,7 @@ select = ["E", "F", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["tools/ci/tests"]
+addopts = ["-q"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
@@ -445,15 +451,13 @@ def test_addopts_deselect_fails(tmp_path: Path) -> None:
         head,
         "pyproject.toml",
         BASE_PYPROJECT.replace(
-            'testpaths = ["tools/ci/tests"]',
-            'testpaths = ["tools/ci/tests"]\n'
-            'addopts = ["--deselect", "tools/ci/tests/test_sample.py::test_beta"]',
+            'addopts = ["-q"]',
+            'addopts = ["-q", "--deselect", "tools/ci/tests/test_sample.py::test_beta"]',
         ),
     )
     report = compare_trees(base, head)
     assert report.failed is True
     assert any(finding.rule == "pytest-filter-args" for finding in report.findings)
-    assert any(finding.rule == "collected-tests" for finding in report.findings)
 
 
 def test_removed_tests_list_is_weakening(tmp_path: Path) -> None:
@@ -1162,6 +1166,22 @@ def test_ruff_file_noqa_fails(tmp_path: Path) -> None:
     assert any(finding.rule == "ruff-noqa" for finding in report.findings)
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "# flake8: noqa\n",
+        "#flake8:noqa\n",
+        "# flake8: noqa: F401\n",
+        "# flake8 : noqa\n",
+    ],
+)
+def test_flake8_file_noqa_fails(tmp_path: Path, header: str) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ci/tests/test_sample.py", header + BASE_TEST)
+    report = compare_trees(base, head)
+    assert any(finding.rule == "ruff-noqa" for finding in report.findings)
+
+
 def test_ruff_inline_noqa_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     _write(
@@ -1374,4 +1394,38 @@ jobs:
     )
     report = compare_trees(base, head)
     assert any(finding.rule == "shadow-check" for finding in report.findings)
+
+
+def test_collect_node_ids_ignores_quiet_addopts(tmp_path: Path) -> None:
+    base, _head = _pair(tmp_path)
+    node_ids, error = collect_test_node_ids(base)
+    assert error is None
+    assert "tools/ci/tests/test_sample.py::test_alpha" in node_ids
+    assert "tools/ci/tests/test_sample.py::test_beta" in node_ids
+
+
+def test_deleted_test_fails_when_pyproject_addopts_is_quiet(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_beta" in details
+
+
+def test_collect_node_ids_from_this_repository() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    node_ids, error = collect_test_node_ids(repo_root)
+    assert error is None
+    assert node_ids
+    assert (
+        "tools/ci/tests/test_repo_guard.py::test_workflow_does_not_contain_assembled_fake_tokens"
+        in node_ids
+    )
 

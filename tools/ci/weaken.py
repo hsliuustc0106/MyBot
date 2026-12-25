@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import configparser
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -67,7 +68,9 @@ PYRIGHT_MODE_DOWNGRADES: frozenset[str] = frozenset({"basic", "standard", "off"}
 PYRIGHT_RULE_OK_VALUES: frozenset[str] = frozenset({"true", "error"})
 TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
 PYRIGHT_IGNORE_RE = re.compile(r"#\s*pyright:\s*ignore\b")
-RUFF_NOQA_RE = re.compile(r"#\s*(?:ruff:\s*)?noqa\b")
+RUFF_NOQA_RE = re.compile(
+    r"#\s*(?:(?:ruff|flake8)\s*:\s*)?(?i:noqa)\b",
+)
 SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "skipunless", "xfail"})
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
@@ -244,6 +247,8 @@ def protected_paths_touched(base: Path, head: Path) -> list[str]:
 
 
 def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
     completed = subprocess.run(
         [
             sys.executable,
@@ -251,6 +256,8 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
             "pytest",
             "--collect-only",
             "-q",
+            "-o",
+            "addopts=",
             "-p",
             "no:cacheprovider",
         ],
@@ -258,17 +265,26 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
         check=False,
         capture_output=True,
         text=True,
+        env=env,
     )
     output = f"{completed.stdout}\n{completed.stderr}"
     if completed.returncode not in {0, 5}:
         detail = output.strip() or f"pytest 收集失败，退出码 {completed.returncode}"
         return frozenset(), detail
-    node_ids = frozenset(
-        line.strip()
-        for line in completed.stdout.splitlines()
-        if "::" in line and not line.strip().startswith("=")
-    )
+    node_ids = _parse_collected_node_ids(completed.stdout)
+    if completed.returncode == 0 and not node_ids:
+        return frozenset(), "pytest 收集成功但未解析到任何 node id"
     return node_ids, None
+
+
+def _parse_collected_node_ids(stdout: str) -> frozenset[str]:
+    node_ids: set[str] = set()
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("=") or "::" not in line:
+            continue
+        node_ids.add(line)
+    return frozenset(node_ids)
 
 
 def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:
@@ -315,6 +331,14 @@ def _check_collected_tests(base: Path, head: Path) -> list[Finding]:
         return findings
     if head_error is not None:
         findings.append(Finding("collected-tests", f"PR 收集测试失败：{head_error}"))
+        return findings
+    if base_ids and not head_ids:
+        findings.append(
+            Finding(
+                "collected-tests",
+                "main 有测试，但 PR 收集到的 node id 为空",
+            )
+        )
         return findings
     allowed = _removed_test_ids(head)
     missing = sorted(node_id for node_id in base_ids if node_id not in head_ids)
