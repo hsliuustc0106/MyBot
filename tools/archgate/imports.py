@@ -2908,6 +2908,55 @@ class _NameLoaders:
     dict_config_names: set[str]
 
 
+_LOADER_IMPORT_ROOTS = (
+    "pkgutil",
+    "runpy",
+    "zipimport",
+    "pydoc",
+    "importlib.resources",
+    "pickle",
+    "_pickle",
+    "logging.config",
+    "unittest",
+    "mock",
+)
+
+
+def _is_loader_import_module(module: str) -> bool:
+    return any(module == root or module.startswith(f"{root}.") for root in _LOADER_IMPORT_ROOTS)
+
+
+def _loader_import_allowlist(module: str) -> frozenset[str]:
+    if module == "pkgutil":
+        return _PKGUTIL_NAME_FUNCS | _PKGUTIL_PATH_FUNCS
+    if module == "runpy":
+        return frozenset({"run_module", "run_path"})
+    if module == "zipimport":
+        return frozenset({"zipimporter"})
+    if module == "pydoc":
+        return _PYDOC_FUNCS
+    if module == "importlib.resources":
+        return _RESOURCES_FUNCS
+    if module == "logging.config":
+        return frozenset({"dictConfig"})
+    if module == "unittest":
+        return frozenset({"mock", "TestCase"})
+    if module in {"unittest.mock", "mock"}:
+        return frozenset({"patch"})
+    return frozenset()
+
+
+def _loader_import_from_is_unsafe(node: ast.ImportFrom, path: Path | None, root: Path) -> bool:
+    resolved = node.module
+    if path is not None and node.level:
+        file_module, is_package = module_path_for(path, root)
+        resolved = _resolve_import_from(node, file_module, is_package)
+    if resolved is None or not _is_loader_import_module(resolved):
+        return False
+    allow = _loader_import_allowlist(resolved)
+    return any(alias.name == "*" or alias.name not in allow for alias in node.names)
+
+
 def _name_loader_refs(
     tree: ast.AST,
     root: Path,
@@ -2920,18 +2969,8 @@ def _name_loader_refs(
     source_component = _source_component_name(path, root) if path is not None else None
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in {
-            _PICKLE,
-            _PICKLE_C,
-            _LOGGING_CONFIG,
-        }:
-            if any(
-                alias.name == "*"
-                or alias.name in _PICKLE_FUNCS
-                or alias.name in {"fileConfig", "listen"}
-                for alias in node.names
-            ):
-                refs.append(_unresolved_ref(node.lineno))
+        if isinstance(node, ast.ImportFrom) and _loader_import_from_is_unsafe(node, path, root):
+            refs.append(_unresolved_ref(node.lineno))
             continue
         if not isinstance(node, ast.Call):
             continue
@@ -3410,7 +3449,7 @@ def _dict_config_string_is_safe(
     component_names: set[str],
     source_component: str | None,
 ) -> bool:
-    if "()" in value or "." in value:
+    if "()" in value or "." in value or "://" in value:
         return False
     return not (value in component_names and value != source_component)
 
