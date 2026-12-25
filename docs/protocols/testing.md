@@ -1,0 +1,32 @@
+# 测试约束
+
+## 分层（阶段一）
+
+| 层 | 含义 | 何时出现 |
+| --- | --- | --- |
+| L0 | 仓库门禁：格式与静态检查、archgate、注册表、密钥扫描、体积 | S0 逐步补齐；PR 1 仅 ruff、pyright、pytest |
+| L1 | 无界面契约与组件测试 | S1 起 |
+| L2 / L3 | 需要真实参与者的集成与端到端（含 Playwright、真实 DSH） | S3 起；`participants.real` 必须非空 |
+
+用例注册表与 `tools/ci/lane.py` 属于 S0 的后续 PR，本阶段不创建。
+
+## 本机与 CI（PR 1）
+
+```bash
+uv sync --group dev
+uv run ruff check
+uv run pyright
+uv run pytest
+```
+
+`.github/workflows/pr.yml` 在拉取请求上跑同样三项。`main.yml`、`repo-guard.yml` 与完整 L0 一条命令留给 S0 的 PR 4。
+
+## 注册与隔离（后续）
+
+- 磁盘上的用例文件必须有注册项；新增未注册文件应失败。
+- `quarantined` 必须带关联 issue 与到期日。
+- L2/L3 的 `participants.real` 必须非空。
+
+## 密钥扫描正例
+
+AG-07 的正例（故意放入假密钥、期望扫描失败）**必须在测试运行时拼出假密钥**，不得把看起来像真实令牌的完整字符串写入仓库。否则会触发 GitHub 推送保护，导致无法推送或误报。假密钥只存在于测试进程内存中。

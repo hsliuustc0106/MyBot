@@ -1,0 +1,71 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+REQUIRED_FILES: tuple[str, ...] = (
+    "README.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "NOTICE",
+    "LICENSE",
+    ".gitignore",
+    ".editorconfig",
+    ".node-version",
+    "pyproject.toml",
+    "uv.lock",
+    ".github/workflows/pr.yml",
+    "docs/protocols/README.md",
+    "docs/protocols/working-rules.md",
+    "docs/protocols/testing.md",
+    "docs/protocols/persistence-and-harness.md",
+    "docs/protocols/archgate.md",
+    "docs/adr/template.md",
+    "docs/adr/0001-monorepo-component-boundaries.md",
+    "docs/adr/0002-dsh-acp-pinned-patches.md",
+    "docs/adr/0003-control-store-authority.md",
+    "docs/adr/0004-draft-final-stop-visibility.md",
+    "docs/adr/0005-macos-local-web-ui.md",
+    "docs/adr/0006-pyright-strict.md",
+    "docs/features/_template/README.md",
+    "docs/features/_template/feature.md",
+)
+
+FORBIDDEN_PREFIXES: tuple[str, ...] = (
+    "components/",
+    "contracts/",
+    "tools/archgate/",
+    "tools/ci/",
+    "testing/catalog/",
+)
+
+
+def test_required_files_exist() -> None:
+    missing = [name for name in REQUIRED_FILES if not (ROOT / name).is_file()]
+    assert missing == []
+
+
+def test_pr1_does_not_create_later_slice_trees() -> None:
+    present = [
+        prefix
+        for prefix in FORBIDDEN_PREFIXES
+        if (ROOT / prefix.rstrip("/")).exists()
+    ]
+    assert present == []
+
+
+def test_agents_md_is_at_most_one_page() -> None:
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    line_count = len(text.splitlines())
+    assert line_count <= 60
+
+
+def test_node_version_meets_dsh_engines() -> None:
+    version = (ROOT / ".node-version").read_text(encoding="utf-8").strip()
+    parts = tuple(int(part) for part in version.split("."))
+    assert parts >= (24, 22, 3)
+
+
+def test_gitignore_covers_secrets_dsh_home_and_logs() -> None:
+    text = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    for needle in (".env", "DSH_HOME/", "*.log", "logs/"):
+        assert needle in text
