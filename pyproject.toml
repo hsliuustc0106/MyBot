@@ -11,6 +11,7 @@ dependencies = []
 dev = [
     "pyright>=1.1.400",
     "pytest>=8.3.0",
+    "pyyaml==6.0.3",
     "ruff>=0.8.0",
 ]
 
@@ -23,18 +24,17 @@ members = ["components/*"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["tools/ci/tests"]
+src = ["tools/ci"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tools/ci/tests"]
+pythonpath = ["."]
 addopts = ["-q"]
 
 [tool.pyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
-# PR 1 only has repo-level tests under tools/ci/tests.
-# PR 2 will add the rest of tools/ (archgate and CI helpers); expand include to ["tools"] then.
-include = ["tools/ci/tests"]
+include = ["tools/ci"]

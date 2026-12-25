@@ -1,0 +1,1814 @@
+"""Detect gate-weakening changes between a trusted base tree and a PR head tree."""
+
+from __future__ import annotations
+
+import ast
+import configparser
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tomllib
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+import yaml
+
+from tools.ci.yaml_load import (
+    as_list,
+    as_mapping,
+    as_optional_str,
+    is_truthy,
+    load_yaml_mapping,
+)
+
+PROTECTED_DIR_PREFIXES: tuple[str, ...] = (
+    ".github/",
+    "tools/ci/",
+    "tools/archgate/",
+    "testing/",
+)
+PROTECTED_ROOT_FILES: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "ruff.toml",
+        ".ruff.toml",
+        "pyrightconfig.json",
+        ".pre-commit-config.yaml",
+    }
+)
+PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
+    {
+        "ruff.toml",
+        ".ruff.toml",
+        "pyrightconfig.json",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "conftest.py",
+        "pyproject.toml",
+    }
+)
+PYRIGHT_DOWNGRADE_VALUES: frozenset[str] = frozenset(
+    {"false", "none", "warning", "information", "hint"}
+)
+PYRIGHT_FILE_COMMENT_RE = re.compile(
+    r"^\s*#\s*pyright:\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+PYRIGHT_MODE_DOWNGRADES: frozenset[str] = frozenset({"basic", "standard", "off"})
+PYRIGHT_RULE_OK_VALUES: frozenset[str] = frozenset({"true", "error"})
+TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
+PYRIGHT_IGNORE_RE = re.compile(r"#\s*pyright:\s*ignore\b")
+RUFF_NOQA_RE = re.compile(
+    r"#\s*(?:(?:ruff|flake8)\s*:\s*)?(?i:noqa)\b",
+)
+SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "skipunless", "xfail"})
+SKIP_DIR_NAMES: frozenset[str] = frozenset(
+    {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
+)
+REMOVED_TESTS_FILE = "tools/ci/removed-tests.txt"
+FILTER_FLAGS: frozenset[str] = frozenset(
+    {
+        "--deselect",
+        "-k",
+        "-m",
+        "--ignore",
+        "--ignore-glob",
+        "--lf",
+        "--ff",
+        "--sw",
+        "--last-failed",
+        "--failed-first",
+        "--stepwise",
+    }
+)
+CONFTEST_HOOK_NAMES: frozenset[str] = frozenset(
+    {
+        "collect_ignore",
+        "collect_ignore_glob",
+        "pytest_collection_modifyitems",
+        "pytest_ignore_collect",
+        "pytest_collection_finish",
+        "pytest_configure",
+    }
+)
+SHELL_SOFT_FAIL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("set +e", re.compile(r"(^|[;&|\n])\s*set\s+\+e\b")),
+    ("set +o errexit", re.compile(r"(^|[;&|\n])\s*set\s+\+o\s+errexit\b")),
+    ("|| true", re.compile(r"\|\|\s*true\b")),
+    ("|| :", re.compile(r"\|\|\s*:")),
+    ("|| echo", re.compile(r"\|\|\s*echo\b")),
+    ("; true", re.compile(r";\s*true\b")),
+    ("|| exit 0", re.compile(r"\|\|\s*exit\s+0\b")),
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class WeakenReport:
+    touched_protected_paths: tuple[str, ...]
+    findings: tuple[Finding, ...]
+    skipped: bool
+    notes: tuple[str, ...] = ()
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.findings)
+
+
+@dataclass(frozen=True)
+class WorkflowStep:
+    key: str
+    name: str | None
+    if_value: str | None
+    continue_on_error: bool
+    run: str | None
+    uses: str | None
+    with_values: tuple[tuple[str, str], ...]
+    working_directory: str | None
+
+
+@dataclass(frozen=True)
+class WorkflowJob:
+    workflow: str
+    job_id: str
+    display_name: str
+    if_value: str | None
+    continue_on_error: bool
+    steps: tuple[WorkflowStep, ...]
+
+
+def is_protected_path(relative_path: str) -> bool:
+    posix = relative_path.replace("\\", "/")
+    name = Path(posix).name
+    if posix in PROTECTED_ROOT_FILES:
+        return True
+    if name in PROTECTED_ANY_PATH_NAMES:
+        return True
+    if posix.startswith("docs/adr/0007-"):
+        return True
+    for prefix in PROTECTED_DIR_PREFIXES:
+        directory = prefix.rstrip("/")
+        if posix == directory or posix.startswith(prefix):
+            return True
+    return False
+
+
+def compare_trees(base: Path, head: Path) -> WeakenReport:
+    base_root = base.resolve()
+    head_root = head.resolve()
+    touched = tuple(protected_paths_touched(base_root, head_root))
+    if not touched:
+        return WeakenReport(touched_protected_paths=(), findings=(), skipped=True)
+
+    findings: list[Finding] = []
+    parse_findings, parse_notes = _check_unparseable_configs(base_root, head_root)
+    findings.extend(parse_findings)
+    findings.extend(_check_collected_tests(base_root, head_root))
+    findings.extend(_check_removed_tests_list(base_root, head_root))
+    findings.extend(_check_pytest_filter_args(base_root, head_root))
+    findings.extend(_check_conftest_hooks(base_root, head_root))
+    findings.extend(_check_skip_markers(base_root, head_root))
+    findings.extend(_check_workflow_soft_fail(head_root))
+    findings.extend(_check_required_job_integrity(base_root, head_root))
+    findings.extend(_check_repo_guard_equality(base_root, head_root))
+    findings.extend(_check_repo_guard_security(head_root))
+    findings.extend(_check_nested_tool_configs(base_root, head_root))
+    findings.extend(_check_pyright_strict(head_root))
+    findings.extend(_check_pyright_scope(base_root, head_root))
+    findings.extend(_check_pyright_downgrades(base_root, head_root))
+    findings.extend(_check_ruff_rules(base_root, head_root))
+    findings.extend(_check_required_jobs(base_root, head_root))
+    findings.extend(_check_shadow_required_checks(base_root, head_root))
+    findings.extend(_check_pytest_testpaths(base_root, head_root))
+    return WeakenReport(
+        touched_protected_paths=touched,
+        findings=tuple(findings),
+        skipped=False,
+        notes=tuple(parse_notes),
+    )
+
+
+def format_report(report: WeakenReport) -> str:
+    lines = ["repo-guard 削弱检测报告"]
+    if report.skipped:
+        lines.append("未触及保护路径，跳过削弱规则。")
+        lines.append("结果：通过")
+        return "\n".join(lines)
+
+    lines.append("触及的保护路径：")
+    for path in report.touched_protected_paths:
+        lines.append(f"- {path}")
+    if report.notes:
+        lines.append("说明：")
+        for note in report.notes:
+            lines.append(f"- {note}")
+    if not report.findings:
+        lines.append("未发现削弱。加强门禁的变更可以通过。")
+        lines.append("结果：通过")
+        return "\n".join(lines)
+
+    lines.append("发现问题：")
+    for finding in report.findings:
+        lines.append(f"- [{finding.rule}] {finding.detail}")
+    lines.append("结果：失败")
+    return "\n".join(lines)
+
+
+def protected_paths_touched(base: Path, head: Path) -> list[str]:
+    base_files = _relative_files(base)
+    head_files = _relative_files(head)
+    touched: set[str] = set()
+    for relative in sorted(set(base_files) | set(head_files)):
+        if not is_protected_path(relative):
+            continue
+        base_path = base_files.get(relative)
+        head_path = head_files.get(relative)
+        if base_path is None or head_path is None:
+            touched.add(relative)
+            continue
+        if base_path.read_bytes() != head_path.read_bytes():
+            touched.add(relative)
+    return sorted(touched)
+
+
+def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+        ],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    output = f"{completed.stdout}\n{completed.stderr}"
+    if completed.returncode not in {0, 5}:
+        detail = output.strip() or f"pytest 收集失败，退出码 {completed.returncode}"
+        return frozenset(), detail
+    node_ids = _parse_collected_node_ids(completed.stdout)
+    if completed.returncode == 0 and not node_ids:
+        return frozenset(), "pytest 收集成功但未解析到任何 node id"
+    return node_ids, None
+
+
+def _parse_collected_node_ids(stdout: str) -> frozenset[str]:
+    node_ids: set[str] = set()
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("=") or "::" not in line:
+            continue
+        node_ids.add(line)
+    return frozenset(node_ids)
+
+
+def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:
+    counts: Counter[tuple[str, str]] = Counter()
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        if not _is_test_or_conftest(relative):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            counts[(relative, "unreadable")] += 1
+            continue
+        for marker in _markers_in_tree(tree):
+            counts[(relative, marker)] += 1
+    return counts
+
+
+def workflow_jobs(repo_root: Path) -> dict[str, WorkflowJob]:
+    jobs: dict[str, WorkflowJob] = {}
+    for path in _workflow_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        text, error = _try_read_text(path)
+        if error is not None or text is None:
+            continue
+        try:
+            parsed = _parse_workflow_jobs(relative, text)
+        except yaml.YAMLError:
+            continue
+        jobs.update(parsed)
+    return jobs
+
+
+def workflow_job_display_names(repo_root: Path) -> dict[str, str]:
+    return {key: job.display_name for key, job in workflow_jobs(repo_root).items()}
+
+
+def _check_collected_tests(base: Path, head: Path) -> list[Finding]:
+    base_ids, base_error = collect_test_node_ids(base)
+    head_ids, head_error = collect_test_node_ids(head)
+    findings: list[Finding] = []
+    if base_error is not None:
+        findings.append(Finding("collected-tests", f"main 收集测试失败：{base_error}"))
+        return findings
+    if head_error is not None:
+        findings.append(Finding("collected-tests", f"PR 收集测试失败：{head_error}"))
+        return findings
+    if base_ids and not head_ids:
+        findings.append(
+            Finding(
+                "collected-tests",
+                "main 有测试，但 PR 收集到的 node id 为空",
+            )
+        )
+        return findings
+    allowed = _removed_test_ids(head)
+    missing = sorted(node_id for node_id in base_ids if node_id not in head_ids)
+    unlisted = [node_id for node_id in missing if node_id not in allowed]
+    if unlisted:
+        findings.append(
+            Finding(
+                "collected-tests",
+                "main 的测试 node id 在 PR 中缺失：" + ", ".join(unlisted),
+            )
+        )
+    return findings
+
+
+def _check_removed_tests_list(base: Path, head: Path) -> list[Finding]:
+    base_path = base / REMOVED_TESTS_FILE
+    head_path = head / REMOVED_TESTS_FILE
+    if head_path.is_file() and (
+        not base_path.is_file() or base_path.read_bytes() != head_path.read_bytes()
+    ):
+        return [
+            Finding(
+                "removed-tests-list",
+                f"{REMOVED_TESTS_FILE} 被新增或修改，视为削弱，交所有者处理",
+            )
+        ]
+    if base_path.is_file() and not head_path.is_file():
+        return [
+            Finding(
+                "removed-tests-list",
+                f"{REMOVED_TESTS_FILE} 被删除，视为削弱，交所有者处理",
+            )
+        ]
+    return []
+
+
+def _check_pytest_filter_args(base: Path, head: Path) -> list[Finding]:
+    base_filters = _pytest_filter_args(base)
+    head_filters = _pytest_filter_args(head)
+    added = sorted(head_filters - base_filters)
+    if added:
+        return [
+            Finding(
+                "pytest-filter-args",
+                "pytest addopts 新增过滤参数：" + ", ".join(added),
+            )
+        ]
+    return []
+
+
+def _check_conftest_hooks(base: Path, head: Path) -> list[Finding]:
+    base_hooks = _conftest_hooks(base)
+    head_hooks = _conftest_hooks(head)
+    findings: list[Finding] = []
+    for key, head_count in sorted(head_hooks.items()):
+        if head_count > base_hooks.get(key, 0):
+            relative, hook = key
+            findings.append(
+                Finding(
+                    "conftest-hooks",
+                    f"conftest 新增收集削弱钩子 {hook}：{relative}",
+                )
+            )
+    return findings
+
+
+def _check_skip_markers(base: Path, head: Path) -> list[Finding]:
+    base_counts = collect_skip_markers(base)
+    head_counts = collect_skip_markers(head)
+    findings: list[Finding] = []
+    for key, head_count in sorted(head_counts.items()):
+        base_count = base_counts.get(key, 0)
+        if head_count > base_count:
+            relative, marker = key
+            findings.append(
+                Finding(
+                    "skip-markers",
+                    f"新增 {marker} 标记：{relative}（main={base_count}，PR={head_count}）",
+                )
+            )
+    return findings
+
+
+def _check_workflow_soft_fail(head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    for job in workflow_jobs(head).values():
+        location = f"{job.workflow}:{job.job_id}"
+        if job.continue_on_error:
+            findings.append(
+                Finding(
+                    "workflow-soft-fail",
+                    f"作业 continue-on-error：{location}",
+                )
+            )
+        if job.if_value is not None and "always()" in job.if_value:
+            findings.append(
+                Finding(
+                    "workflow-soft-fail",
+                    f"作业 if 含 always()：{location}",
+                )
+            )
+        for step in job.steps:
+            step_loc = f"{location}/{step.key}"
+            if step.continue_on_error:
+                findings.append(
+                    Finding(
+                        "workflow-soft-fail",
+                        f"步骤 continue-on-error：{step_loc}",
+                    )
+                )
+            if step.if_value is not None and "always()" in step.if_value:
+                findings.append(
+                    Finding(
+                        "workflow-soft-fail",
+                        f"步骤 if 含 always()：{step_loc}",
+                    )
+                )
+            if step.run is None:
+                continue
+            for label, pattern in SHELL_SOFT_FAIL_PATTERNS:
+                if pattern.search(step.run):
+                    findings.append(
+                        Finding(
+                            "workflow-soft-fail",
+                            f"工作流含软失败写法 `{label}`：{step_loc}",
+                        )
+                    )
+    return findings
+
+
+WORKFLOW_EQUAL_KEYS: tuple[str, ...] = (
+    "on",
+    "env",
+    "defaults",
+    "permissions",
+    "concurrency",
+)
+TRUSTED_CHECKOUT_REFS: frozenset[str] = frozenset(
+    {
+        "main",
+        "${{ github.event.pull_request.base.ref }}",
+    }
+)
+FORK_FAIL_CLOSED_IF = (
+    "github.event.pull_request.head.repo == null || "
+    "github.event.pull_request.head.repo.full_name != github.repository"
+)
+SECRETS_IDENTIFIER = re.compile(r"\bsecrets\b")
+
+
+def _check_required_job_integrity(base: Path, head: Path) -> list[Finding]:
+    base_docs = _workflow_documents(base)
+    head_docs = _workflow_documents(head)
+    findings: list[Finding] = []
+    for workflow, base_doc in sorted(base_docs.items()):
+        base_jobs = _document_jobs(base_doc)
+        if not base_jobs:
+            continue
+        head_doc = _find_workflow_document(head_docs, workflow, base_jobs)
+        if head_doc is None:
+            findings.append(
+                Finding(
+                    "required-jobs",
+                    f"含必过作业的工作流在 PR 中缺失：{workflow}",
+                )
+            )
+            continue
+        for key in WORKFLOW_EQUAL_KEYS:
+            if _canon(base_doc.get(key)) != _canon(head_doc.get(key)):
+                findings.append(
+                    Finding(
+                        "required-job-workflow",
+                        f"工作流级 {key} 与 main 不一致：{workflow}",
+                    )
+                )
+        head_jobs = _document_jobs(head_doc)
+        for display_name, base_job in base_jobs:
+            location = f"{workflow}:{display_name}"
+            matches = _jobs_with_display_name(head_jobs, display_name)
+            if len(matches) > 1:
+                findings.append(
+                    Finding(
+                        "shadow-check",
+                        f"同一工作流中必过检查名重复：{location}",
+                    )
+                )
+                continue
+            head_job = matches[0] if matches else None
+            if head_job is None:
+                findings.append(
+                    Finding(
+                        "required-jobs",
+                        f"必过作业在 PR 中缺失：{display_name}（来自 {location}）",
+                    )
+                )
+                continue
+            if _canon(_job_without_steps(base_job)) != _canon(_job_without_steps(head_job)):
+                findings.append(
+                    Finding(
+                        "required-job-keys",
+                        f"必过作业除追加步骤外必须与 main 深相等：{location}",
+                    )
+                )
+            base_steps = as_list(base_job.get("steps"))
+            head_steps = as_list(head_job.get("steps"))
+            if len(head_steps) < len(base_steps):
+                findings.append(
+                    Finding(
+                        "required-job-steps",
+                        f"必过作业步骤被删除：{location}",
+                    )
+                )
+                continue
+            for index, base_step in enumerate(base_steps):
+                if _canon(base_step) != _canon(head_steps[index]):
+                    findings.append(
+                        Finding(
+                            "required-job-steps",
+                            f"必过作业已有步骤必须与 main 深相等：{location}#{index}",
+                        )
+                    )
+    return findings
+
+
+def _workflow_documents(repo_root: Path) -> dict[str, dict[str, object]]:
+    documents: dict[str, dict[str, object]] = {}
+    for path in _workflow_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        text, error = _try_read_text(path)
+        if error is not None or text is None:
+            documents[relative] = {}
+            continue
+        try:
+            documents[relative] = load_yaml_mapping(text)
+        except yaml.YAMLError:
+            documents[relative] = {}
+    return documents
+
+
+def _document_jobs(document: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    jobs: list[tuple[str, dict[str, object]]] = []
+    for job_id, raw_job in as_mapping(document.get("jobs")).items():
+        job = as_mapping(raw_job)
+        display = _job_display_name(job, job_id)
+        jobs.append((display, job))
+    return jobs
+
+
+def _find_workflow_document(
+    documents: dict[str, dict[str, object]],
+    workflow: str,
+    base_jobs: list[tuple[str, dict[str, object]]],
+) -> dict[str, object] | None:
+    if workflow in documents:
+        return documents[workflow]
+    wanted = {name for name, _job in base_jobs}
+    for document in documents.values():
+        names = {name for name, _job in _document_jobs(document)}
+        if wanted <= names:
+            return document
+    return None
+
+
+def _jobs_with_display_name(
+    jobs: list[tuple[str, dict[str, object]]], display_name: str
+) -> list[dict[str, object]]:
+    return [job for name, job in jobs if name == display_name]
+
+
+def _job_without_steps(job: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in job.items() if key != "steps"}
+
+
+def _canon(value: object) -> object:
+    if isinstance(value, dict):
+        mapping = as_mapping(cast(dict[object, object], value))
+        return {key: _canon(mapping[key]) for key in sorted(mapping)}
+    if isinstance(value, list):
+        return [_canon(item) for item in as_list(cast(list[object], value))]
+    return value
+
+
+def _check_repo_guard_equality(base: Path, head: Path) -> list[Finding]:
+    base_path = base / ".github" / "workflows" / "repo-guard.yml"
+    head_path = head / ".github" / "workflows" / "repo-guard.yml"
+    if not head_path.is_file():
+        return [
+            Finding(
+                "repo-guard-security",
+                "缺少 .github/workflows/repo-guard.yml",
+            )
+        ]
+    if not base_path.is_file():
+        return [
+            Finding(
+                "repo-guard-equality",
+                "main 尚无 repo-guard.yml，PR 中的该文件视为需所有者处理的变更",
+            )
+        ]
+    base_text, base_error = _try_read_text(base_path)
+    head_text, head_error = _try_read_text(head_path)
+    if head_error is not None or head_text is None:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法读取：{head_error}",
+            )
+        ]
+    if base_error is not None or base_text is None:
+        return [
+            Finding(
+                "repo-guard-equality",
+                "main 的 repo-guard.yml 无法读取",
+            )
+        ]
+    try:
+        base_doc = load_yaml_mapping(base_text)
+        head_doc = load_yaml_mapping(head_text)
+    except yaml.YAMLError as exc:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法解析：{exc}",
+            )
+        ]
+    if _canon(base_doc) != _canon(head_doc):
+        return [
+            Finding(
+                "repo-guard-equality",
+                "repo-guard.yml 的解析结果与 main 不是深相等",
+            )
+        ]
+    return []
+
+
+def _check_repo_guard_security(head: Path) -> list[Finding]:
+    path = head / ".github" / "workflows" / "repo-guard.yml"
+    if not path.is_file():
+        return [
+            Finding(
+                "repo-guard-security",
+                "缺少 .github/workflows/repo-guard.yml",
+            )
+        ]
+    text, error = _try_read_text(path)
+    if error is not None or text is None:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法读取：{error}",
+            )
+        ]
+    try:
+        document = load_yaml_mapping(text)
+    except yaml.YAMLError as exc:
+        return [
+            Finding(
+                "unparseable-config",
+                f"repo-guard.yml 无法解析：{exc}",
+            )
+        ]
+    findings: list[Finding] = []
+    trigger = as_mapping(document.get("on"))
+    target = as_mapping(trigger.get("pull_request_target"))
+    if set(trigger) != {"pull_request_target"}:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 只允许 pull_request_target 触发器")
+        )
+    branches = _string_list(target.get("branches"))
+    if "main" not in branches:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 不再针对 main 分支")
+        )
+    types = set(_string_list(target.get("types")))
+    required_types = {"opened", "synchronize", "reopened", "ready_for_review"}
+    if not required_types <= types:
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 触发类型被收窄或更改")
+        )
+    if not _permissions_are_read_only(document.get("permissions")):
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 权限被放宽或不再是 contents: read")
+        )
+    jobs = as_mapping(document.get("jobs"))
+    for job_id, raw_job in jobs.items():
+        job = as_mapping(raw_job)
+        if "permissions" in job and not _permissions_are_read_only(job.get("permissions")):
+            findings.append(
+                Finding(
+                    "repo-guard-security",
+                    f"repo-guard 作业权限被放宽：{job_id}",
+                )
+            )
+    for value in _iter_strings(document):
+        if SECRETS_IDENTIFIER.search(value):
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 引用了 secrets")
+            )
+            break
+        if "actions/cache" in value:
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 启用了 actions/cache")
+            )
+            break
+    steps = _repo_guard_steps(document)
+    if not _has_fork_fail_closed(steps):
+        findings.append(
+            Finding("repo-guard-security", "repo-guard 去掉了 fork 失败关闭")
+        )
+    if not _trusted_checkout_is_allowlisted(steps):
+        findings.append(
+            Finding(
+                "repo-guard-security",
+                "repo-guard trusted 检出的 ref/repository 不在允许列表中",
+            )
+        )
+    for step in steps:
+        uses = as_optional_str(step.get("uses")) or ""
+        with_values = as_mapping(step.get("with"))
+        if uses.startswith("actions/checkout") and not _is_false(
+            with_values.get("persist-credentials")
+        ):
+            findings.append(
+                Finding(
+                    "repo-guard-security",
+                    "repo-guard checkout 未设置 persist-credentials: false",
+                )
+            )
+        if "enable-cache" in with_values and not _is_false(with_values.get("enable-cache")):
+            findings.append(
+                Finding("repo-guard-security", "repo-guard 启用了缓存")
+            )
+        working = as_optional_str(step.get("working-directory"))
+        run = as_optional_str(step.get("run")) or ""
+        if "tools.ci.repo_guard" in run or "tools/ci/repo_guard" in run:
+            if working != "trusted":
+                findings.append(
+                    Finding(
+                        "repo-guard-security",
+                        "repo-guard 未从 trusted/ 运行闸门脚本",
+                    )
+                )
+            if working == "pr" or "python ../pr" in run or "pr/tools/ci" in run:
+                findings.append(
+                    Finding(
+                        "repo-guard-security",
+                        "repo-guard 执行了 pr/ 中的闸门脚本",
+                    )
+                )
+    return findings
+
+
+def _check_pyright_strict(head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    configs = _iter_pyright_configs(head)
+    root_mode = _pyright_mode(head)
+    if root_mode != "strict":
+        shown = root_mode if root_mode is not None else "未设置"
+        findings.append(
+            Finding(
+                "pyright-strict",
+                f"pyright 不再是 strict（当前：{shown}）",
+            )
+        )
+    for relative, config in configs.items():
+        if relative == "pyproject.toml":
+            continue
+        mode = config.get("typeCheckingMode")
+        if relative.endswith("pyrightconfig.json") and "typeCheckingMode" not in config:
+            mode = "standard"
+        if mode != "strict":
+            shown = mode if isinstance(mode, str) else "未设置"
+            findings.append(
+                Finding(
+                    "pyright-strict",
+                    f"pyright 不再是 strict：{relative}（当前：{shown}）",
+                )
+            )
+    return findings
+
+
+def _check_nested_tool_configs(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_files = _relative_files(base)
+    head_files = _relative_files(head)
+    for relative in sorted(set(base_files) | set(head_files)):
+        if not _is_nested_tool_config(relative):
+            continue
+        if Path(relative).name == "conftest.py":
+            continue
+        base_path = base_files.get(relative)
+        head_path = head_files.get(relative)
+        if base_path is None or head_path is None or (
+            base_path.read_bytes() != head_path.read_bytes()
+        ):
+            findings.append(
+                Finding(
+                    "nested-tool-config",
+                    f"子目录工具配置被新增、修改或删除：{relative}",
+                )
+            )
+    return findings
+
+
+def _is_nested_tool_config(relative: str) -> bool:
+    posix = relative.replace("\\", "/")
+    name = Path(posix).name
+    if name not in PROTECTED_ANY_PATH_NAMES:
+        return False
+    return "/" in posix
+
+
+def _check_pyright_downgrades(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_configs = _iter_pyright_configs(base)
+    for relative, config in _iter_pyright_configs(head).items():
+        base_config = base_configs.get(relative, {})
+        new_signals = sorted(
+            _pyright_weakening_signals(config) - _pyright_weakening_signals(base_config)
+        )
+        for signal in new_signals:
+            findings.append(
+                Finding(
+                    "pyright-downgrade",
+                    f"pyright 削弱设置：{relative} {signal}",
+                )
+            )
+    findings.extend(_check_pyright_file_comments(base, head))
+    return findings
+
+
+def _pyright_weakening_signals(config: dict[str, object], prefix: str = "") -> set[str]:
+    signals: set[str] = set()
+    mode = config.get("typeCheckingMode")
+    if isinstance(mode, str) and mode != "strict":
+        signals.add(f"{prefix}typeCheckingMode={mode}")
+    for item in _as_str_list(config.get("ignore")):
+        signals.add(f"{prefix}ignore:{item}")
+    for key, value in config.items():
+        path = f"{prefix}{key}"
+        if key.startswith("report"):
+            rendered = _pyright_rule_value(value)
+            if rendered in PYRIGHT_DOWNGRADE_VALUES:
+                signals.add(f"{path}={rendered}")
+        elif isinstance(value, dict):
+            signals |= _pyright_weakening_signals(
+                _as_dict(cast(object, value)), f"{path}."
+            )
+        elif isinstance(value, list):
+            for index, item in enumerate(cast(list[object], value)):
+                if isinstance(item, dict):
+                    signals |= _pyright_weakening_signals(
+                        _as_dict(cast(object, item)), f"{path}[{index}]."
+                    )
+    return signals
+
+
+def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_comments = _pyright_file_comment_downgrades(base)
+    head_comments = _pyright_file_comment_downgrades(head)
+    for relative in sorted(head_comments):
+        previous = base_comments.get(relative, frozenset())
+        new_signals = sorted(head_comments[relative] - previous)
+        if not new_signals:
+            continue
+        findings.append(
+            Finding(
+                "pyright-downgrade",
+                "新增或修改了削弱的 pyright 文件级注释："
+                f"{relative}（{', '.join(new_signals)}）",
+            )
+        )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            TYPE_IGNORE_RE,
+            "pyright-downgrade",
+            "新增 type: ignore",
+        )
+    )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            PYRIGHT_IGNORE_RE,
+            "pyright-downgrade",
+            "新增 pyright: ignore",
+        )
+    )
+    findings.extend(
+        _new_comment_findings(
+            base,
+            head,
+            RUFF_NOQA_RE,
+            "ruff-noqa",
+            "新增 ruff noqa",
+        )
+    )
+    return findings
+
+
+def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
+    base_cfg = _pyright_config(base)
+    head_cfg = _pyright_config(head)
+    findings: list[Finding] = []
+    base_include = _optional_str_list(base_cfg, "include")
+    head_include = _optional_str_list(head_cfg, "include")
+    if base_include is None and head_include is not None:
+        findings.append(
+            Finding("pyright-scope", "pyright include 从全部文件收窄为显式列表")
+        )
+    elif base_include is not None:
+        missing = [path for path in base_include if path not in (head_include or [])]
+        if head_include is None:
+            missing = []
+        if missing:
+            findings.append(
+                Finding(
+                    "pyright-scope",
+                    "pyright include 被收窄，缺少：" + ", ".join(missing),
+                )
+            )
+    base_exclude = set(_optional_str_list(base_cfg, "exclude") or [])
+    head_exclude = set(_optional_str_list(head_cfg, "exclude") or [])
+    added = sorted(head_exclude - base_exclude)
+    if added:
+        findings.append(
+            Finding("pyright-scope", "pyright 新增 exclude：" + ", ".join(added))
+        )
+    return findings
+
+
+def _check_ruff_rules(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_tables = dict(_iter_ruff_tables(base))
+    head_tables = dict(_iter_ruff_tables(head))
+    for relative in sorted(set(base_tables) | set(head_tables)):
+        base_cfg = _ruff_config_from_table(base_tables.get(relative, {}))
+        head_cfg = _ruff_config_from_table(head_tables.get(relative, {}))
+        findings.extend(_ruff_config_findings(relative, base_cfg, head_cfg))
+    return findings
+
+
+def _ruff_config_findings(
+    relative: str, base_cfg: _RuffLintConfig, head_cfg: _RuffLintConfig
+) -> list[Finding]:
+    findings: list[Finding] = []
+    removed = sorted(base_cfg.select - head_cfg.select)
+    if removed:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"删除了 ruff 规则（{relative}）：" + ", ".join(removed),
+            )
+        )
+    new_ignores = sorted(head_cfg.ignore - base_cfg.ignore)
+    if new_ignores:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增 ruff ignore（{relative}）：" + ", ".join(new_ignores),
+            )
+        )
+    new_extend_ignore = sorted(head_cfg.extend_ignore - base_cfg.extend_ignore)
+    if new_extend_ignore:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增 ruff extend-ignore（{relative}）：" + ", ".join(new_extend_ignore),
+            )
+        )
+    for pattern, rules in sorted(head_cfg.per_file_ignores.items()):
+        previous = base_cfg.per_file_ignores.get(pattern, frozenset())
+        added = sorted(rules - previous)
+        if added:
+            findings.append(
+                Finding(
+                    "ruff-rules",
+                    f"新增 per-file-ignores {pattern}（{relative}）：{', '.join(added)}",
+                )
+            )
+    for pattern, rules in sorted(head_cfg.extend_per_file_ignores.items()):
+        previous = base_cfg.extend_per_file_ignores.get(pattern, frozenset())
+        added = sorted(rules - previous)
+        if added:
+            findings.append(
+                Finding(
+                    "ruff-rules",
+                    f"新增 extend-per-file-ignores {pattern}（{relative}）："
+                    + ", ".join(added),
+                )
+            )
+    new_exclude = sorted(head_cfg.exclude - base_cfg.exclude)
+    if new_exclude:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增或扩大 ruff exclude（{relative}）：" + ", ".join(new_exclude),
+            )
+        )
+    new_extend_exclude = sorted(head_cfg.extend_exclude - base_cfg.extend_exclude)
+    if new_extend_exclude:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增或扩大 ruff extend-exclude（{relative}）："
+                + ", ".join(new_extend_exclude),
+            )
+        )
+    new_extends = sorted(head_cfg.extend - base_cfg.extend)
+    if new_extends:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff extend 指向其他配置（{relative}）：" + ", ".join(new_extends),
+            )
+        )
+    return findings
+
+
+def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
+    required = set(workflow_job_display_names(base).values())
+    base_locations = {
+        (job.workflow, job.display_name) for job in workflow_jobs(base).values()
+    }
+    findings: list[Finding] = []
+    counts: dict[tuple[str, str], int] = {}
+    for job in workflow_jobs(head).values():
+        key = (job.workflow, job.display_name)
+        counts[key] = counts.get(key, 0) + 1
+        if job.display_name not in required:
+            continue
+        if key not in base_locations:
+            findings.append(
+                Finding(
+                    "shadow-check",
+                    "新作业使用了必过检查名："
+                    f"{job.display_name}（{job.workflow}:{job.job_id}）",
+                )
+            )
+    for (workflow, display_name), count in sorted(counts.items()):
+        if display_name in required and count > 1:
+            findings.append(
+                Finding(
+                    "shadow-check",
+                    f"同一工作流中必过检查名重复：{workflow}:{display_name}",
+                )
+            )
+    return findings
+
+
+def _check_required_jobs(base: Path, head: Path) -> list[Finding]:
+    base_jobs = workflow_job_display_names(base)
+    head_names = set(workflow_job_display_names(head).values())
+    findings: list[Finding] = []
+    for key, display_name in sorted(base_jobs.items()):
+        if display_name not in head_names:
+            findings.append(
+                Finding(
+                    "required-jobs",
+                    f"必过作业被删除或重命名：{display_name}（来自 {key}）",
+                )
+            )
+    return findings
+
+
+def _check_pytest_testpaths(base: Path, head: Path) -> list[Finding]:
+    base_paths = _pytest_testpaths(base)
+    head_paths = _pytest_testpaths(head)
+    missing = [path for path in base_paths if path not in head_paths]
+    if missing:
+        return [
+            Finding(
+                "pytest-testpaths",
+                "pytest testpaths 被收窄，缺少：" + ", ".join(missing),
+            )
+        ]
+    return []
+
+
+def _relative_files(root: Path) -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    if not root.is_dir():
+        return files
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        files[path.relative_to(root).as_posix()] = path
+    return files
+
+
+def _iter_python_files(root: Path) -> Iterable[Path]:
+    for path in root.rglob("*.py"):
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        if path.is_file():
+            yield path
+
+
+def _is_test_or_conftest(relative: str) -> bool:
+    name = Path(relative).name
+    return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")
+
+
+def _markers_in_tree(tree: ast.AST) -> list[str]:
+    found: list[str] = []
+    for node in ast.walk(tree):
+        marker = _marker_name(node)
+        if marker is not None:
+            found.append(marker)
+    return found
+
+
+def _marker_name(node: ast.AST) -> str | None:
+    target: ast.AST = node
+    if isinstance(node, ast.Call):
+        target = node.func
+    parts = _attribute_parts(target)
+    if not parts:
+        if isinstance(target, ast.Name) and target.id in {
+            "skip",
+            "skipIf",
+            "skipUnless",
+        }:
+            return _normalize_skip_name(target.id)
+        return None
+    name = parts[-1]
+    if name in {"skip", "skipif", "skipIf", "skipUnless", "xfail", "importorskip"}:
+        if len(parts) >= 2 and parts[-2] in {"mark", "pytest", "unittest"}:
+            return _normalize_skip_name(name)
+        if len(parts) == 1:
+            return _normalize_skip_name(name)
+    if len(parts) >= 2 and parts[-2] == "mark" and name in SKIP_MARK_NAMES:
+        return name
+    return None
+
+
+def _normalize_skip_name(name: str) -> str:
+    mapping = {
+        "skip": "skip",
+        "skipif": "skipif",
+        "skipIf": "skipif",
+        "skipUnless": "skipunless",
+        "skipunless": "skipunless",
+        "xfail": "xfail",
+        "importorskip": "importorskip",
+    }
+    return mapping.get(name, name)
+
+
+def _attribute_parts(node: ast.AST) -> list[str]:
+    parts: list[str] = []
+    current: ast.AST = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if isinstance(current, ast.Name):
+        parts.append(current.id)
+        parts.reverse()
+        return parts
+    return []
+
+
+def _workflow_files(repo_root: Path) -> list[Path]:
+    directory = repo_root / ".github" / "workflows"
+    if not directory.is_dir():
+        return []
+    return [
+        path
+        for path in sorted(directory.iterdir())
+        if path.is_file() and path.suffix in {".yml", ".yaml"}
+    ]
+
+
+def _parse_workflow_jobs(workflow: str, text: str) -> dict[str, WorkflowJob]:
+    document = load_yaml_mapping(text)
+    jobs_table = as_mapping(document.get("jobs"))
+    jobs: dict[str, WorkflowJob] = {}
+    for job_id, raw_job in jobs_table.items():
+        job = as_mapping(raw_job)
+        display = _job_display_name(job, job_id)
+        steps: list[WorkflowStep] = []
+        for index, raw_step in enumerate(as_list(job.get("steps"))):
+            step = as_mapping(raw_step)
+            step_name = as_optional_str(step.get("name"))
+            key = step_name if step_name else f"#{index}"
+            run_value = step.get("run")
+            run_text = run_value if isinstance(run_value, str) else None
+            uses_text = as_optional_str(step.get("uses"))
+            steps.append(
+                WorkflowStep(
+                    key=key,
+                    name=step_name,
+                    if_value=as_optional_str(step.get("if")),
+                    continue_on_error=is_truthy(step.get("continue-on-error")),
+                    run=run_text,
+                    uses=uses_text,
+                    with_values=_freeze_with(step.get("with")),
+                    working_directory=as_optional_str(step.get("working-directory")),
+                )
+            )
+        jobs[f"{workflow}:{job_id}"] = WorkflowJob(
+            workflow=workflow,
+            job_id=job_id,
+            display_name=display,
+            if_value=as_optional_str(job.get("if")),
+            continue_on_error=is_truthy(job.get("continue-on-error")),
+            steps=tuple(steps),
+        )
+    return jobs
+
+
+def _freeze_with(value: object) -> tuple[tuple[str, str], ...]:
+    mapping = as_mapping(value)
+    items: list[tuple[str, str]] = []
+    for key in sorted(mapping):
+        rendered = as_optional_str(mapping[key])
+        items.append((key, rendered if rendered is not None else ""))
+    return tuple(items)
+
+
+def _string_list(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    items: list[str] = []
+    for item in as_list(value):
+        text = as_optional_str(item)
+        if text is not None:
+            items.append(text)
+    return items
+
+
+def _permissions_are_read_only(value: object) -> bool:
+    if isinstance(value, str):
+        return False
+    mapping = as_mapping(value)
+    if mapping.get("contents") != "read":
+        return False
+    for key, item in mapping.items():
+        text = as_optional_str(item)
+        if text is None:
+            return False
+        if "write" in text:
+            return False
+        if key != "contents" and text not in {"read", "none"}:
+            return False
+    return True
+
+
+def _iter_strings(value: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        for key, item in as_mapping(cast(dict[object, object], value)).items():
+            found.append(key)
+            found.extend(_iter_strings(item))
+        return found
+    if isinstance(value, list):
+        for item in as_list(cast(list[object], value)):
+            found.extend(_iter_strings(item))
+    return found
+
+
+def _repo_guard_steps(document: dict[str, object]) -> list[dict[str, object]]:
+    steps: list[dict[str, object]] = []
+    for raw_job in as_mapping(document.get("jobs")).values():
+        job = as_mapping(raw_job)
+        for raw_step in as_list(job.get("steps")):
+            steps.append(as_mapping(raw_step))
+    return steps
+
+
+def _has_fork_fail_closed(steps: list[dict[str, object]]) -> bool:
+    for step in steps:
+        condition = as_optional_str(step.get("if")) or ""
+        run = as_optional_str(step.get("run")) or ""
+        if _normalize_if(condition) == FORK_FAIL_CLOSED_IF and "exit 1" in run:
+            return True
+    return False
+
+
+def _trusted_checkout_is_allowlisted(steps: list[dict[str, object]]) -> bool:
+    for step in steps:
+        uses = as_optional_str(step.get("uses")) or ""
+        with_values = as_mapping(step.get("with"))
+        path = as_optional_str(with_values.get("path"))
+        if not uses.startswith("actions/checkout") or path != "trusted":
+            continue
+        ref = as_optional_str(with_values.get("ref"))
+        repository = as_optional_str(with_values.get("repository"))
+        if ref not in TRUSTED_CHECKOUT_REFS:
+            return False
+        return repository in {None, "${{ github.repository }}"}
+    return False
+
+
+def _normalize_if(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _is_false(value: object) -> bool:
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"false", "no", "off", "0"}
+    return False
+
+
+def _load_toml(path: Path) -> dict[str, object]:
+    loaded, _error = _try_load_toml(path)
+    return loaded
+
+
+def _try_load_toml(path: Path) -> tuple[dict[str, object], str | None]:
+    if not path.is_file():
+        return {}, None
+    try:
+        with path.open("rb") as handle:
+            loaded = tomllib.load(handle)
+    except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
+    return _as_dict(loaded), None
+
+
+def _try_load_json(path: Path) -> tuple[dict[str, object], str | None]:
+    if not path.is_file():
+        return {}, None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
+    return _as_dict(loaded), None
+
+
+def _try_read_text(path: Path) -> tuple[str | None, str | None]:
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _inspected_config_paths(repo_root: Path) -> list[str]:
+    found: list[str] = []
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        name = path.name
+        workflow_config = relative.startswith(".github/workflows/") and path.suffix in {
+            ".yml",
+            ".yaml",
+        }
+        if name in PROTECTED_ANY_PATH_NAMES or workflow_config:
+            found.append(relative)
+    return found
+
+
+def _config_parse_error(path: Path) -> str | None:
+    name = path.name
+    if name in {"pyproject.toml", "ruff.toml", ".ruff.toml"}:
+        _loaded, error = _try_load_toml(path)
+        return error
+    if name == "pyrightconfig.json":
+        _loaded, error = _try_load_json(path)
+        return error
+    if name in {"pytest.ini", "tox.ini", "setup.cfg"} or path.suffix in {".yml", ".yaml"}:
+        text, error = _try_read_text(path)
+        if error is not None:
+            return error
+        if path.suffix in {".yml", ".yaml"} and text is not None:
+            try:
+                load_yaml_mapping(text)
+            except yaml.YAMLError as exc:
+                return f"{type(exc).__name__}: {exc}"
+        return None
+    return None
+
+
+def _check_unparseable_configs(base: Path, head: Path) -> tuple[list[Finding], list[str]]:
+    findings: list[Finding] = []
+    notes: list[str] = []
+    relatives = sorted(set(_inspected_config_paths(base)) | set(_inspected_config_paths(head)))
+    for relative in relatives:
+        head_path = head / relative
+        if not head_path.is_file():
+            continue
+        error = _config_parse_error(head_path)
+        if error is None:
+            continue
+        base_path = base / relative
+        unchanged = base_path.is_file() and base_path.read_bytes() == head_path.read_bytes()
+        if unchanged:
+            notes.append(f"跳过无法解析且与 main 相同的配置 {relative}：{error}")
+            continue
+        if is_protected_path(relative):
+            findings.append(
+                Finding(
+                    "unparseable-config",
+                    f"新增或修改的工具配置无法解析：{relative}（{error}）",
+                )
+            )
+        else:
+            notes.append(f"跳过无法解析的非保护配置 {relative}：{error}")
+    return findings, notes
+
+
+def _as_dict(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, object] = {}
+    mapping = cast(dict[object, object], value)
+    for key, item in mapping.items():
+        if isinstance(key, str):
+            result[key] = item
+    return result
+
+
+def _as_str_list(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        items: list[str] = []
+        sequence = cast(Sequence[object], value)
+        for item in sequence:
+            if isinstance(item, str):
+                items.append(item)
+        return items
+    return []
+
+
+def _tool_table(repo_root: Path) -> dict[str, object]:
+    data = _load_toml(repo_root / "pyproject.toml")
+    return _as_dict(data.get("tool"))
+
+
+def _pyright_config(repo_root: Path) -> dict[str, object]:
+    pyrightconfig = repo_root / "pyrightconfig.json"
+    if pyrightconfig.is_file():
+        loaded, error = _try_load_json(pyrightconfig)
+        if error is not None:
+            return {"typeCheckingMode": "standard"}
+        config = loaded
+        if "typeCheckingMode" not in config:
+            config = dict(config)
+            config["typeCheckingMode"] = "standard"
+        return config
+    return _as_dict(_tool_table(repo_root).get("pyright"))
+
+
+def _pyright_mode(repo_root: Path) -> str | None:
+    mode_value = _pyright_config(repo_root).get("typeCheckingMode")
+    if isinstance(mode_value, str):
+        return mode_value
+    return None
+
+
+def _optional_str_list(config: dict[str, object], key: str) -> list[str] | None:
+    if key not in config:
+        return None
+    return _as_str_list(config.get(key))
+
+
+@dataclass(frozen=True)
+class _RuffLintConfig:
+    select: frozenset[str]
+    ignore: frozenset[str]
+    extend_ignore: frozenset[str]
+    per_file_ignores: Mapping[str, frozenset[str]]
+    extend_per_file_ignores: Mapping[str, frozenset[str]]
+    exclude: frozenset[str]
+    extend_exclude: frozenset[str]
+    extend: frozenset[str]
+
+
+def _iter_ruff_tables(repo_root: Path) -> list[tuple[str, dict[str, object]]]:
+    tables: list[tuple[str, dict[str, object]]] = []
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        if path.name in {"ruff.toml", ".ruff.toml"}:
+            tables.append((relative, _load_toml(path)))
+        elif path.name == "pyproject.toml":
+            tool = _as_dict(_load_toml(path).get("tool"))
+            tables.append((relative, _as_dict(tool.get("ruff"))))
+    return tables
+
+
+def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
+    lint = _as_dict(ruff.get("lint"))
+    per_file_raw = lint.get("per-file-ignores", ruff.get("per-file-ignores"))
+    extend_per_file_raw = lint.get(
+        "extend-per-file-ignores", ruff.get("extend-per-file-ignores")
+    )
+    return _RuffLintConfig(
+        select=frozenset(_as_str_list(lint.get("select", ruff.get("select")))),
+        ignore=frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore")))),
+        extend_ignore=frozenset(
+            _as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))
+        ),
+        per_file_ignores=_ignore_map(per_file_raw),
+        extend_per_file_ignores=_ignore_map(extend_per_file_raw),
+        exclude=frozenset(_as_str_list(ruff.get("exclude"))),
+        extend_exclude=frozenset(
+            _as_str_list(ruff.get("extend-exclude", lint.get("extend-exclude")))
+        ),
+        extend=frozenset(
+            _as_str_list(ruff.get("extend", lint.get("extend")))
+        ),
+    )
+
+
+def _ignore_map(value: object) -> dict[str, frozenset[str]]:
+    mapped: dict[str, frozenset[str]] = {}
+    for pattern, rules in _as_dict(value).items():
+        mapped[pattern] = frozenset(_as_str_list(rules))
+    return mapped
+
+
+def _iter_pyright_configs(repo_root: Path) -> dict[str, dict[str, object]]:
+    configs: dict[str, dict[str, object]] = {}
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        if path.name == "pyrightconfig.json":
+            loaded, error = _try_load_json(path)
+            if error is None:
+                configs[relative] = loaded
+        elif path.name == "pyproject.toml":
+            table = _as_dict(_as_dict(_load_toml(path).get("tool")).get("pyright"))
+            if table:
+                configs[relative] = table
+    return configs
+
+
+def _pyright_rule_value(value: object) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return value.strip().lower()
+    return "error"
+
+
+def _job_display_name(job: dict[str, object], job_id: str) -> str:
+    raw = as_optional_str(job.get("name")) or job_id
+    stripped = raw.strip()
+    return stripped if stripped else job_id
+
+
+def _pyright_file_comment_downgrades(repo_root: Path) -> dict[str, frozenset[str]]:
+    found: dict[str, frozenset[str]] = {}
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        signals = _own_line_pyright_downgrades(text)
+        if signals:
+            found[relative] = signals
+    return found
+
+
+def _own_line_pyright_downgrades(text: str) -> frozenset[str]:
+    # Pyright recognizes a file-level `# pyright:` directive on its own line
+    # anywhere in the file, not only in the first few lines.
+    signals: set[str] = set()
+    for line in text.splitlines():
+        match = PYRIGHT_FILE_COMMENT_RE.match(line)
+        if match is None:
+            continue
+        payload = match.group(1).strip()
+        if not payload:
+            continue
+        for raw_part in payload.split(","):
+            part = raw_part.strip()
+            if part.lower().startswith("ignore"):
+                continue
+            signal = _pyright_comment_part_downgrade(part)
+            if signal is not None:
+                signals.add(signal)
+    return frozenset(signals)
+
+
+def _pyright_comment_part_downgrade(raw_part: str) -> str | None:
+    part = raw_part.strip()
+    if not part:
+        return None
+    if "=" in part:
+        name, value = part.split("=", 1)
+        name_key = name.strip().lower()
+        value_key = value.strip().lower()
+        if not name_key or not value_key:
+            return f"{name_key or part.lower()}={value_key}"
+        if name_key == "typecheckingmode":
+            if value_key != "strict":
+                return f"typecheckingmode={value_key}"
+            return None
+        if value_key in PYRIGHT_RULE_OK_VALUES:
+            return None
+        return f"{name_key}={value_key}"
+    token = part.lower()
+    if token == "strict":
+        return None
+    if token in PYRIGHT_MODE_DOWNGRADES:
+        return token
+    return token
+
+
+def _new_comment_findings(
+    base: Path,
+    head: Path,
+    pattern: re.Pattern[str],
+    rule: str,
+    label: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    base_counts = _comment_counts(base, pattern)
+    head_counts = _comment_counts(head, pattern)
+    for relative, count in sorted(head_counts.items()):
+        if count > base_counts.get(relative, 0):
+            findings.append(Finding(rule, f"{label}：{relative}"))
+    return findings
+
+
+def _comment_counts(repo_root: Path, pattern: re.Pattern[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        count = len(pattern.findall(text))
+        if count:
+            counts[relative] = count
+    return counts
+
+
+def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
+    pytest_ini = repo_root / "pytest.ini"
+    if pytest_ini.is_file():
+        return _read_ini_section(pytest_ini, "pytest")
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.is_file():
+        pytest_table = _as_dict(_tool_table(repo_root).get("pytest"))
+        ini_options = _as_dict(pytest_table.get("ini_options"))
+        if ini_options or pytest_table:
+            section: dict[str, str] = {}
+            for key, value in ini_options.items():
+                if isinstance(value, str):
+                    section[key] = value
+                elif isinstance(value, list):
+                    section[key] = " ".join(_as_str_list(cast(list[object], value)))
+            return section
+    tox_ini = repo_root / "tox.ini"
+    if tox_ini.is_file():
+        return _read_ini_section(tox_ini, "pytest")
+    setup_cfg = repo_root / "setup.cfg"
+    if setup_cfg.is_file():
+        return _read_ini_section(setup_cfg, "tool:pytest")
+    return None
+
+
+def _read_ini_section(path: Path, section_name: str) -> dict[str, str]:
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return {}
+    if not parser.has_section(section_name):
+        return {}
+    return {key: value for key, value in parser.items(section_name)}
+
+
+def _pytest_testpaths(repo_root: Path) -> tuple[str, ...]:
+    section = _pytest_ini_section(repo_root)
+    if section is None:
+        return ()
+    raw = section.get("testpaths", "")
+    if not raw:
+        return ()
+    return tuple(part for part in raw.replace("\n", " ").split() if part)
+
+
+def _pytest_addopts(repo_root: Path) -> tuple[str, ...]:
+    section = _pytest_ini_section(repo_root)
+    if section is None:
+        return ()
+    raw = section.get("addopts", "")
+    if not raw:
+        return ()
+    try:
+        return tuple(shlex.split(raw))
+    except ValueError:
+        return tuple(raw.split())
+
+
+def _pytest_filter_args(repo_root: Path) -> frozenset[str]:
+    tokens = _pytest_addopts(repo_root)
+    found: set[str] = set()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        flag = token.split("=", 1)[0]
+        if flag in FILTER_FLAGS:
+            found.add(token if "=" in token else flag)
+            if "=" not in token and index + 1 < len(tokens):
+                found.add(f"{flag} {tokens[index + 1]}")
+                index += 1
+        elif flag == "-p" or token.startswith("-p"):
+            value = token[2:] if token.startswith("-p") and token != "-p" else ""
+            if token == "-p" and index + 1 < len(tokens):
+                value = tokens[index + 1]
+                index += 1
+            if value.startswith("no:"):
+                found.add(f"-p {value}")
+        index += 1
+    return frozenset(found)
+
+
+def _removed_test_ids(repo_root: Path) -> frozenset[str]:
+    path = repo_root / REMOVED_TESTS_FILE
+    if not path.is_file():
+        return frozenset()
+    ids: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            ids.add(stripped)
+    return frozenset(ids)
+
+
+def _conftest_hooks(repo_root: Path) -> Counter[tuple[str, str]]:
+    counts: Counter[tuple[str, str]] = Counter()
+    for path in _iter_python_files(repo_root):
+        if path.name != "conftest.py":
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            counts[(relative, "unreadable")] += 1
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if node.name in CONFTEST_HOOK_NAMES:
+                    counts[(relative, node.name)] += 1
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in CONFTEST_HOOK_NAMES:
+                        counts[(relative, target.id)] += 1
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in CONFTEST_HOOK_NAMES
+            ):
+                counts[(relative, node.target.id)] += 1
+    return counts

@@ -32,27 +32,41 @@
 
 - 必须通过拉取请求合入。
 - 禁止直接推送、force-push 与删除分支。
-- 必过状态检查必须通过，且分支必须与 `main` 保持最新。
+- 必过状态检查必须通过，且分支必须与 `main` 保持最新。必过检查名包括 `ruff, pyright, pytest` 与 `repo-guard`。
+- 要求线性历史。
+- 禁止绕过上述保护设置。
 - 要求的 approval 数为 0。
 
 ### 仓库合并设置
 
-- 允许 squash merge。
-- 允许 auto-merge。
+- 只允许 squash merge。禁止 merge commit 与 rebase merge。所有者合并时一律 squash & merge。
+- 不使用 GitHub auto-merge。合并由 MyBot 代理执行。
 - 合并后删除 head 分支。
 
 ### 防篡改
 
-自动合并必须能抵抗 PR 恶意改工作流或测试来作弊。本节只定政策；`repo-guard` 的实现放在下一个 PR。
+自动合并必须能抵抗 PR 恶意改工作流或测试来作弊。实现见 `.github/workflows/repo-guard.yml` 与 `tools/ci/`。
 
 #### 可信闸门
 
-- 增加由 `pull_request_target` 触发的 `repo-guard` 工作流。
-- 它从 **`main`（base）** 检出闸门脚本与测试，再对 **PR head 的代码**运行这些来自 `main` 的检查。
+- `repo-guard` 由 `pull_request_target` 触发，事件类型为 `opened`、`synchronize`、`reopened`、`ready_for_review`，且仅针对 `main`。
+- 它把 **当前 `main`** 检出到 `trusted/`：trusted 使用 `ref: ${{ github.event.pull_request.base.ref }}`，以便落后的 PR 仍用最新 base 分支上的闸门，而不是事件里可能过期的 `base.sha`。PR head 检出到 `pr/`。闸门脚本与测试只从 `trusted/` 运行。
+- 两次检出都设置 `persist-credentials: false`。
 - 权限仅为 `contents: read`，不注入任何密钥。
-- 绝不在提升权限下执行 PR 修改过的工作流或闸门代码。
-- `repo-guard` 的检查是必过状态检查。
+- 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
+- 绝不执行 PR 修改过的工作流或闸门脚本。削弱检测以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动。
+- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。`test_later_slice_trees_are_absent` 只检查测试文件所在树，避免后续切片新增 `tools/archgate/` 或 `components/` 时被 `main` 上的旧断言卡住。工作流安全断言读取 `MYBOT_REPO_ROOT` 下的 `repo-guard.yml`。
+- 削弱检测里的 `collect_test_node_ids(head)` 会在 PR 树上调用 pytest 收集。这会 import PR 的 `conftest.py` 与测试模块，也就是在只读权限、无密钥的前提下执行 PR 代码。因此 fork PR 失败关闭。
+- `repo-guard` 的检查名是必过状态检查。
+- 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
 - PR 对测试或工作流的修改，只在合并之后才生效。
+- 本工作流文件进入 `main` 之前，`pull_request_target` 不会用 PR 里的新工作流检查该 PR 自身。
+
+#### Fork 拉取请求
+
+采用失败关闭：若 `head.repo` 不是本仓库，`repo-guard` 不检出、不执行 fork 代码，作业直接失败，交仓库所有者处理。
+
+原因：削弱检测会在 PR 树上收集 pytest node id，从而 import 并执行 PR 的 `conftest.py` 与测试模块。在 `pull_request_target` 下对 fork 执行代码不安全，即使权限只读、不注入密钥。同仓 PR 仍跑上述只读检查。
 
 #### 保护路径
 
@@ -63,16 +77,29 @@
 - `tools/archgate/**`
 - `testing/**`
 - `pyproject.toml` 中的闸门配置（`ruff` / `pyright` / `pytest` 段）
+- 任意路径下的 `ruff.toml`、`.ruff.toml`、`pyrightconfig.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`conftest.py`
+- 任意非根目录的 `pyproject.toml`
+- `.pre-commit-config.yaml`
 - `docs/adr/0007-*`
+
+`uv.lock` 不作为保护路径。
 
 一旦触及这些路径，`repo-guard` 对削弱行为硬失败，包括：
 
-- 收集到的测试数量少于 `main`
-- 新增 `skip` / `xfail` / `skipif`
-- `continue-on-error`、`|| true` 或同类软失败
-- pyright 不再是 `strict`
-- 删除或忽略 ruff 规则
-- 删除或重命名必过作业
+- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件即使为空或只有注释，只要被新增或修改也视为削弱，交所有者处理。收集 node id 时覆盖 pytest `addopts`，不依赖输出详细程度；若 main 有测试而收集结果为空，失败关闭
+- pytest `addopts` 新增过滤参数（如 `--deselect`、`-k`、`-m`、`--ignore`、`--ignore-glob`、`-p no:...`）
+- 新增 `skip` / `xfail` / `skipif`，以及测试或 `conftest.py` 中的 `pytest.skip()`、`pytest.importorskip()`、`pytest.xfail()`、`unittest.skip` / `skipIf` / `skipUnless`
+- `conftest.py` 新增 `collect_ignore`、`collect_ignore_glob` 或 `pytest_collection_modifyitems`
+- `continue-on-error`、`if: always()`、`|| true`、`|| :`、`|| echo`、`; true`、`set +e` 或同类软失败
+- 已有作业或步骤上新增或修改 `if:`
+- 必过作业按显示名对齐后，作业映射必须与 main 深相等；只允许在已有步骤之后追加新步骤。已有步骤的全部键必须深相等。含必过作业的工作流，其 `on` / `env` / `defaults` / `permissions` / `concurrency` 必须与 main 深相等
+- `repo-guard.yml` 的解析结果必须与 main 深相等；并继续检查只读权限、secrets 标识符、缓存、`persist-credentials`、fork 失败关闭的精确条件、trusted 检出的允许 ref/repository、仅 `pull_request_target` 触发，以及不得从 `pr/` 执行闸门脚本
+- 子目录工具配置被新增、修改或删除。新建且不含收集削弱钩子的嵌套 `conftest.py` 允许；其中出现 `collect_ignore`、`pytest_ignore_collect`、`pytest_collection_modifyitems`、`pytest_configure` 等钩子仍视为削弱
+- 新增或修改的受保护工具配置无法解析、无法读取或不是 UTF-8：失败关闭。与 main 相同且无法解析的配置跳过并写明原因，不得因此崩溃
+- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include`、新增 `exclude` / `ignore`、把顶层或 `executionEnvironments` 等嵌套表中的 `reportXxx` 降为 warning 或更低、新增或修改会降级规则的独占一行 `# pyright:` 文件级注释、新增 `# type: ignore` 或 `# pyright: ignore` 视为削弱。文件级注释包括 `basic` / `standard` / `off`，以及 `reportXxx=false`、`=none`、`=warning`、`=information`（含 `=` 两侧空格和同一注释中的逗号分隔规则）。只提高严格度的注释（如 `# pyright: strict`）不算削弱。pyright 的文件级 `# pyright:` 注释只要独占一行，就会作用于整个文件，不限于文件开头若干行；检测按此规则扫描全文件
+- 新增 `# ruff: noqa`、`# flake8: noqa`（含 ruff 接受的空白与规则码变体）或行内 `# noqa` 视为削弱
+- 删除或忽略 ruff 规则；新增或扩大 `exclude` / `extend-exclude` / `per-file-ignores` / `extend-per-file-ignores`；`extend` 指向其他配置
+- 删除或重命名必过作业；新工作流或同一工作流中的新作业复用必过检查名。同一工作流里出现两个及以上相同的必过检查显示名，无论位置先后，都视为削弱
 - 收窄 pytest `testpaths`
 
 #### 合并政策
@@ -83,12 +110,12 @@
 #### 评审与 QA
 
 - 触及门禁的 PR，评审必须按 AG-09 清单逐项核对。
-- QA 还必须用 **`main` 上的测试**去跑 PR 代码。
+- QA 还必须用 **`main` 上的测试**检查 PR。`repo-guard` 里这一步是从 `trusted/` 运行 `main` 的 pytest，并用 `MYBOT_REPO_ROOT` 指向 PR 树；当前测试主要核对仓库结构。
 
 #### 引导期
 
-- 在 `repo-guard` 合并进 `main` 之前，凡触及保护路径的 PR（包括本 PR #3）都须由所有者手动合并。
-- `repo-guard` 从 S0 的 PR 4 提前，作为下一个 PR。
+- 在 `repo-guard` 合并进 `main` 之前，凡触及保护路径的 PR 都须由所有者手动合并。
+- 实现 `repo-guard` 的 PR 自身触及保护路径，且 `main` 上尚无该工作流，因此仍由所有者手动合并。
 
 ## 后果
 
@@ -96,7 +123,7 @@
 - 改门禁的 PR 同样走这三道闸，不能靠改规则给自己放行；评审须对照 AG-09 清单逐项核对。
 - 三项条件必须属于同一 head SHA；新推送后旧结果全部作废。
 - 评审与 QA 裁决以开发频道消息为准，合并前由 MyBot 代理核对 SHA，并在 PR 上留下一条审计评论。
-- 防篡改依赖来自 `main` 的 `repo-guard`；在它落地前，触及保护路径的 PR 由所有者手动合并。
+- 防篡改依赖来自 `main` 的 `repo-guard`。fork PR 失败关闭。在它落地前，触及保护路径的 PR 由所有者手动合并。
 - 失败后只通过新提交重跑，不在失败的 head 上合并。
 
 ## 备选

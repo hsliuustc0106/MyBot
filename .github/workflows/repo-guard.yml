@@ -1,0 +1,61 @@
+name: repo-guard
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  repo-guard:
+    name: repo-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fail closed on fork pull requests
+        if: >-
+          github.event.pull_request.head.repo == null
+          || github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "fork PR 失败关闭：repo-guard 不检出、不执行 fork 代码。"
+          echo "请由仓库所有者处理该 fork PR。见 ADR-0007。"
+          exit 1
+
+      - name: Checkout trusted base
+        if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Checkout pull request head
+        if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Install uv
+        if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+
+      - name: Sync trusted tooling
+        if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: trusted
+        run: uv sync --frozen --group dev
+
+      - name: Run trusted repo-guard
+        if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: trusted
+        run: uv run python -m tools.ci.repo_guard --base . --head ../pr
