@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ast
 import configparser
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tokenize
 import tomllib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -180,6 +182,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(parse_findings)
     findings.extend(_check_collected_tests(base_root, head_root))
     findings.extend(_check_removed_tests_list(base_root, head_root))
+    findings.extend(_check_pytest_ini_options_removed(base_root, head_root))
     findings.extend(_check_pytest_filter_args(base_root, head_root))
     findings.extend(_check_conftest_hooks(base_root, head_root))
     findings.extend(_check_skip_markers(base_root, head_root))
@@ -375,15 +378,39 @@ def _check_removed_tests_list(base: Path, head: Path) -> list[Finding]:
     return []
 
 
+def _check_pytest_ini_options_removed(base: Path, head: Path) -> list[Finding]:
+    if not _pyproject_has_pytest_ini_options(base):
+        return []
+    if not _pyproject_has_pytest_ini_options(head):
+        source = _pytest_config_source_name(head) or "默认发现"
+        return [
+            Finding(
+                "pytest-config",
+                f"根 pyproject.toml 删除了 [tool.pytest.ini_options]，pytest 将改用 {source}",
+            )
+        ]
+    if _pyproject_pytest_ini_options(base) and not _pyproject_pytest_ini_options(head):
+        source = _pytest_config_source_name(head) or "pyproject.toml"
+        return [
+            Finding(
+                "pytest-config",
+                "根 pyproject.toml 清空了 [tool.pytest.ini_options]，"
+                f"pytest 当前配置文件为 {source}",
+            )
+        ]
+    return []
+
+
 def _check_pytest_filter_args(base: Path, head: Path) -> list[Finding]:
     base_filters = _pytest_filter_args(base)
     head_filters = _pytest_filter_args(head)
     added = sorted(head_filters - base_filters)
     if added:
+        source = _pytest_config_source_name(head) or "pytest 配置"
         return [
             Finding(
                 "pytest-filter-args",
-                "pytest addopts 新增过滤参数：" + ", ".join(added),
+                f"pytest addopts 新增过滤参数（{source}）：" + ", ".join(added),
             )
         ]
     return []
@@ -964,6 +991,27 @@ def _check_ruff_rules(base: Path, head: Path) -> list[Finding]:
         base_cfg = _ruff_config_from_table(base_tables.get(relative, {}))
         head_cfg = _ruff_config_from_table(head_tables.get(relative, {}))
         findings.extend(_ruff_config_findings(relative, base_cfg, head_cfg))
+
+    base_root_rel = _root_ruff_config_relative(base)
+    head_root_rel = _root_ruff_config_relative(head)
+    base_root_cfg = _ruff_config_from_table(base_tables.get(base_root_rel, {}))
+    head_root_cfg = _ruff_config_from_table(head_tables.get(head_root_rel, {}))
+    if base_root_rel != head_root_rel:
+        findings.extend(
+            _ruff_config_findings(
+                f"{head_root_rel} (effective root)",
+                base_root_cfg,
+                head_root_cfg,
+            )
+        )
+
+    for relative, table in sorted(head_tables.items()):
+        if "/" not in relative:
+            continue
+        nested_cfg = _ruff_config_from_table(table)
+        findings.extend(
+            _ruff_nested_override_findings(relative, base_root_cfg, nested_cfg, base_tables)
+        )
     return findings
 
 
@@ -1032,11 +1080,66 @@ def _ruff_config_findings(
             )
         )
     new_extends = sorted(head_cfg.extend - base_cfg.extend)
-    if new_extends:
+    changed_extends = sorted(head_cfg.extend) if head_cfg.extend != base_cfg.extend else []
+    reported_extends = new_extends or (
+        changed_extends if base_cfg.extend and head_cfg.extend != base_cfg.extend else []
+    )
+    if reported_extends:
         findings.append(
             Finding(
                 "ruff-rules",
-                f"ruff extend 指向其他配置（{relative}）：" + ", ".join(new_extends),
+                f"ruff extend 指向其他配置（{relative}）：" + ", ".join(sorted(head_cfg.extend)),
+            )
+        )
+    return findings
+
+
+def _ruff_nested_override_findings(
+    relative: str,
+    root_cfg: _RuffLintConfig,
+    nested_cfg: _RuffLintConfig,
+    base_tables: dict[str, dict[str, object]],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    base_nested = base_tables.get(relative)
+    if base_nested is not None:
+        return findings
+    if nested_cfg.select_specified:
+        removed = sorted(root_cfg.select - nested_cfg.select)
+        if removed:
+            findings.append(
+                Finding(
+                    "ruff-rules",
+                    f"新增嵌套 ruff 配置收窄了 select（{relative}）：" + ", ".join(removed),
+                )
+            )
+    if nested_cfg.exclude or nested_cfg.extend_exclude:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增嵌套 ruff 配置覆盖了根 exclude（{relative}）",
+            )
+        )
+    if nested_cfg.ignore or nested_cfg.extend_ignore:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增嵌套 ruff 配置覆盖了根 ignore（{relative}）",
+            )
+        )
+    if nested_cfg.per_file_ignores or nested_cfg.extend_per_file_ignores:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增嵌套 ruff 配置覆盖了根 per-file-ignores（{relative}）",
+            )
+        )
+    if nested_cfg.extend:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增嵌套 ruff 配置 extend 指向其他配置（{relative}）："
+                + ", ".join(sorted(nested_cfg.extend)),
             )
         )
     return findings
@@ -1489,6 +1592,7 @@ def _optional_str_list(config: dict[str, object], key: str) -> list[str] | None:
 @dataclass(frozen=True)
 class _RuffLintConfig:
     select: frozenset[str]
+    select_specified: bool
     ignore: frozenset[str]
     extend_ignore: frozenset[str]
     per_file_ignores: Mapping[str, frozenset[str]]
@@ -1510,25 +1614,66 @@ def _iter_ruff_tables(repo_root: Path) -> list[tuple[str, dict[str, object]]]:
             tables.append((relative, _load_toml(path)))
         elif path.name == "pyproject.toml":
             tool = _as_dict(_load_toml(path).get("tool"))
-            tables.append((relative, _as_dict(tool.get("ruff"))))
+            ruff_table = _as_dict(tool.get("ruff"))
+            if ruff_table or relative == "pyproject.toml":
+                tables.append((relative, ruff_table))
     return tables
 
 
-def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
+def _root_ruff_config_relative(repo_root: Path) -> str:
+    if (repo_root / ".ruff.toml").is_file():
+        return ".ruff.toml"
+    if (repo_root / "ruff.toml").is_file():
+        return "ruff.toml"
+    return "pyproject.toml"
+
+
+def _ruff_tables_in_file(ruff: dict[str, object]) -> tuple[dict[str, object], ...]:
     lint = _as_dict(ruff.get("lint"))
-    per_file_raw = lint.get("per-file-ignores", ruff.get("per-file-ignores"))
-    extend_per_file_raw = lint.get("extend-per-file-ignores", ruff.get("extend-per-file-ignores"))
+    format_table = _as_dict(ruff.get("format"))
+    return (ruff, lint, format_table)
+
+
+def _ruff_first_value(tables: tuple[dict[str, object], ...], key: str) -> object:
+    # Within one file, [lint] / [format] override top-level keys.
+    for table in tables[1:]:
+        if key in table:
+            return table.get(key)
+    if key in tables[0]:
+        return tables[0].get(key)
+    return None
+
+
+def _ruff_union_str_lists(tables: tuple[dict[str, object], ...], key: str) -> frozenset[str]:
+    found: set[str] = set()
+    for table in tables:
+        found.update(_as_str_list(table.get(key)))
+    return frozenset(found)
+
+
+def _ruff_union_ignore_maps(
+    tables: tuple[dict[str, object], ...], key: str
+) -> dict[str, frozenset[str]]:
+    mapped: dict[str, set[str]] = {}
+    for table in tables:
+        for pattern, rules in _ignore_map(table.get(key)).items():
+            mapped.setdefault(pattern, set()).update(rules)
+    return {pattern: frozenset(rules) for pattern, rules in mapped.items()}
+
+
+def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
+    tables = _ruff_tables_in_file(ruff)
+    select_value = _ruff_first_value(tables, "select")
     return _RuffLintConfig(
-        select=frozenset(_as_str_list(lint.get("select", ruff.get("select")))),
-        ignore=frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore")))),
-        extend_ignore=frozenset(_as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))),
-        per_file_ignores=_ignore_map(per_file_raw),
-        extend_per_file_ignores=_ignore_map(extend_per_file_raw),
-        exclude=frozenset(_as_str_list(ruff.get("exclude"))),
-        extend_exclude=frozenset(
-            _as_str_list(ruff.get("extend-exclude", lint.get("extend-exclude")))
-        ),
-        extend=frozenset(_as_str_list(ruff.get("extend", lint.get("extend")))),
+        select=frozenset(_as_str_list(select_value)),
+        select_specified=select_value is not None,
+        ignore=_ruff_union_str_lists(tables, "ignore"),
+        extend_ignore=_ruff_union_str_lists(tables, "extend-ignore"),
+        per_file_ignores=_ruff_union_ignore_maps(tables, "per-file-ignores"),
+        extend_per_file_ignores=_ruff_union_ignore_maps(tables, "extend-per-file-ignores"),
+        exclude=_ruff_union_str_lists(tables, "exclude"),
+        extend_exclude=_ruff_union_str_lists(tables, "extend-exclude"),
+        extend=_ruff_union_str_lists(tables, "extend"),
     )
 
 
@@ -1588,11 +1733,37 @@ def _pyright_file_comment_downgrades(repo_root: Path) -> dict[str, frozenset[str
     return found
 
 
+def _python_comment_tokens(text: str) -> list[tuple[int, str]] | None:
+    comments: list[tuple[int, str]] = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                comments.append((token.start[0], token.string))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    return comments
+
+
 def _own_line_pyright_downgrades(text: str) -> frozenset[str]:
     # Pyright recognizes a file-level `# pyright:` directive on its own line
     # anywhere in the file, not only in the first few lines.
+    # Only real COMMENT tokens count; the same text inside a string is ignored.
     signals: set[str] = set()
-    for line in text.splitlines():
+    lines = text.splitlines()
+    comments = _python_comment_tokens(text)
+    candidates: list[str]
+    if comments is None:
+        candidates = lines
+    else:
+        candidates = []
+        for lineno, comment in comments:
+            if lineno < 1 or lineno > len(lines):
+                continue
+            line = lines[lineno - 1]
+            if line.strip() != comment.strip():
+                continue
+            candidates.append(line)
+    for line in candidates:
         match = PYRIGHT_FILE_COMMENT_RE.match(line)
         if match is None:
             continue
@@ -1658,35 +1829,90 @@ def _comment_counts(repo_root: Path, pattern: re.Pattern[str]) -> dict[str, int]
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        count = len(pattern.findall(text))
+        comments = _python_comment_tokens(text)
+        if comments is None:
+            count = len(pattern.findall(text))
+        else:
+            count = sum(len(pattern.findall(comment)) for _lineno, comment in comments)
         if count:
             counts[relative] = count
     return counts
 
 
-def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
+def _pyproject_pytest_table(repo_root: Path) -> dict[str, object]:
+    return _as_dict(_tool_table(repo_root).get("pytest"))
+
+
+def _pyproject_has_pytest_ini_options(repo_root: Path) -> bool:
+    pyproject = repo_root / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    data = _load_toml(pyproject)
+    tool = _as_dict(data.get("tool"))
+    pytest_raw = tool.get("pytest")
+    if not isinstance(pytest_raw, dict):
+        return False
+    pytest_table = _as_dict(cast(object, pytest_raw))
+    return "ini_options" in pytest_table
+
+
+def _pyproject_pytest_ini_options(repo_root: Path) -> dict[str, object]:
+    return _as_dict(_pyproject_pytest_table(repo_root).get("ini_options"))
+
+
+def _ini_options_as_section(ini_options: dict[str, object]) -> dict[str, str]:
+    section: dict[str, str] = {}
+    for key, value in ini_options.items():
+        if isinstance(value, str):
+            section[key] = value
+        elif isinstance(value, list):
+            section[key] = " ".join(_as_str_list(cast(list[object], value)))
+        elif isinstance(value, bool):
+            section[key] = "true" if value else "false"
+        elif isinstance(value, int | float):
+            section[key] = str(value)
+    return section
+
+
+def _pytest_config_source(repo_root: Path) -> tuple[str, dict[str, str]] | None:
     pytest_ini = repo_root / "pytest.ini"
     if pytest_ini.is_file():
-        return _read_ini_section(pytest_ini, "pytest")
-    pyproject = repo_root / "pyproject.toml"
-    if pyproject.is_file():
-        pytest_table = _as_dict(_tool_table(repo_root).get("pytest"))
-        ini_options = _as_dict(pytest_table.get("ini_options"))
-        if ini_options or pytest_table:
-            section: dict[str, str] = {}
-            for key, value in ini_options.items():
-                if isinstance(value, str):
-                    section[key] = value
-                elif isinstance(value, list):
-                    section[key] = " ".join(_as_str_list(cast(list[object], value)))
-            return section
+        return ("pytest.ini", _read_ini_section(pytest_ini, "pytest"))
+    if _pyproject_has_pytest_ini_options(repo_root):
+        return (
+            "pyproject.toml",
+            _ini_options_as_section(_pyproject_pytest_ini_options(repo_root)),
+        )
     tox_ini = repo_root / "tox.ini"
-    if tox_ini.is_file():
-        return _read_ini_section(tox_ini, "pytest")
+    if tox_ini.is_file() and _ini_has_section(tox_ini, "pytest"):
+        return ("tox.ini", _read_ini_section(tox_ini, "pytest"))
     setup_cfg = repo_root / "setup.cfg"
-    if setup_cfg.is_file():
-        return _read_ini_section(setup_cfg, "tool:pytest")
+    if setup_cfg.is_file() and _ini_has_section(setup_cfg, "tool:pytest"):
+        return ("setup.cfg", _read_ini_section(setup_cfg, "tool:pytest"))
     return None
+
+
+def _pytest_config_source_name(repo_root: Path) -> str | None:
+    source = _pytest_config_source(repo_root)
+    if source is None:
+        return None
+    return source[0]
+
+
+def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
+    source = _pytest_config_source(repo_root)
+    if source is None:
+        return None
+    return source[1]
+
+
+def _ini_has_section(path: Path, section_name: str) -> bool:
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return False
+    return parser.has_section(section_name)
 
 
 def _read_ini_section(path: Path, section_name: str) -> dict[str, str]:

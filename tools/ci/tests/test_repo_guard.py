@@ -30,6 +30,110 @@ def test_repo_guard_cli_passes_on_identical_trees(tmp_path: Path) -> None:
     assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 0
 
 
+_GUARD_WORKFLOW = """
+name: repo-guard
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  repo-guard:
+    name: repo-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail closed on fork pull requests
+        if: >-
+          github.event.pull_request.head.repo == null
+          || github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - name: Checkout trusted base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: trusted
+          persist-credentials: false
+      - name: Checkout pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Run trusted repo-guard
+        working-directory: trusted
+        run: uv run python -m tools.ci.repo_guard --base . --head ../pr
+""".lstrip()
+
+_PR_WORKFLOW = """
+name: pr
+on:
+  pull_request:
+jobs:
+  python-checks:
+    name: ruff, pyright, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest
+""".lstrip()
+
+
+def _seed_cli_tree(root: Path) -> None:
+    (root / "tools" / "ci" / "tests").mkdir(parents=True)
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tools/ci/tests"]\n'
+        '[tool.pyright]\ntypeCheckingMode = "strict"\n'
+        '[tool.ruff.lint]\nselect = ["E"]\n',
+        encoding="utf-8",
+    )
+    (root / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    (root / "tools" / "ci" / "weaken.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / ".github" / "workflows" / "repo-guard.yml").write_text(
+        _GUARD_WORKFLOW, encoding="utf-8"
+    )
+    (root / ".github" / "workflows" / "pr.yml").write_text(_PR_WORKFLOW, encoding="utf-8")
+
+
+def test_repo_guard_cli_fails_on_ruff_lint_exclude(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (head / "ruff.toml").write_text('[lint]\nselect = ["E"]\nexclude = ["*"]\n', encoding="utf-8")
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_repo_guard_cli_passes_when_pyright_text_is_in_docstring(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    marker = "# pyright: " + "reportAssignmentType=false"
+    (head / "tools" / "ci" / "weaken.py").write_text(
+        'def _doc() -> None:\n    """\n    ' + marker + '\n    """\n    return None\n',
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 0
+
+
+def test_repo_guard_cli_fails_on_real_pyright_comment(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    marker = "# pyright: " + "reportAssignmentType=false"
+    (head / "tools" / "ci" / "weaken.py").write_text(marker + "\nVALUE = 1\n", encoding="utf-8")
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
 def test_repo_guard_cli_fails_when_pyright_weakened(tmp_path: Path) -> None:
     base = tmp_path / "base"
     head = tmp_path / "head"

@@ -24,6 +24,14 @@ uv run python -m tools.archgate
 
 `.github/workflows/pr.yml` 在拉取请求上跑同样这些检查。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：`trusted/` 检出当前 `main`（`base.ref`），从该树取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集 PR 的 pytest node id 时会 import PR 的 `conftest.py` 与测试模块，即执行 PR 代码。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
 
+## repo-guard 覆盖的工具配置
+
+削弱检测扫描下列配置，并按各工具自己的优先级判定实际生效的文件。新增或扩大排除、忽略、过滤，或收窄已启用规则，均视为削弱。
+
+- Ruff：任意深度的 `.ruff.toml`、`ruff.toml`，以及含 `[tool.ruff]` 的 `pyproject.toml`（跳过 `.git` / `.venv`）。同一目录内优先级为 `.ruff.toml` > `ruff.toml` > `pyproject.toml`；子目录配置覆盖父目录。检查顶层、`[lint]`、`[format]`、`[tool.ruff]`、`[tool.ruff.lint]`、`[tool.ruff.format]` 中的 `exclude`、`extend-exclude`、`per-file-ignores`、`extend-per-file-ignores`、`ignore`、`extend-ignore` 与 `select`。新增或改写指向其他文件的 `extend` 视为削弱。新增的嵌套配置若丢弃或覆盖根门禁，视为削弱。
+- pytest：按 `pytest.ini`、根 `pyproject.toml` 的 `[tool.pytest.ini_options]`、`tox.ini` 的 `[pytest]`、`setup.cfg` 的 `[tool:pytest]` 判定实际配置文件。删除或清空 `[tool.pytest.ini_options]` 视为削弱，因为 pytest 会改用后续文件。对实际生效文件中的 `addopts` 继续检查 `--deselect`、`-k`、`--ignore`、`-p no:` 等过滤参数。根目录新增带过滤参数的 `pytest.ini` 视为削弱。
+- pyright 文件级 `# pyright:` 注释只统计 tokenize 得到的 COMMENT。文档字符串或普通字符串里的同样文字不算削弱；真正的注释仍算削弱。
+
 ## 注册与隔离（后续）
 
 - 磁盘上的用例文件必须有注册项；新增未注册文件应失败。
