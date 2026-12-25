@@ -2003,6 +2003,9 @@ def test_nested_dot_ignore_future_pattern_fails_closed(tmp_path: Path) -> None:
         '["-qc", "x.ini"]',
         '["-pno:cacheprovider"]',
         '["-qp", "x"]',
+        '["-xoxfail_strict=false"]',
+        '["-lcfoo.ini"]',
+        '["-svpno:cacheprovider"]',
     ],
 )
 def test_joined_addopts_filters_fail(tmp_path: Path, addopts: str) -> None:
