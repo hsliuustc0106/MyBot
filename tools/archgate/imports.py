@@ -2909,6 +2909,7 @@ class _NameLoaders:
 
 
 _LOADER_IMPORT_ROOTS = (
+    "importlib",
     "pkgutil",
     "runpy",
     "zipimport",
@@ -2920,13 +2921,36 @@ _LOADER_IMPORT_ROOTS = (
     "unittest",
     "mock",
 )
+_ALLOWED_LOADER_SUBMODULES = frozenset(
+    {
+        "unittest.mock",
+        "importlib.util",
+        "importlib.machinery",
+        "importlib.resources",
+        "logging.config",
+    }
+)
 
 
 def _is_loader_import_module(module: str) -> bool:
     return any(module == root or module.startswith(f"{root}.") for root in _LOADER_IMPORT_ROOTS)
 
 
+def _loader_import_module_is_allowed(module: str) -> bool:
+    return module in _LOADER_IMPORT_ROOTS or module in _ALLOWED_LOADER_SUBMODULES
+
+
+def _loader_import_is_unsafe(module: str) -> bool:
+    return _is_loader_import_module(module) and not _loader_import_module_is_allowed(module)
+
+
 def _loader_import_allowlist(module: str) -> frozenset[str]:
+    if module == "importlib":
+        return frozenset({"import_module", "util", "machinery", "resources"})
+    if module == "importlib.util":
+        return _UTIL_LOADERS
+    if module == "importlib.machinery":
+        return _MACHINERY_LOADERS
     if module == "pkgutil":
         return _PKGUTIL_NAME_FUNCS | _PKGUTIL_PATH_FUNCS
     if module == "runpy":
@@ -2953,6 +2977,8 @@ def _loader_import_from_is_unsafe(node: ast.ImportFrom, path: Path | None, root:
         resolved = _resolve_import_from(node, file_module, is_package)
     if resolved is None or not _is_loader_import_module(resolved):
         return False
+    if _loader_import_is_unsafe(resolved):
+        return True
     allow = _loader_import_allowlist(resolved)
     return any(alias.name == "*" or alias.name not in allow for alias in node.names)
 
@@ -2970,6 +2996,11 @@ def _name_loader_refs(
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and _loader_import_from_is_unsafe(node, path, root):
+            refs.append(_unresolved_ref(node.lineno))
+            continue
+        if isinstance(node, ast.Import) and any(
+            _loader_import_is_unsafe(alias.name) for alias in node.names
+        ):
             refs.append(_unresolved_ref(node.lineno))
             continue
         if not isinstance(node, ast.Call):
