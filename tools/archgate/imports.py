@@ -162,6 +162,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_dynamic_code_refs(tree, bindings))
     refs.extend(_builtins_access_refs(tree, bindings))
     refs.extend(_module_mapping_value_refs(tree, bindings, refs, root, packages))
+    refs.extend(_name_loader_refs(tree, root))
     return ParseResult(refs=tuple(refs))
 
 
@@ -2406,6 +2407,285 @@ def _is_module_mapping_value(
         module = _resolve_expr_module(node.args[0], packages, bindings)
         return module is not None and _is_component_binding(module, packages)
     return False
+
+
+_PKGUTIL = "pkgutil"
+_RUNPY = "runpy"
+_ZIPIMPORT = "zipimport"
+_UNITTEST = "unittest"
+_UNITTEST_MOCK = "unittest.mock"
+_MOCK = "mock"
+_PKGUTIL_NAME_FUNCS = frozenset({"resolve_name", "get_loader", "find_loader"})
+_PKGUTIL_PATH_FUNCS = frozenset({"iter_modules", "walk_packages"})
+_MOCK_PATCH_FUNCS = frozenset({"patch"})
+_MOCK_PATCH_ATTRS = frozenset({"object", "dict", "multiple"})
+
+
+@dataclass
+class _NameLoaders:
+    pkgutil_names: set[str]
+    runpy_names: set[str]
+    zipimport_names: set[str]
+    mock_module_names: set[str]
+    unittest_names: set[str]
+    pkgutil_funcs: set[str]
+    pkgutil_path_funcs: set[str]
+    runpy_funcs: set[str]
+    zipimport_funcs: set[str]
+    mock_patch_names: set[str]
+
+
+def _name_loader_refs(tree: ast.AST, root: Path) -> list[ImportRef]:
+    loaders = _collect_name_loaders(tree)
+    component_names = set(_component_dir_bindings(root))
+    refs: list[ImportRef] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kind = _name_loader_call_kind(node.func, loaders)
+        if kind is None:
+            continue
+        if not _name_loader_target_is_safe(node, kind, component_names):
+            refs.append(
+                ImportRef(
+                    module="",
+                    names=(),
+                    lineno=node.lineno,
+                    dynamic=True,
+                    unresolved_dynamic=True,
+                )
+            )
+    return refs
+
+
+def _collect_name_loaders(tree: ast.AST) -> _NameLoaders:
+    loaders = _NameLoaders(
+        pkgutil_names=set(),
+        runpy_names=set(),
+        zipimport_names=set(),
+        mock_module_names=set(),
+        unittest_names=set(),
+        pkgutil_funcs=set(),
+        pkgutil_path_funcs=set(),
+        runpy_funcs=set(),
+        zipimport_funcs=set(),
+        mock_patch_names=set(),
+    )
+    assignments: list[tuple[str, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".", maxsplit=1)[0]
+                if alias.name == _PKGUTIL:
+                    loaders.pkgutil_names.add(alias.asname or alias.name)
+                elif alias.name == _RUNPY:
+                    loaders.runpy_names.add(alias.asname or alias.name)
+                elif alias.name == _ZIPIMPORT:
+                    loaders.zipimport_names.add(alias.asname or alias.name)
+                elif alias.name == _UNITTEST:
+                    loaders.unittest_names.add(bound)
+                elif alias.name == _UNITTEST_MOCK:
+                    if alias.asname:
+                        loaders.mock_module_names.add(alias.asname)
+                    else:
+                        loaders.unittest_names.add(_UNITTEST)
+                elif alias.name == _MOCK:
+                    loaders.mock_module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == _PKGUTIL:
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if alias.name == "*":
+                    loaders.pkgutil_funcs.update(_PKGUTIL_NAME_FUNCS)
+                    loaders.pkgutil_path_funcs.update(_PKGUTIL_PATH_FUNCS)
+                elif alias.name in _PKGUTIL_NAME_FUNCS:
+                    loaders.pkgutil_funcs.add(bound)
+                elif alias.name in _PKGUTIL_PATH_FUNCS:
+                    loaders.pkgutil_path_funcs.add(bound)
+        elif isinstance(node, ast.ImportFrom) and node.module == _RUNPY:
+            for alias in node.names:
+                if alias.name == "*":
+                    loaders.runpy_funcs.update({"run_module", "run_path"})
+                else:
+                    loaders.runpy_funcs.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == _ZIPIMPORT:
+            for alias in node.names:
+                if alias.name == "*":
+                    loaders.zipimport_funcs.add("zipimporter")
+                else:
+                    loaders.zipimport_funcs.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in {_UNITTEST_MOCK, _MOCK}:
+            for alias in node.names:
+                if alias.name == "*":
+                    loaders.mock_patch_names.add("patch")
+                elif alias.name == "patch" or alias.name.startswith("patch"):
+                    loaders.mock_patch_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == _UNITTEST:
+            for alias in node.names:
+                if alias.name == "mock":
+                    loaders.mock_module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.append((target.id, node.value))
+        elif (
+            isinstance(node, ast.AnnAssign | ast.NamedExpr)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            assignments.append((node.target.id, node.value))
+    changed = True
+    while changed:
+        changed = False
+        for name, value in assignments:
+            bucket = _name_loader_alias_bucket(value, loaders)
+            if bucket is not None and name not in bucket:
+                bucket.add(name)
+                changed = True
+    return loaders
+
+
+def _name_loader_alias_bucket(value: ast.expr, loaders: _NameLoaders) -> set[str] | None:
+    if isinstance(value, ast.Name):
+        if value.id in loaders.pkgutil_names:
+            return loaders.pkgutil_names
+        if value.id in loaders.runpy_names:
+            return loaders.runpy_names
+        if value.id in loaders.zipimport_names:
+            return loaders.zipimport_names
+        if value.id in loaders.mock_module_names:
+            return loaders.mock_module_names
+        if value.id in loaders.pkgutil_funcs:
+            return loaders.pkgutil_funcs
+        if value.id in loaders.pkgutil_path_funcs:
+            return loaders.pkgutil_path_funcs
+        if value.id in loaders.runpy_funcs:
+            return loaders.runpy_funcs
+        if value.id in loaders.zipimport_funcs:
+            return loaders.zipimport_funcs
+        if value.id in loaders.mock_patch_names:
+            return loaders.mock_patch_names
+        return None
+    if _is_mock_module_expr(value, loaders):
+        return loaders.mock_module_names
+    if (
+        isinstance(value, ast.Attribute)
+        and value.attr == "patch"
+        and _is_mock_module_expr(value.value, loaders)
+    ):
+        return loaders.mock_patch_names
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        if value.value.id in loaders.pkgutil_names and value.attr in _PKGUTIL_NAME_FUNCS:
+            return loaders.pkgutil_funcs
+        if value.value.id in loaders.pkgutil_names and value.attr in _PKGUTIL_PATH_FUNCS:
+            return loaders.pkgutil_path_funcs
+        if value.value.id in loaders.runpy_names:
+            return loaders.runpy_funcs
+        if value.value.id in loaders.zipimport_names:
+            return loaders.zipimport_funcs
+    return None
+
+
+def _is_mock_module_expr(node: ast.expr, loaders: _NameLoaders) -> bool:
+    if isinstance(node, ast.Name) and node.id in loaders.mock_module_names:
+        return True
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "mock"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in loaders.unittest_names
+    )
+
+
+def _name_loader_call_kind(func: ast.expr, loaders: _NameLoaders) -> str | None:
+    if isinstance(func, ast.Name):
+        if func.id in loaders.pkgutil_path_funcs:
+            return "pkgutil_path"
+        if func.id in loaders.pkgutil_funcs:
+            return "name"
+        if func.id in loaders.runpy_funcs or func.id in loaders.zipimport_funcs:
+            return "name"
+        if func.id in loaders.mock_patch_names:
+            return "name"
+        return None
+    if not isinstance(func, ast.Attribute):
+        return None
+    if isinstance(func.value, ast.Name) and func.value.id in loaders.pkgutil_names:
+        if func.attr in _PKGUTIL_PATH_FUNCS:
+            return "pkgutil_path"
+        if func.attr in _PKGUTIL_NAME_FUNCS:
+            return "name"
+    if isinstance(func.value, ast.Name) and func.value.id in loaders.runpy_names:
+        return "name"
+    if isinstance(func.value, ast.Name) and func.value.id in loaders.zipimport_names:
+        return "name"
+    if func.attr == "patch" and _is_mock_module_expr(func.value, loaders):
+        return "name"
+    if (
+        func.attr in _MOCK_PATCH_ATTRS
+        and isinstance(func.value, ast.Name)
+        and func.value.id in loaders.mock_patch_names
+    ):
+        return "name"
+    if (
+        func.attr in _MOCK_PATCH_ATTRS
+        and isinstance(func.value, ast.Attribute)
+        and func.value.attr == "patch"
+        and _is_mock_module_expr(func.value.value, loaders)
+    ):
+        return "name"
+    return None
+
+
+def _name_loader_target_is_safe(
+    node: ast.Call,
+    kind: str,
+    component_names: set[str],
+) -> bool:
+    target = _name_loader_target_arg(node, kind)
+    if kind == "pkgutil_path" and target is None:
+        return True
+    if target is None:
+        return False
+    if isinstance(target, ast.Constant) and isinstance(target.value, str) and target.value:
+        return _literal_loader_target_is_safe(target.value, component_names)
+    return False
+
+
+def _name_loader_target_arg(node: ast.Call, kind: str) -> ast.expr | None:
+    keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+    if kind == "pkgutil_path":
+        if node.args:
+            return node.args[0]
+        return keywords.get("path")
+    if node.args:
+        return node.args[0]
+    for key in ("name", "fullname", "mod_name", "path_name", "target", "archive"):
+        if key in keywords:
+            return keywords[key]
+    return None
+
+
+def _literal_loader_target_is_safe(value: str, component_names: set[str]) -> bool:
+    dotted = normalize_module(value)
+    first = dotted.split(".", maxsplit=1)[0]
+    if first in component_names or first == "components" or dotted == "components":
+        return False
+    path = value.replace("\\", "/")
+    parts = [part for part in path.split("/") if part and part != "."]
+    return "components" not in parts
+
+
+def iter_python_string_literals(path: Path) -> tuple[tuple[str, int], ...]:
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, SyntaxError):
+        return ()
+    found: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.append((node.value, getattr(node, "lineno", 0)))
+    return tuple(found)
 
 
 def iter_all_python_files(files: tuple[Path, ...]) -> tuple[Path, ...]:
