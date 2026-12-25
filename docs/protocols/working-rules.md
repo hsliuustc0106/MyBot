@@ -28,4 +28,4 @@
 
 - Python ≥ 3.12，使用 uv 工作区。
 - Node ≥ 24.22.3。
-- 新 Python 代码使用 pyright `strict`，见 [ADR-0006](../adr/0006-pyright-strict.md)。
+- 新 Python 代码暂用 pyright `strict`，见 [ADR-0006](../adr/0006-pyright-strict.md)。该 ADR 状态为**提议**，待仓库所有者在 pyright 与 mypy 之间作出决定。

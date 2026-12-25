@@ -1,6 +1,6 @@
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 REQUIRED_FILES: tuple[str, ...] = (
     "README.md",
@@ -28,15 +28,17 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/adr/0006-pyright-strict.md",
     "docs/features/_template/README.md",
     "docs/features/_template/feature.md",
+    "tools/ci/tests/test_repo_skeleton.py",
 )
 
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "components/",
     "contracts/",
     "tools/archgate/",
-    "tools/ci/",
     "testing/catalog/",
 )
+
+ALLOWED_TOOLS_CI_CHILD = "tests"
 
 
 def test_required_files_exist() -> None:
@@ -51,6 +53,14 @@ def test_pr1_does_not_create_later_slice_trees() -> None:
         if (ROOT / prefix.rstrip("/")).exists()
     ]
     assert present == []
+
+    ci_root = ROOT / "tools" / "ci"
+    unexpected = sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in ci_root.iterdir()
+        if path.name != ALLOWED_TOOLS_CI_CHILD
+    )
+    assert unexpected == []
 
 
 def test_agents_md_is_at_most_one_page() -> None:

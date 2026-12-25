@@ -7,7 +7,7 @@
 3. 安装 Python ≥ 3.12 与 uv。Node ≥ 24.22.3 在接入 DSH 之前不是本机 Python 检查的前置条件，但版本以 `.node-version` 为准。
 
 ```bash
-uv sync --group dev
+uv sync --frozen --group dev
 ```
 
 ## 开发流程

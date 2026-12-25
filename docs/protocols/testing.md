@@ -10,10 +10,12 @@
 
 用例注册表与 `tools/ci/lane.py` 属于 S0 的后续 PR，本阶段不创建。
 
+仓库级测试放在 `tools/ci/tests/`，不放在仓库根目录的 `tests/`。组件测试必须位于该组件 `tests.roots` 声明的路径下，见 [archgate.md](archgate.md)。
+
 ## 本机与 CI（PR 1）
 
 ```bash
-uv sync --group dev
+uv sync --frozen --group dev
 uv run ruff check
 uv run pyright
 uv run pytest

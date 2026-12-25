@@ -12,12 +12,12 @@ PR 1 只落地根文件与文档骨架。`components/*`、契约内容、archgat
 
 - Python ≥ 3.12，依赖与虚拟环境由 [uv](https://docs.astral.sh/uv/) 管理
 - Node ≥ 24.22.3（见 `.node-version`；DSH 的 `engines` 要求，S3 起使用）
-- 类型检查：pyright（对新代码 `strict`）
+- 类型检查：暂用 pyright（对新代码 `strict`）；最终选型见提议中的 ADR-0006
 
 ## 本机检查
 
 ```bash
-uv sync --group dev
+uv sync --frozen --group dev
 uv run ruff check
 uv run pyright
 uv run pytest
