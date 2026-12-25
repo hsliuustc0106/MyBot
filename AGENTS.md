@@ -6,7 +6,7 @@
 
 - 跟踪 issue 把工作拆成切片（S0、S1、…）。一次只做一个切片里的一个 PR。
 - 先读跟踪 issue 与当前切片 issue，它们是规格。未列入本 PR 范围的目录与实现不要提前创建。
-- S0 的 PR 1 不创建 `components/*`、契约内容、archgate 代码、用例注册表或完整 CI。仓库级测试放在 `tools/ci/tests/`。
+- S0 按切片 issue 推进。一次只做当前 PR 的范围。仓库级测试与闸门脚本放在 `tools/ci/`。
 
 ## 门禁
 
@@ -25,4 +25,4 @@
 - 不要求人类 approval。MyBot 代理仅在 PR 最新 head SHA 同时满足以下条件时 squash merge：必过 GitHub Actions 全绿、独立评审代理无阻塞、独立 QA 代理 PASS。三项必须属于同一 head SHA；新推送后旧结果全部作废并须重跑。详见 [ADR-0007](docs/adr/0007-automated-merge-policy.md)。
 - 该规则适用于每一个 PR，包括改动闸门自身的 PR（工作流、archgate、分支保护、ADR-0007）。改门禁的 PR 在评审给出无阻塞之前，须按 AG-09 清单逐项核对。任一条件失败则阻止合并，并在新提交中修复后重跑闸门。
 - 合并由 MyBot 代理执行。评审与 QA 在开发频道发布带完整 40 位 head SHA 的裁决。合并前核对 CI 与两项裁决的 SHA，发一条 PR 审计评论，再以钉住的 expected head SHA squash merge。SHA 缺失或不一致则不合并。
-- 防篡改见 ADR-0007：`repo-guard` 用 `main` 上的闸门检查 PR 代码。削弱门禁的变更不自动合并。`repo-guard` 进入 `main` 之前，触及保护路径的 PR 由所有者手动合并。
+- 防篡改见 ADR-0007：`repo-guard` 用 `main` 上的闸门检查 PR 代码。削弱门禁的变更不自动合并。fork PR 上 `repo-guard` 失败关闭。`repo-guard` 进入 `main` 之前，触及保护路径的 PR 由所有者手动合并。

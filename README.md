@@ -6,7 +6,7 @@ MyBot 是个人 Agent 产品的新代码库。阶段一目标：在一台 Mac �
 
 ## 当前状态
 
-PR 1 只落地根文件与文档骨架。`components/*`、契约内容、archgate 实现、用例注册表和完整 CI 由后续 PR 引入。
+当前已有根文件、文档骨架、最小 `pr.yml`，以及按 ADR-0007 实现的可信检查 `repo-guard`。`components/*`、契约内容、archgate 实现、用例注册表和完整 CI 由后续 PR 引入。
 
 ## 工具链
 
@@ -23,7 +23,7 @@ uv run pyright
 uv run pytest
 ```
 
-拉取请求上的 `.github/workflows/pr.yml` 会跑同样三项检查。完整 L0 门禁（archgate、注册表、密钥扫描）在 S0 的后续 PR 中补齐。
+拉取请求上的 `.github/workflows/pr.yml` 会跑同样三项检查。`.github/workflows/repo-guard.yml` 用 `main` 上的闸门检查 PR 代码。完整 L0 门禁（archgate、注册表、密钥扫描）在 S0 的后续 PR 中补齐。
 
 ## 文档
 

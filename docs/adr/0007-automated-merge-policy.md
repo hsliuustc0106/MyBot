@@ -32,27 +32,39 @@
 
 - 必须通过拉取请求合入。
 - 禁止直接推送、force-push 与删除分支。
-- 必过状态检查必须通过，且分支必须与 `main` 保持最新。
+- 必过状态检查必须通过，且分支必须与 `main` 保持最新。必过检查名包括 `ruff, pyright, pytest` 与 `repo-guard`。
+- 要求线性历史。
+- 禁止绕过上述保护设置。
 - 要求的 approval 数为 0。
 
 ### 仓库合并设置
 
-- 允许 squash merge。
-- 允许 auto-merge。
+- 只允许 squash merge。禁止 merge commit 与 rebase merge。所有者合并时一律 squash & merge。
+- 不使用 GitHub auto-merge。合并由 MyBot 代理执行。
 - 合并后删除 head 分支。
 
 ### 防篡改
 
-自动合并必须能抵抗 PR 恶意改工作流或测试来作弊。本节只定政策；`repo-guard` 的实现放在下一个 PR。
+自动合并必须能抵抗 PR 恶意改工作流或测试来作弊。实现见 `.github/workflows/repo-guard.yml` 与 `tools/ci/`。
 
 #### 可信闸门
 
-- 增加由 `pull_request_target` 触发的 `repo-guard` 工作流。
-- 它从 **`main`（base）** 检出闸门脚本与测试，再对 **PR head 的代码**运行这些来自 `main` 的检查。
+- `repo-guard` 由 `pull_request_target` 触发，事件类型为 `opened`、`synchronize`、`reopened`、`ready_for_review`，且仅针对 `main`。
+- 它把 **base（`main`）** 检出到 `trusted/`，把 **PR head** 检出到 `pr/`。闸门脚本与测试只从 `trusted/` 运行。
+- 两次检出都设置 `persist-credentials: false`。
 - 权限仅为 `contents: read`，不注入任何密钥。
-- 绝不在提升权限下执行 PR 修改过的工作流或闸门代码。
-- `repo-guard` 的检查是必过状态检查。
+- 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
+- 绝不执行 PR 修改过的工作流或闸门代码。削弱检测脚本以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动，对 `pr/` 做比较，并用 `main` 的 pytest 套件检查 PR 树（测试通过 `MYBOT_REPO_ROOT` 读取 PR 文件）。
+- `repo-guard` 的检查名是必过状态检查。
+- 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
 - PR 对测试或工作流的修改，只在合并之后才生效。
+- 本工作流文件进入 `main` 之前，`pull_request_target` 不会用 PR 里的新工作流检查该 PR 自身。
+
+#### Fork 拉取请求
+
+采用失败关闭：若 `head.repo` 不是本仓库，`repo-guard` 不检出、不执行 fork 代码，作业直接失败，交仓库所有者处理。
+
+原因：`repo-guard` 必须对 PR 代码运行 pytest，这会执行 PR 代码。在 `pull_request_target` 下对 fork 执行代码不安全，即使权限只读、不注入密钥。同仓 PR 仍跑上述只读检查。
 
 #### 保护路径
 
@@ -87,8 +99,8 @@
 
 #### 引导期
 
-- 在 `repo-guard` 合并进 `main` 之前，凡触及保护路径的 PR（包括本 PR #3）都须由所有者手动合并。
-- `repo-guard` 从 S0 的 PR 4 提前，作为下一个 PR。
+- 在 `repo-guard` 合并进 `main` 之前，凡触及保护路径的 PR 都须由所有者手动合并。
+- 实现 `repo-guard` 的 PR 自身触及保护路径，且 `main` 上尚无该工作流，因此仍由所有者手动合并。
 
 ## 后果
 
@@ -96,7 +108,7 @@
 - 改门禁的 PR 同样走这三道闸，不能靠改规则给自己放行；评审须对照 AG-09 清单逐项核对。
 - 三项条件必须属于同一 head SHA；新推送后旧结果全部作废。
 - 评审与 QA 裁决以开发频道消息为准，合并前由 MyBot 代理核对 SHA，并在 PR 上留下一条审计评论。
-- 防篡改依赖来自 `main` 的 `repo-guard`；在它落地前，触及保护路径的 PR 由所有者手动合并。
+- 防篡改依赖来自 `main` 的 `repo-guard`。fork PR 失败关闭。在它落地前，触及保护路径的 PR 由所有者手动合并。
 - 失败后只通过新提交重跑，不在失败的 head 上合并。
 
 ## 备选

@@ -1,6 +1,9 @@
+import os
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+_DEFAULT_ROOT = Path(__file__).resolve().parents[3]
+_ENV_ROOT = os.environ.get("MYBOT_REPO_ROOT")
+ROOT = Path(_ENV_ROOT).resolve() if _ENV_ROOT else _DEFAULT_ROOT
 
 REQUIRED_FILES: tuple[str, ...] = (
     "README.md",
@@ -14,6 +17,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "pyproject.toml",
     "uv.lock",
     ".github/workflows/pr.yml",
+    ".github/workflows/repo-guard.yml",
     "docs/protocols/README.md",
     "docs/protocols/working-rules.md",
     "docs/protocols/testing.md",
@@ -30,7 +34,12 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/adr/README.md",
     "docs/features/_template/README.md",
     "docs/features/_template/feature.md",
+    "tools/ci/__init__.py",
+    "tools/ci/weaken.py",
+    "tools/ci/repo_guard.py",
     "tools/ci/tests/test_repo_skeleton.py",
+    "tools/ci/tests/test_weaken.py",
+    "tools/ci/tests/test_repo_guard.py",
 )
 
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
@@ -40,29 +49,19 @@ FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "testing/catalog/",
 )
 
-ALLOWED_TOOLS_CI_CHILD = "tests"
-
 
 def test_required_files_exist() -> None:
     missing = [name for name in REQUIRED_FILES if not (ROOT / name).is_file()]
     assert missing == []
 
 
-def test_pr1_does_not_create_later_slice_trees() -> None:
+def test_later_slice_trees_are_absent() -> None:
     present = [
         prefix
         for prefix in FORBIDDEN_PREFIXES
         if (ROOT / prefix.rstrip("/")).exists()
     ]
     assert present == []
-
-    ci_root = ROOT / "tools" / "ci"
-    unexpected = sorted(
-        path.relative_to(ROOT).as_posix()
-        for path in ci_root.iterdir()
-        if path.name != ALLOWED_TOOLS_CI_CHILD
-    )
-    assert unexpected == []
 
 
 def test_agents_md_is_at_most_one_page() -> None:
