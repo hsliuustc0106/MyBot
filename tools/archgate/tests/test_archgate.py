@@ -26,6 +26,9 @@ POSITIVE_FIXTURES: tuple[str, ...] = (
     "ag02_positive_jsonschema_arg",
     "ag02_positive_return_public_api",
     "ag02_positive_list_public_api",
+    "ag02_positive_print_json",
+    "ag02_positive_return_json",
+    "ag02_positive_inspect_getfile_os",
     "ag03_positive",
     "ag04_positive",
     "ag05_positive",
@@ -126,6 +129,18 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_import_submodule", "AG-02"),
     ("ag02_negative_vars_components", "AG-02"),
     ("ag02_negative_vars_components_get", "AG-02"),
+    ("ag02_negative_sys_alias_modules", "AG-02"),
+    ("ag02_negative_passthrough_module", "AG-02"),
+    ("ag02_negative_varargs_module", "AG-02"),
+    ("ag02_negative_closure_module", "AG-02"),
+    ("ag02_negative_builtins_subscript", "AG-02"),
+    ("ag02_negative_from_builtins_exec", "AG-02"),
+    ("ag02_negative_from_builtins_eval", "AG-02"),
+    ("ag02_negative_builtins_alias_import", "AG-02"),
+    ("ag02_negative_globals_lookup", "AG-02"),
+    ("ag02_negative_locals_lookup", "AG-02"),
+    ("ag02_negative_vars_noarg", "AG-02"),
+    ("ag02_negative_global_assign", "AG-02"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -176,74 +191,38 @@ def test_negative_fixture_is_rejected(name: str, rule_id: str, tmp_path: Path) -
     assert rule_id in completed.stdout
 
 
-_MATERIALIZED_SOURCES: dict[str, tuple[str, str]] = {
-    "ag02_negative_syntax_error": ("components/alpha/api.py", "def broken(\n"),
-    "ag03_negative_bad_pyproject": (
-        "components/alpha/pyproject.toml",
-        "[[[not valid toml\n",
-    ),
-    "ag02_negative_star_import": ("components/alpha/api.py", "from beta import *\n"),
-    "ag02_negative_components_star": (
-        "components/alpha/api.py",
-        "import components.beta\nfrom components import *\n\nVALUE = beta.internal\n",
-    ),
-    "ag02_negative_lambda_arg": (
-        "components/alpha/api.py",
-        "import beta\n\nf = lambda m: m.internal\nVALUE = f(beta)\n",
-    ),
-    "ag02_negative_builtins_getattr": (
-        "components/alpha/api.py",
-        'VALUE = getattr(__builtins__, "__import__")("beta.internal")\n',
-    ),
-    "ag02_positive_lambda_shadow": (
-        "components/alpha/api.py",
-        "import beta\n\nload = lambda beta: beta.internal\n"
-        'VALUE = load(type("X", (), {"internal": 1})())\n',
-    ),
-    "ag02_positive_local_shadow": (
-        "components/alpha/api.py",
-        "import beta\n\n\ndef read() -> int:\n"
-        '    beta = type("X", (), {"internal": 1})()\n'
-        "    return beta.internal\n\n"
-        "class Holder:\n"
-        '    beta = type("X", (), {"internal": 2})()\n'
-        "    value = beta.internal\n",
-    ),
-    "ag02_negative_paren_binding": (
-        "components/alpha/api.py",
-        "import beta\n\nb = (beta)\nVALUE = b.internal\n",
-    ),
-    "ag02_negative_unpack_import": (
-        "components/alpha/api.py",
-        'b, = (__import__("beta"),)\nVALUE = b.internal\n',
-    ),
-    "ag02_negative_walrus_import": (
-        "components/alpha/api.py",
-        'if (b := __import__("beta")):\n    VALUE = b.internal\n',
-    ),
-    "ag02_negative_from_components_unpack": (
-        "components/alpha/api.py",
-        "from components import beta\n\nx, = (beta,)\nVALUE = x.internal\n",
-    ),
-    "ag02_negative_from_components_walrus": (
-        "components/alpha/api.py",
-        "from components import beta\n\nif (x := beta):\n    VALUE = x.internal\n",
-    ),
-}
+def _fixture_sources(root: Path) -> tuple[Path, ...]:
+    return tuple(sorted(path for path in root.rglob("*.fixture") if path.is_file()))
 
 
 def _materialize_fixture(name: str, tmp_path: Path) -> Path:
     source = FIXTURES / name
-    override = _MATERIALIZED_SOURCES.get(name)
-    if override is None:
+    fixture_files = _fixture_sources(source)
+    if not fixture_files:
         return source
     root = tmp_path / name
     shutil.copytree(source, root)
-    relative, content = override
-    target = root / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    for fixture_file in fixture_files:
+        relative = fixture_file.relative_to(source)
+        target = root / relative.with_suffix("")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(fixture_file.read_text(encoding="utf-8"), encoding="utf-8")
     return root
+
+
+def _negative_fixture_dirs() -> tuple[Path, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in FIXTURES.iterdir()
+            if path.is_dir() and path.name.startswith("ag") and "_negative" in path.name
+        )
+    )
+
+
+def _rule_id_for_fixture(name: str) -> str:
+    prefix = name.split("_", maxsplit=1)[0]
+    return f"AG-{prefix[2:]}"
 
 
 def test_ag04_select_is_not_a_write() -> None:
@@ -317,3 +296,34 @@ def test_ag06_does_not_skip_unknown_negative_prefix(tmp_path: Path) -> None:
     result = check_repo(tmp_path)
     assert not result.ok
     assert any(violation.rule_id == "AG-06" for violation in result.violations)
+
+
+def test_every_negative_fixture_dir_is_rejected(tmp_path: Path) -> None:
+    dirs = _negative_fixture_dirs()
+    assert dirs
+    for fixture_dir in dirs:
+        rule_id = _rule_id_for_fixture(fixture_dir.name)
+        root = _materialize_fixture(fixture_dir.name, tmp_path)
+        result = check_repo(root)
+        assert not result.ok, fixture_dir.name
+        assert any(violation.rule_id == rule_id for violation in result.violations), (
+            fixture_dir.name
+        )
+        completed = run_archgate(root)
+        assert completed.returncode != 0, fixture_dir.name
+        assert rule_id in completed.stdout, fixture_dir.name
+
+
+def test_negative_fixture_dirs_commit_violation_source() -> None:
+    missing: list[str] = []
+    for fixture_dir in _negative_fixture_dirs():
+        fixture_files = _fixture_sources(fixture_dir)
+        if fixture_files:
+            empty = [path.name for path in fixture_files if not path.read_text(encoding="utf-8")]
+            if empty:
+                missing.append(f"{fixture_dir.name}: empty {', '.join(empty)}")
+            continue
+        result = check_repo(fixture_dir)
+        if result.ok:
+            missing.append(fixture_dir.name)
+    assert missing == []

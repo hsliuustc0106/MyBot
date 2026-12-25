@@ -39,3 +39,6 @@ jobs:
 
       - name: Archgate
         run: uv run python -m tools.archgate
+
+      - name: Ruff format
+        run: uv run ruff format --check

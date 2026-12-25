@@ -1,15 +1,11 @@
 from types import SimpleNamespace
 
-from components import beta
-
-
-def remember(x):
-    return x
+import beta
 
 
 def use_local(x):
     return x.internal
 
 
-a = remember(beta)
+VALUE = beta.api
 b = use_local(SimpleNamespace(internal=42))
