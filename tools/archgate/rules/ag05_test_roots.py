@@ -43,9 +43,7 @@ def check_ag05(context: RepoContext) -> list[Violation]:
                 Violation(
                     rule_id="AG-05",
                     path=relative,
-                    message=(
-                        f"组件测试必须位于 {owner.manifest.name} 的 tests.roots 下"
-                    ),
+                    message=(f"组件测试必须位于 {owner.manifest.name} 的 tests.roots 下"),
                 )
             )
             continue

@@ -109,6 +109,8 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
                 refs.append(dynamic)
     refs.extend(_value_leak_refs(tree, bindings))
     refs.extend(_package_attribute_refs(tree, bindings, refs, root))
+    refs.extend(_sensitive_leak_refs(tree, bindings, refs, root))
+    refs.extend(_operator_access_refs(tree, bindings))
     return ParseResult(refs=tuple(refs))
 
 
@@ -270,8 +272,7 @@ def _getattr_dynamic_kind(node: ast.expr, bindings: _Bindings) -> str | None:
         return None
     if len(node.args) < 2:
         if node.args and (
-            _is_importlib_expr(node.args[0], bindings)
-            or _is_builtins_expr(node.args[0], bindings)
+            _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(node.args[0], bindings)
         ):
             return "unresolved"
         return None
@@ -493,9 +494,7 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
     if isinstance(node, ast.Name) and node.id in bindings.mapping_names:
         return True
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-        return _is_importlib_expr(node.value, bindings) or _is_builtins_expr(
-            node.value, bindings
-        )
+        return _is_importlib_expr(node.value, bindings) or _is_builtins_expr(node.value, bindings)
     if not isinstance(node, ast.Call):
         return False
     func = node.func
@@ -504,9 +503,7 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
         return True
     if name != "vars" or not node.args:
         return False
-    return _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(
-        node.args[0], bindings
-    )
+    return _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(node.args[0], bindings)
 
 
 def normalize_module(module: str) -> str:
@@ -575,9 +572,7 @@ def _package_attribute_refs(
                 )
             )
         elif (
-            isinstance(node, ast.Call)
-            and _is_getattr_call(node, bindings)
-            and len(node.args) >= 2
+            isinstance(node, ast.Call) and _is_getattr_call(node, bindings) and len(node.args) >= 2
         ):
             module = _resolve_expr_module(node.args[0], packages, bindings)
             if module is None:
@@ -689,9 +684,7 @@ def _copied_package_bindings(
             value = node.value
             if value is None:
                 continue
-            copied.extend(
-                _bindings_from_target([node.target], value, packages, bindings)
-            )
+            copied.extend(_bindings_from_target([node.target], value, packages, bindings))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             copied.extend(_call_arg_bindings(tree, node, packages, bindings))
         elif isinstance(node, ast.ClassDef):
@@ -1039,6 +1032,268 @@ def _join_module(parent: str, attr: str) -> str:
     if parent == "components":
         return attr
     return f"{parent}.{attr}"
+
+
+def _sensitive_leak_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    refs: list[ImportRef],
+    root: Path,
+) -> list[ImportRef]:
+    packages = _package_bindings(tree, bindings, refs, root)
+    sys_modules_names, sys_names, imported_modules_names = _sys_modules_names(tree)
+    parents = _parent_map(tree)
+    leaked: list[ImportRef] = []
+    seen: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.expr):
+            continue
+        if not _is_sensitive_expr(node, packages, bindings, sys_modules_names, sys_names):
+            continue
+        parent = parents.get(node)
+        if _allowed_sensitive_use(
+            node,
+            parent,
+            parents,
+            bindings,
+            sys_modules_names,
+            sys_names,
+            imported_modules_names,
+        ):
+            continue
+        marker = id(node)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        leaked.append(
+            ImportRef(
+                module="",
+                names=(),
+                lineno=getattr(node, "lineno", 0),
+                dynamic=True,
+                unresolved_dynamic=True,
+            )
+        )
+    return leaked
+
+
+def _is_sensitive_expr(
+    node: ast.expr,
+    packages: dict[str, str],
+    bindings: _Bindings,
+    sys_modules_names: set[str],
+    sys_names: set[str],
+) -> bool:
+    if isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load):
+            return False
+        if node.id in packages or node.id in sys_modules_names:
+            return True
+        if node.id in bindings.importlib_names or node.id in bindings.builtins_names:
+            return True
+        return node.id in bindings.dynamic_names or node.id in bindings.tainted_names
+    if isinstance(node, ast.Attribute):
+        if node.attr in _DYNAMIC_FUNCS or node.attr == "__call__":
+            return _is_dynamic_func_value(node, bindings) or node.attr in _DYNAMIC_FUNCS
+        if _is_sys_modules_attr(node, sys_names):
+            return True
+        resolved = _resolve_expr_module(node, packages, bindings)
+        return resolved is not None and _is_tracked_module(resolved)
+    if isinstance(node, ast.Call):
+        if _callee_kind(node.func, bindings) is not None:
+            return True
+        resolved = _resolve_expr_module(node, packages, bindings)
+        return resolved is not None and _is_tracked_module(resolved)
+    if isinstance(node, ast.Subscript):
+        resolved = _sys_modules_lookup(node, packages)
+        return resolved is not None and _is_tracked_module(resolved)
+    return False
+
+
+def _is_tracked_module(module: str) -> bool:
+    return module == "components" or top_level_module(module) not in sys.stdlib_module_names
+
+
+def _allowed_sensitive_use(
+    node: ast.expr,
+    parent: ast.AST | None,
+    parents: dict[ast.AST, ast.AST],
+    bindings: _Bindings,
+    sys_modules_names: set[str],
+    sys_names: set[str],
+    imported_modules_names: set[str],
+) -> bool:
+    if parent is None or isinstance(parent, ast.Expr):
+        return True
+    if isinstance(parent, ast.Attribute) and parent.value is node:
+        return True
+    if isinstance(parent, ast.Call) and parent.func is node:
+        return True
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        return all(isinstance(target, ast.Name) for target in parent.targets)
+    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+        return isinstance(parent.target, ast.Name)
+    if isinstance(parent, ast.NamedExpr) and parent.value is node:
+        return True
+    if isinstance(parent, ast.Subscript) and parent.value is node:
+        return _is_handled_sys_modules_access(node, parent.slice, imported_modules_names, sys_names)
+    if isinstance(parent, ast.Call) and node in parent.args:
+        return _handled_call_argument(parent, node, bindings)
+    if isinstance(parent, ast.keyword):
+        call = parents.get(parent)
+        return isinstance(call, ast.Call) and _handled_keyword_argument(call, parent, bindings)
+    return False
+
+
+def _handled_call_argument(call: ast.Call, node: ast.expr, bindings: _Bindings) -> bool:
+    if not call.args or call.args[0] is not node:
+        return False
+    if _is_getattr_call(call, bindings):
+        return True
+    return isinstance(call.func, ast.Name) and call.func.id == "vars"
+
+
+def _handled_keyword_argument(
+    call: ast.Call,
+    keyword: ast.keyword,
+    bindings: _Bindings,
+) -> bool:
+    if keyword.arg != "package":
+        return False
+    return _callee_kind(call.func, bindings) is not None
+
+
+def _is_handled_sys_modules_access(
+    node: ast.expr,
+    key: ast.expr,
+    imported_modules_names: set[str],
+    sys_names: set[str],
+) -> bool:
+    if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+        return False
+    if isinstance(node, ast.Name) and node.id in imported_modules_names:
+        return True
+    return _is_sys_modules_attr(node, sys_names)
+
+
+def _is_sys_modules_attr(node: ast.expr, sys_names: set[str]) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "modules"
+        and isinstance(node.value, ast.Name)
+        and (node.value.id in sys_names or node.value.id == "sys")
+    )
+
+
+def _sys_modules_names(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
+    sys_names = {"sys"}
+    imported_modules_names: set[str] = set()
+    modules_names: set[str] = set()
+    assignments: list[tuple[str, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+            for alias in node.names:
+                if alias.name == "modules":
+                    bound = alias.asname or alias.name
+                    imported_modules_names.add(bound)
+                    modules_names.add(bound)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.append((target.id, node.value))
+        elif (
+            isinstance(node, ast.AnnAssign | ast.NamedExpr)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            assignments.append((node.target.id, node.value))
+    changed = True
+    while changed:
+        changed = False
+        for name, value in assignments:
+            if name in modules_names:
+                continue
+            if (isinstance(value, ast.Name) and value.id in modules_names) or _is_sys_modules_attr(
+                value, sys_names
+            ):
+                modules_names.add(name)
+                changed = True
+    return modules_names, sys_names, imported_modules_names
+
+
+def _operator_access_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
+    operator_names, attrgetter_names, methodcaller_names = _operator_names(tree)
+    refs: list[ImportRef] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not _is_operator_accessor(
+            node.func, operator_names, attrgetter_names, methodcaller_names
+        ):
+            continue
+        if _operator_call_touches_import(node, bindings):
+            refs.append(
+                ImportRef(
+                    module="",
+                    names=(),
+                    lineno=node.lineno,
+                    dynamic=True,
+                    unresolved_dynamic=True,
+                )
+            )
+    return refs
+
+
+def _operator_names(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
+    operator_names = {"operator"}
+    attrgetter_names = {"attrgetter"}
+    methodcaller_names = {"methodcaller"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "operator":
+                    operator_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "operator":
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if alias.name == "attrgetter":
+                    attrgetter_names.add(bound)
+                elif alias.name == "methodcaller":
+                    methodcaller_names.add(bound)
+    return operator_names, attrgetter_names, methodcaller_names
+
+
+def _is_operator_accessor(
+    node: ast.expr,
+    operator_names: set[str],
+    attrgetter_names: set[str],
+    methodcaller_names: set[str],
+) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in attrgetter_names or node.id in methodcaller_names
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in {"attrgetter", "methodcaller"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id in operator_names
+    )
+
+
+def _operator_call_touches_import(node: ast.Call, bindings: _Bindings) -> bool:
+    for arg in node.args:
+        if isinstance(arg, ast.Constant) and arg.value in _DYNAMIC_FUNCS:
+            return True
+        if _is_importlib_expr(arg, bindings) or _is_builtins_expr(arg, bindings):
+            return True
+        if isinstance(arg, ast.Name) and (
+            arg.id in bindings.dynamic_names or arg.id in bindings.tainted_names
+        ):
+            return True
+    return False
 
 
 def iter_all_python_files(files: tuple[Path, ...]) -> tuple[Path, ...]:

@@ -146,8 +146,7 @@ def iter_fixture_files(root: Path) -> tuple[Path, ...]:
         dirnames[:] = [
             name
             for name in dirnames
-            if name not in {"__pycache__", ".git"}
-            and name not in _AG06_NEGATIVE_FIXTURES
+            if name not in {"__pycache__", ".git"} and name not in _AG06_NEGATIVE_FIXTURES
         ]
         if current_path.name in _AG06_NEGATIVE_FIXTURES:
             dirnames[:] = []

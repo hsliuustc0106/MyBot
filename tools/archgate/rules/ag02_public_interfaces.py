@@ -20,15 +20,11 @@ def check_ag02(context: RepoContext) -> list[Violation]:
         relative = posix_relative(context.root, path)
         parsed = parse_python_imports(path, context.root)
         if parsed.error is not None:
-            violations.append(
-                Violation(rule_id="AG-02", path=relative, message=parsed.error)
-            )
+            violations.append(Violation(rule_id="AG-02", path=relative, message=parsed.error))
             continue
         source = _component_for_path(context, path)
         source_name = (
-            source.manifest.name
-            if source is not None and source.manifest is not None
-            else relative
+            source.manifest.name if source is not None and source.manifest is not None else relative
         )
         for ref in parsed.refs:
             violations.extend(
@@ -57,8 +53,7 @@ def _check_import(
                 rule_id="AG-02",
                 path=path,
                 message=(
-                    f"{source_name} 使用了无法静态解析的动态导入或相对导入"
-                    f"（第 {ref.lineno} 行）"
+                    f"{source_name} 使用了无法静态解析的动态导入或相对导入（第 {ref.lineno} 行）"
                 ),
             )
         ]

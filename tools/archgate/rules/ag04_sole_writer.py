@@ -13,9 +13,7 @@ from pathlib import Path
 from tools.archgate.models import Component, RepoContext, Violation
 from tools.archgate.paths import is_under, posix_relative
 
-_SQL_IDENT = (
-    r'(?:"(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)'
-)
+_SQL_IDENT = r'(?:"(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)'
 _SQL_TABLE = rf"(?:{_SQL_IDENT}\s*\.\s*)?({_SQL_IDENT})"
 _SQL_CONFLICT = r"(?:\s+OR\s+(?:REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?"
 _WRITE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -80,8 +78,7 @@ def check_ag04(context: RepoContext) -> list[Violation]:
                     rule_id="AG-04",
                     path=relative,
                     message=(
-                        f"{writer} 写入了状态 {state_name!r}，"
-                        f"唯一写者是 {declared.manifest.name}"
+                        f"{writer} 写入了状态 {state_name!r}，唯一写者是 {declared.manifest.name}"
                     ),
                 )
             )

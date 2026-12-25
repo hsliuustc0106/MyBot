@@ -58,9 +58,7 @@ def _actual_dependencies(
         relative = posix_relative(context.root, path)
         parsed = parse_python_imports(path, context.root)
         if parsed.error is not None:
-            violations.append(
-                Violation(rule_id="AG-03", path=relative, message=parsed.error)
-            )
+            violations.append(Violation(rule_id="AG-03", path=relative, message=parsed.error))
             continue
         for ref in parsed.refs:
             if ref.unresolved_dynamic:
@@ -82,9 +80,7 @@ def _actual_dependencies(
                 continue
             if top in component_names or top:
                 found.add(top)
-    declared, pyproject_error = _pyproject_dependencies(
-        component.directory / "pyproject.toml"
-    )
+    declared, pyproject_error = _pyproject_dependencies(component.directory / "pyproject.toml")
     if pyproject_error is not None:
         violations.append(
             Violation(
