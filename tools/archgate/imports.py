@@ -101,6 +101,7 @@ class _Bindings:
     mapping_names: set[str]
     builtins_mapping_names: set[str]
     getattr_names: set[str]
+    name_loaders: _NameLoaders | None = None
 
 
 def parse_python_imports(path: Path, root: Path) -> ParseResult:
@@ -175,10 +176,10 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     loaders = _collect_name_loaders(tree)
     refs.extend(_operator_access_refs(tree, bindings, packages, loaders))
     refs.extend(_partial_wrapper_refs(tree, bindings, packages, loaders))
-    refs.extend(_dynamic_code_refs(tree, bindings))
+    refs.extend(_dynamic_code_refs(tree, bindings, packages))
     refs.extend(_builtins_access_refs(tree, bindings))
     refs.extend(_module_mapping_value_refs(tree, bindings, refs, root, packages))
-    refs.extend(_name_loader_refs(tree, root, loaders))
+    refs.extend(_name_loader_refs(tree, root, loaders, path))
     refs.extend(_name_loader_handle_refs(tree, bindings, packages, loaders))
     refs.extend(_non_name_handle_assign_refs(tree, bindings, packages, loaders))
     return ParseResult(refs=tuple(refs))
@@ -357,6 +358,7 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
             and name != "getattr"
         ):
             bindings.tainted_names.add(name)
+    bindings.name_loaders = _collect_name_loaders(tree)
     return bindings
 
 
@@ -682,6 +684,8 @@ def _lookup_dynamic_kind(node: ast.expr, bindings: _Bindings) -> str | None:
     mapping, key = extracted
     if not _is_namespace_mapping(mapping, bindings):
         return None
+    if _is_loader_namespace_mapping(mapping, bindings):
+        return "unresolved"
     if isinstance(key, ast.Constant) and isinstance(key.value, str):
         if key.value in _DYNAMIC_FUNCS:
             return "dynamic"
@@ -718,7 +722,11 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
     ):
         return True
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-        return _is_importlib_expr(node.value, bindings) or _is_builtins_expr(node.value, bindings)
+        return (
+            _is_importlib_expr(node.value, bindings)
+            or _is_builtins_expr(node.value, bindings)
+            or _is_loader_module_mapping_source(node.value, bindings)
+        )
     if isinstance(node, ast.Attribute) and node.attr == "__builtins__":
         return True
     if not isinstance(node, ast.Call):
@@ -731,7 +739,44 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
         return True
     if name != "vars" or not node.args:
         return False
-    return _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(node.args[0], bindings)
+    if _is_importlib_expr(node.args[0], bindings) or _is_builtins_expr(node.args[0], bindings):
+        return True
+    return _is_loader_module_mapping_source(node.args[0], bindings)
+
+
+def _is_loader_module_mapping_source(node: ast.expr, bindings: _Bindings) -> bool:
+    loaders = bindings.name_loaders
+    if loaders is None:
+        return False
+    if isinstance(node, ast.Name):
+        return node.id in (
+            loaders.pkgutil_names
+            | loaders.runpy_names
+            | loaders.zipimport_names
+            | loaders.mock_module_names
+            | loaders.unittest_names
+            | loaders.pydoc_names
+            | loaders.resources_names
+            | loaders.pickle_names
+            | loaders.logging_config_names
+        )
+    return (
+        _is_resources_module_expr(node, loaders)
+        or _is_logging_config_expr(node, loaders)
+        or _is_mock_module_expr(node, loaders)
+    )
+
+
+def _is_loader_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_loader_module_mapping_source(node.value, bindings)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "vars"
+        and bool(node.args)
+        and _is_loader_module_mapping_source(node.args[0], bindings)
+    )
 
 
 def _loader_refs(
@@ -2348,16 +2393,23 @@ def _is_dangerous_callable(
 _DYNAMIC_CODE = frozenset({"eval", "exec", "compile", "help"})
 
 
-def _dynamic_code_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
+def _dynamic_code_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    packages: _PkgTable | None = None,
+) -> list[ImportRef]:
     refs: list[ImportRef] = []
-    code_names = _dynamic_code_names(tree)
+    code_names = _dynamic_code_names(tree, packages)
     for node in ast.walk(tree):
         import_hit = isinstance(node, ast.ImportFrom) and _imports_dynamic_code(node)
         call_hit = isinstance(node, ast.Call) and _is_dynamic_code_callee(
-            node.func, bindings, code_names
+            node.func, bindings, code_names, packages
         )
         name_hit = (
-            isinstance(node, ast.Name) and node.id in code_names and isinstance(node.ctx, ast.Load)
+            isinstance(node, ast.Name)
+            and node.id in code_names
+            and isinstance(node.ctx, ast.Load)
+            and not _dynamic_code_name_shadowed(node, packages)
         )
         if import_hit or call_hit or name_hit:
             refs.append(
@@ -2378,7 +2430,7 @@ def _imports_dynamic_code(node: ast.ImportFrom) -> bool:
     return any(alias.name == "*" or alias.name in _DYNAMIC_CODE for alias in node.names)
 
 
-def _dynamic_code_names(tree: ast.AST) -> set[str]:
+def _dynamic_code_names(tree: ast.AST, packages: _PkgTable | None = None) -> set[str]:
     names = set(_DYNAMIC_CODE)
     assignments: list[tuple[str, ast.expr]] = []
     for node in ast.walk(tree):
@@ -2406,6 +2458,8 @@ def _dynamic_code_names(tree: ast.AST) -> set[str]:
             if name in names:
                 continue
             if isinstance(value, ast.Name) and value.id in names:
+                if _dynamic_code_name_shadowed(value, packages):
+                    continue
                 names.add(name)
                 changed = True
     return names
@@ -2537,14 +2591,31 @@ def _is_builtins_mapping_get(node: ast.Call, bindings: _Bindings) -> bool:
     )
 
 
-def _is_dynamic_code_callee(node: ast.expr, bindings: _Bindings, code_names: set[str]) -> bool:
+def _is_dynamic_code_callee(
+    node: ast.expr,
+    bindings: _Bindings,
+    code_names: set[str],
+    packages: _PkgTable | None = None,
+) -> bool:
     if isinstance(node, ast.Name) and node.id in code_names:
-        return True
+        return not _dynamic_code_name_shadowed(node, packages)
     return (
         isinstance(node, ast.Attribute)
         and node.attr in _DYNAMIC_CODE
         and _is_builtins_expr(node.value, bindings)
     )
+
+
+def _dynamic_code_name_shadowed(node: ast.Name, packages: _PkgTable | None) -> bool:
+    if packages is None or node.id != "help":
+        return False
+    scope_id = packages.node_scope.get(id(node))
+    if scope_id is None:
+        return False
+    scope_node = packages.scope_nodes.get(scope_id)
+    if not isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return False
+    return packages.is_param_name(node, node.id) or packages.is_local_name(node, node.id)
 
 
 def _module_mapping_value_refs(
@@ -2653,16 +2724,19 @@ class _NameLoaders:
     logging_names: set[str]
     logging_config_names: set[str]
     logging_config_funcs: set[str]
+    dict_config_names: set[str]
 
 
 def _name_loader_refs(
     tree: ast.AST,
     root: Path,
     loaders: _NameLoaders | None = None,
+    path: Path | None = None,
 ) -> list[ImportRef]:
     if loaders is None:
         loaders = _collect_name_loaders(tree)
     component_names = set(_component_dir_bindings(root))
+    source_component = _source_component_name(path, root) if path is not None else None
     refs: list[ImportRef] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in {
@@ -2673,7 +2747,7 @@ def _name_loader_refs(
             if any(
                 alias.name == "*"
                 or alias.name in _PICKLE_FUNCS
-                or alias.name in _LOGGING_CONFIG_FUNCS
+                or alias.name in {"fileConfig", "listen"}
                 for alias in node.names
             ):
                 refs.append(_unresolved_ref(node.lineno))
@@ -2683,7 +2757,9 @@ def _name_loader_refs(
         kind = _name_loader_call_kind(node.func, loaders)
         if kind is None:
             continue
-        if kind == "unconditional" or not _name_loader_target_is_safe(node, kind, component_names):
+        if kind == "unconditional" or not _name_loader_target_is_safe(
+            node, kind, component_names, source_component
+        ):
             refs.append(
                 ImportRef(
                     module="",
@@ -2718,6 +2794,7 @@ def _collect_name_loaders(tree: ast.AST) -> _NameLoaders:
         logging_names=set(),
         logging_config_names=set(),
         logging_config_funcs=set(),
+        dict_config_names=set(),
     )
     assignments: list[tuple[str, ast.expr]] = []
     for node in ast.walk(tree):
@@ -2818,8 +2895,11 @@ def _collect_name_loaders(tree: ast.AST) -> _NameLoaders:
         elif isinstance(node, ast.ImportFrom) and node.module == _LOGGING_CONFIG:
             for alias in node.names:
                 if alias.name == "*":
-                    loaders.logging_config_funcs.update(_LOGGING_CONFIG_FUNCS)
-                elif alias.name in _LOGGING_CONFIG_FUNCS:
+                    loaders.logging_config_funcs.update({"fileConfig", "listen"})
+                    loaders.dict_config_names.add("dictConfig")
+                elif alias.name == "dictConfig":
+                    loaders.dict_config_names.add(alias.asname or alias.name)
+                elif alias.name in {"fileConfig", "listen"}:
                     loaders.logging_config_funcs.add(alias.asname or alias.name)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
@@ -2884,6 +2964,8 @@ def _name_loader_alias_bucket(value: ast.expr, loaders: _NameLoaders) -> set[str
             return loaders.logging_config_names
         if value.id in loaders.logging_config_funcs:
             return loaders.logging_config_funcs
+        if value.id in loaders.dict_config_names:
+            return loaders.dict_config_names
         return None
     if _is_mock_module_expr(value, loaders):
         return loaders.mock_module_names
@@ -2908,7 +2990,12 @@ def _name_loader_alias_bucket(value: ast.expr, loaders: _NameLoaders) -> set[str
             return loaders.resources_funcs
         if value.value.id in loaders.pickle_names and value.attr in _PICKLE_FUNCS:
             return loaders.pickle_funcs
-        if value.value.id in loaders.logging_config_names and value.attr in _LOGGING_CONFIG_FUNCS:
+        if value.value.id in loaders.logging_config_names and value.attr == "dictConfig":
+            return loaders.dict_config_names
+        if value.value.id in loaders.logging_config_names and value.attr in {
+            "fileConfig",
+            "listen",
+        }:
             return loaders.logging_config_funcs
     if _is_resources_module_expr(value, loaders):
         return loaders.resources_names
@@ -2922,7 +3009,13 @@ def _name_loader_alias_bucket(value: ast.expr, loaders: _NameLoaders) -> set[str
         return loaders.logging_config_names
     if (
         isinstance(value, ast.Attribute)
-        and value.attr in _LOGGING_CONFIG_FUNCS
+        and value.attr == "dictConfig"
+        and _is_logging_config_expr(value.value, loaders)
+    ):
+        return loaders.dict_config_names
+    if (
+        isinstance(value, ast.Attribute)
+        and value.attr in {"fileConfig", "listen"}
         and _is_logging_config_expr(value.value, loaders)
     ):
         return loaders.logging_config_funcs
@@ -2972,9 +3065,15 @@ def _name_loader_call_kind(func: ast.expr, loaders: _NameLoaders) -> str | None:
             return "name"
         if func.id in loaders.mock_patch_names:
             return "name"
-        if func.id in loaders.pydoc_funcs or func.id in loaders.resources_funcs:
+        if func.id in loaders.pydoc_funcs:
             return "name"
-        if func.id in loaders.pickle_funcs or func.id in loaders.logging_config_funcs:
+        if func.id in loaders.resources_funcs:
+            return "resources"
+        if func.id in loaders.pickle_funcs:
+            return "unconditional"
+        if func.id in loaders.dict_config_names:
+            return "dict_config"
+        if func.id in loaders.logging_config_funcs:
             return "unconditional"
         return None
     if not isinstance(func, ast.Attribute):
@@ -3010,7 +3109,7 @@ def _name_loader_call_kind(func: ast.expr, loaders: _NameLoaders) -> str | None:
     ):
         return "name"
     if func.attr in _RESOURCES_FUNCS and _is_resources_module_expr(func.value, loaders):
-        return "name"
+        return "resources"
     if (
         isinstance(func.value, ast.Name)
         and func.value.id in loaders.pickle_names
@@ -3018,7 +3117,7 @@ def _name_loader_call_kind(func: ast.expr, loaders: _NameLoaders) -> str | None:
     ):
         return "unconditional"
     if func.attr in _LOGGING_CONFIG_FUNCS and _is_logging_config_expr(func.value, loaders):
-        return "unconditional"
+        return "dict_config" if func.attr == "dictConfig" else "unconditional"
     return None
 
 
@@ -3026,14 +3125,21 @@ def _name_loader_target_is_safe(
     node: ast.Call,
     kind: str,
     component_names: set[str],
+    source_component: str | None = None,
 ) -> bool:
+    if kind == "dict_config":
+        return _dict_config_call_is_safe(node, component_names, source_component)
     target = _name_loader_target_arg(node, kind)
     if kind == "pkgutil_path" and target is None:
         return True
     if target is None:
         return False
     if isinstance(target, ast.Constant) and isinstance(target.value, str) and target.value:
-        return _literal_loader_target_is_safe(target.value, component_names)
+        return _literal_loader_target_is_safe(
+            target.value,
+            component_names,
+            source_component if kind == "resources" else None,
+        )
     return False
 
 
@@ -3051,14 +3157,81 @@ def _name_loader_target_arg(node: ast.Call, kind: str) -> ast.expr | None:
     return None
 
 
-def _literal_loader_target_is_safe(value: str, component_names: set[str]) -> bool:
+def _literal_loader_target_is_safe(
+    value: str,
+    component_names: set[str],
+    source_component: str | None = None,
+) -> bool:
     dotted = normalize_module(_colon_name_to_dotted(value))
     first = dotted.split(".", maxsplit=1)[0]
-    if first in component_names or first == "components" or dotted == "components":
+    blocked_component = first in component_names or first == "components" or dotted == "components"
+    if blocked_component and (source_component is None or first != source_component):
         return False
     path = value.replace("\\", "/")
     parts = [part for part in path.split("/") if part and part != "."]
     return "components" not in parts
+
+
+def _source_component_name(path: Path, root: Path) -> str | None:
+    try:
+        relative = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return None
+    parts = relative.parts
+    if len(parts) >= 2 and parts[0] == "components":
+        return parts[1]
+    return None
+
+
+def _dict_config_call_is_safe(
+    node: ast.Call,
+    component_names: set[str],
+    source_component: str | None,
+) -> bool:
+    config: ast.expr | None = node.args[0] if node.args else None
+    if config is None:
+        for keyword in node.keywords:
+            if keyword.arg == "config":
+                config = keyword.value
+                break
+    if config is None:
+        return False
+    return _dict_config_value_is_safe(config, component_names, source_component)
+
+
+def _dict_config_value_is_safe(
+    node: ast.expr,
+    component_names: set[str],
+    source_component: str | None,
+) -> bool:
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            return _dict_config_string_is_safe(node.value, component_names, source_component)
+        return node.value is None or isinstance(node.value, (bool, int, float))
+    if isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values, strict=True):
+            if key is None or not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                return False
+            if key.value in {"()", "class"} or key.value.endswith("()"):
+                return False
+            if not _dict_config_value_is_safe(value, component_names, source_component):
+                return False
+        return True
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return all(
+            _dict_config_value_is_safe(elt, component_names, source_component) for elt in node.elts
+        )
+    return False
+
+
+def _dict_config_string_is_safe(
+    value: str,
+    component_names: set[str],
+    source_component: str | None,
+) -> bool:
+    if "()" in value or "." in value:
+        return False
+    return not (value in component_names and value != source_component)
 
 
 def _colon_name_to_dotted(value: str) -> str:
@@ -3114,6 +3287,13 @@ def _name_loader_handle_refs(
             )
         ):
             _fail(node)
+        if (
+            isinstance(node, ast.Attribute)
+            and _is_name_loader_module_handle(node.value, loaders, packages)
+            and not _allowed_loader_module_attr(node.value, node.attr, loaders)
+        ):
+            _fail(node)
+            continue
         if not isinstance(node, ast.expr):
             continue
         is_module = _is_name_loader_module_handle(node, loaders, packages)
@@ -3124,7 +3304,7 @@ def _name_loader_handle_refs(
             _fail(node)
             continue
         parent = parents.get(node)
-        if _allowed_name_loader_handle_use(node, parent, is_func):
+        if _allowed_name_loader_handle_use(node, parent, is_func, loaders):
             continue
         _fail(node)
     return refs
@@ -3134,11 +3314,14 @@ def _allowed_name_loader_handle_use(
     node: ast.expr,
     parent: ast.AST | None,
     is_func: bool,
+    loaders: _NameLoaders,
 ) -> bool:
     if parent is None or isinstance(parent, ast.Expr):
         return True
     if isinstance(parent, ast.Attribute) and parent.value is node:
-        return parent.attr != "__call__"
+        if parent.attr in {"__call__", "__dict__"}:
+            return False
+        return is_func or _allowed_loader_module_attr(node, parent.attr, loaders)
     if isinstance(parent, ast.Call) and parent.func is node:
         return is_func
     if isinstance(parent, ast.Assign) and parent.value is node:
@@ -3146,6 +3329,41 @@ def _allowed_name_loader_handle_use(
     if isinstance(parent, ast.AnnAssign) and parent.value is node:
         return isinstance(parent.target, ast.Name)
     return isinstance(parent, ast.NamedExpr) and parent.value is node
+
+
+def _allowed_loader_module_attr(
+    receiver: ast.expr,
+    attr: str,
+    loaders: _NameLoaders,
+) -> bool:
+    if attr in {"__dict__", "__call__"}:
+        return False
+    if isinstance(receiver, ast.Name):
+        if receiver.id in loaders.pkgutil_names:
+            return attr in (_PKGUTIL_NAME_FUNCS | _PKGUTIL_PATH_FUNCS)
+        if receiver.id in loaders.runpy_names:
+            return attr in {"run_module", "run_path"}
+        if receiver.id in loaders.zipimport_names:
+            return attr == "zipimporter"
+        if receiver.id in loaders.pydoc_names:
+            return attr in _PYDOC_FUNCS
+        if receiver.id in loaders.resources_names:
+            return attr in _RESOURCES_FUNCS
+        if receiver.id in loaders.pickle_names:
+            return False
+        if receiver.id in loaders.logging_config_names:
+            return attr == "dictConfig"
+        if receiver.id in loaders.unittest_names:
+            return attr in {"mock", "TestCase"}
+        if receiver.id in loaders.mock_module_names:
+            return attr == "patch"
+    if _is_resources_module_expr(receiver, loaders):
+        return attr in _RESOURCES_FUNCS
+    if _is_logging_config_expr(receiver, loaders):
+        return attr == "dictConfig"
+    if _is_mock_module_expr(receiver, loaders):
+        return attr == "patch"
+    return False
 
 
 def _is_name_loader_module_handle(
@@ -3303,8 +3521,10 @@ def _is_handle_or_mapping_value(
         if node.attr == "machinery":
             return _is_machinery_expr(node, bindings)
         if node.attr == "__dict__":
-            return _is_builtins_expr(node.value, bindings) or _is_importlib_expr(
-                node.value, bindings
+            return (
+                _is_builtins_expr(node.value, bindings)
+                or _is_importlib_expr(node.value, bindings)
+                or _is_loader_module_mapping_source(node.value, bindings)
             )
         return _is_sys_modules_attr(node, packages.sys_names)
     return False

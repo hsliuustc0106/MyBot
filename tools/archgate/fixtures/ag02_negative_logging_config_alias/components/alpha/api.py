@@ -1,3 +1,3 @@
 import logging.config as lc
 
-lc.dictConfig({})
+lc.dictConfig({"()": "logging.StreamHandler"})

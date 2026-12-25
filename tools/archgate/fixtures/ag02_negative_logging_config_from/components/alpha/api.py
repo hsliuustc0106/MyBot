@@ -1,3 +1,4 @@
 from logging import config
 
-config.dictConfig({})
+settings = {"version": 1}
+config.dictConfig(settings)
