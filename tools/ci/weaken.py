@@ -42,6 +42,26 @@ PROTECTED_ROOT_FILES: frozenset[str] = frozenset(
         ".pre-commit-config.yaml",
     }
 )
+PROTECTED_ANY_PATH_NAMES: frozenset[str] = frozenset(
+    {
+        "ruff.toml",
+        ".ruff.toml",
+        "pyrightconfig.json",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "conftest.py",
+        "pyproject.toml",
+    }
+)
+PYRIGHT_DOWNGRADE_VALUES: frozenset[str] = frozenset(
+    {"false", "none", "warning", "information", "hint"}
+)
+PYRIGHT_HEADER_RE = re.compile(
+    r"^\s*#\s*pyright:\s*(basic|standard|off)\b",
+    re.IGNORECASE,
+)
+TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
 SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "skipunless", "xfail"})
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
@@ -120,7 +140,7 @@ def is_protected_path(relative_path: str) -> bool:
     name = Path(posix).name
     if posix in PROTECTED_ROOT_FILES:
         return True
-    if name == "conftest.py":
+    if name in PROTECTED_ANY_PATH_NAMES:
         return True
     if posix.startswith("docs/adr/0007-"):
         return True
@@ -148,10 +168,13 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_required_job_integrity(base_root, head_root))
     findings.extend(_check_repo_guard_equality(base_root, head_root))
     findings.extend(_check_repo_guard_security(head_root))
+    findings.extend(_check_nested_tool_configs(base_root, head_root))
     findings.extend(_check_pyright_strict(head_root))
     findings.extend(_check_pyright_scope(base_root, head_root))
+    findings.extend(_check_pyright_downgrades(base_root, head_root))
     findings.extend(_check_ruff_rules(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
+    findings.extend(_check_shadow_required_checks(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
     return WeakenReport(
         touched_protected_paths=touched,
@@ -666,16 +689,120 @@ def _check_repo_guard_security(head: Path) -> list[Finding]:
 
 
 def _check_pyright_strict(head: Path) -> list[Finding]:
-    mode = _pyright_mode(head)
-    if mode != "strict":
-        shown = mode if mode is not None else "未设置"
-        return [
+    findings: list[Finding] = []
+    configs = _iter_pyright_configs(head)
+    root_mode = _pyright_mode(head)
+    if root_mode != "strict":
+        shown = root_mode if root_mode is not None else "未设置"
+        findings.append(
             Finding(
                 "pyright-strict",
                 f"pyright 不再是 strict（当前：{shown}）",
             )
-        ]
-    return []
+        )
+    for relative, config in configs.items():
+        if relative == "pyproject.toml":
+            continue
+        mode = config.get("typeCheckingMode")
+        if relative.endswith("pyrightconfig.json") and "typeCheckingMode" not in config:
+            mode = "standard"
+        if mode != "strict":
+            shown = mode if isinstance(mode, str) else "未设置"
+            findings.append(
+                Finding(
+                    "pyright-strict",
+                    f"pyright 不再是 strict：{relative}（当前：{shown}）",
+                )
+            )
+    return findings
+
+
+def _check_nested_tool_configs(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_files = _relative_files(base)
+    head_files = _relative_files(head)
+    for relative in sorted(set(base_files) | set(head_files)):
+        if not _is_nested_tool_config(relative):
+            continue
+        base_path = base_files.get(relative)
+        head_path = head_files.get(relative)
+        if base_path is None or head_path is None or (
+            base_path.read_bytes() != head_path.read_bytes()
+        ):
+            findings.append(
+                Finding(
+                    "nested-tool-config",
+                    f"子目录工具配置被新增、修改或删除：{relative}",
+                )
+            )
+    return findings
+
+
+def _is_nested_tool_config(relative: str) -> bool:
+    posix = relative.replace("\\", "/")
+    name = Path(posix).name
+    if name not in PROTECTED_ANY_PATH_NAMES:
+        return False
+    return "/" in posix
+
+
+def _check_pyright_downgrades(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_configs = _iter_pyright_configs(base)
+    for relative, config in _iter_pyright_configs(head).items():
+        base_config = base_configs.get(relative, {})
+        ignore_added = sorted(
+            set(_as_str_list(config.get("ignore")))
+            - set(_as_str_list(base_config.get("ignore")))
+        )
+        if ignore_added:
+            findings.append(
+                Finding(
+                    "pyright-downgrade",
+                    f"pyright 新增 ignore：{relative}：{', '.join(ignore_added)}",
+                )
+            )
+        for key, value in sorted(config.items()):
+            if not key.startswith("report"):
+                continue
+            rendered = _pyright_rule_value(value)
+            previous = _pyright_rule_value(base_config.get(key, "error"))
+            downgraded = rendered in PYRIGHT_DOWNGRADE_VALUES or _pyright_rank(
+                rendered
+            ) < _pyright_rank(previous)
+            if downgraded and rendered != previous:
+                findings.append(
+                    Finding(
+                        "pyright-downgrade",
+                        f"pyright 规则被降级：{relative} {key}={rendered}",
+                    )
+                )
+    findings.extend(_check_pyright_file_comments(base, head))
+    return findings
+
+
+def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_headers = _pyright_header_files(base)
+    head_headers = _pyright_header_files(head)
+    for relative in sorted(head_headers - base_headers):
+        findings.append(
+            Finding(
+                "pyright-downgrade",
+                f"新增低于 strict 的 pyright 文件头：{relative}",
+            )
+        )
+    base_ignores = _type_ignore_counts(base)
+    head_ignores = _type_ignore_counts(head)
+    for relative, count in sorted(head_ignores.items()):
+        if count > base_ignores.get(relative, 0):
+            findings.append(
+                Finding(
+                    "pyright-downgrade",
+                    f"新增 type: ignore：{relative}",
+                )
+            )
+    return findings
 
 
 def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
@@ -710,23 +837,43 @@ def _check_pyright_scope(base: Path, head: Path) -> list[Finding]:
 
 
 def _check_ruff_rules(base: Path, head: Path) -> list[Finding]:
-    base_cfg = _ruff_lint_config(base)
-    head_cfg = _ruff_lint_config(head)
+    findings: list[Finding] = []
+    base_tables = dict(_iter_ruff_tables(base))
+    head_tables = dict(_iter_ruff_tables(head))
+    for relative in sorted(set(base_tables) | set(head_tables)):
+        base_cfg = _ruff_config_from_table(base_tables.get(relative, {}))
+        head_cfg = _ruff_config_from_table(head_tables.get(relative, {}))
+        findings.extend(_ruff_config_findings(relative, base_cfg, head_cfg))
+    return findings
+
+
+def _ruff_config_findings(
+    relative: str, base_cfg: _RuffLintConfig, head_cfg: _RuffLintConfig
+) -> list[Finding]:
     findings: list[Finding] = []
     removed = sorted(base_cfg.select - head_cfg.select)
     if removed:
         findings.append(
-            Finding("ruff-rules", "删除了 ruff 规则：" + ", ".join(removed))
+            Finding(
+                "ruff-rules",
+                f"删除了 ruff 规则（{relative}）：" + ", ".join(removed),
+            )
         )
     new_ignores = sorted(head_cfg.ignore - base_cfg.ignore)
     if new_ignores:
         findings.append(
-            Finding("ruff-rules", "新增 ruff ignore：" + ", ".join(new_ignores))
+            Finding(
+                "ruff-rules",
+                f"新增 ruff ignore（{relative}）：" + ", ".join(new_ignores),
+            )
         )
-    new_extend = sorted(head_cfg.extend_ignore - base_cfg.extend_ignore)
-    if new_extend:
+    new_extend_ignore = sorted(head_cfg.extend_ignore - base_cfg.extend_ignore)
+    if new_extend_ignore:
         findings.append(
-            Finding("ruff-rules", "新增 ruff extend-ignore：" + ", ".join(new_extend))
+            Finding(
+                "ruff-rules",
+                f"新增 ruff extend-ignore（{relative}）：" + ", ".join(new_extend_ignore),
+            )
         )
     for pattern, rules in sorted(head_cfg.per_file_ignores.items()):
         previous = base_cfg.per_file_ignores.get(pattern, frozenset())
@@ -735,7 +882,63 @@ def _check_ruff_rules(base: Path, head: Path) -> list[Finding]:
             findings.append(
                 Finding(
                     "ruff-rules",
-                    f"新增 per-file-ignores {pattern}：{', '.join(added)}",
+                    f"新增 per-file-ignores {pattern}（{relative}）：{', '.join(added)}",
+                )
+            )
+    for pattern, rules in sorted(head_cfg.extend_per_file_ignores.items()):
+        previous = base_cfg.extend_per_file_ignores.get(pattern, frozenset())
+        added = sorted(rules - previous)
+        if added:
+            findings.append(
+                Finding(
+                    "ruff-rules",
+                    f"新增 extend-per-file-ignores {pattern}（{relative}）："
+                    + ", ".join(added),
+                )
+            )
+    new_exclude = sorted(head_cfg.exclude - base_cfg.exclude)
+    if new_exclude:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增或扩大 ruff exclude（{relative}）：" + ", ".join(new_exclude),
+            )
+        )
+    new_extend_exclude = sorted(head_cfg.extend_exclude - base_cfg.extend_exclude)
+    if new_extend_exclude:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"新增或扩大 ruff extend-exclude（{relative}）："
+                + ", ".join(new_extend_exclude),
+            )
+        )
+    new_extends = sorted(head_cfg.extend - base_cfg.extend)
+    if new_extends:
+        findings.append(
+            Finding(
+                "ruff-rules",
+                f"ruff extend 指向其他配置（{relative}）：" + ", ".join(new_extends),
+            )
+        )
+    return findings
+
+
+def _check_shadow_required_checks(base: Path, head: Path) -> list[Finding]:
+    required = set(workflow_job_display_names(base).values())
+    base_locations = {
+        (job.workflow, job.display_name) for job in workflow_jobs(base).values()
+    }
+    findings: list[Finding] = []
+    for job in workflow_jobs(head).values():
+        if job.display_name not in required:
+            continue
+        if (job.workflow, job.display_name) not in base_locations:
+            findings.append(
+                Finding(
+                    "shadow-check",
+                    "新作业使用了必过检查名："
+                    f"{job.display_name}（{job.workflow}:{job.job_id}）",
                 )
             )
     return findings
@@ -1069,33 +1272,125 @@ class _RuffLintConfig:
     ignore: frozenset[str]
     extend_ignore: frozenset[str]
     per_file_ignores: Mapping[str, frozenset[str]]
+    extend_per_file_ignores: Mapping[str, frozenset[str]]
+    exclude: frozenset[str]
+    extend_exclude: frozenset[str]
+    extend: frozenset[str]
 
 
-def _ruff_lint_config(repo_root: Path) -> _RuffLintConfig:
-    ruff_toml = repo_root / "ruff.toml"
-    dotted = repo_root / ".ruff.toml"
-    if ruff_toml.is_file():
-        ruff = _load_toml(ruff_toml)
-    elif dotted.is_file():
-        ruff = _load_toml(dotted)
-    else:
-        ruff = _as_dict(_tool_table(repo_root).get("ruff"))
+def _iter_ruff_tables(repo_root: Path) -> list[tuple[str, dict[str, object]]]:
+    tables: list[tuple[str, dict[str, object]]] = []
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        if path.name in {"ruff.toml", ".ruff.toml"}:
+            tables.append((relative, _load_toml(path)))
+        elif path.name == "pyproject.toml":
+            tool = _as_dict(_load_toml(path).get("tool"))
+            tables.append((relative, _as_dict(tool.get("ruff"))))
+    return tables
+
+
+def _ruff_config_from_table(ruff: dict[str, object]) -> _RuffLintConfig:
     lint = _as_dict(ruff.get("lint"))
-    select = frozenset(_as_str_list(lint.get("select", ruff.get("select"))))
-    ignore = frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore"))))
-    extend_ignore = frozenset(
-        _as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))
-    )
     per_file_raw = lint.get("per-file-ignores", ruff.get("per-file-ignores"))
-    per_file: dict[str, frozenset[str]] = {}
-    for pattern, rules in _as_dict(per_file_raw).items():
-        per_file[pattern] = frozenset(_as_str_list(rules))
-    return _RuffLintConfig(
-        select=select,
-        ignore=ignore,
-        extend_ignore=extend_ignore,
-        per_file_ignores=per_file,
+    extend_per_file_raw = lint.get(
+        "extend-per-file-ignores", ruff.get("extend-per-file-ignores")
     )
+    return _RuffLintConfig(
+        select=frozenset(_as_str_list(lint.get("select", ruff.get("select")))),
+        ignore=frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore")))),
+        extend_ignore=frozenset(
+            _as_str_list(lint.get("extend-ignore", ruff.get("extend-ignore")))
+        ),
+        per_file_ignores=_ignore_map(per_file_raw),
+        extend_per_file_ignores=_ignore_map(extend_per_file_raw),
+        exclude=frozenset(_as_str_list(ruff.get("exclude"))),
+        extend_exclude=frozenset(
+            _as_str_list(ruff.get("extend-exclude", lint.get("extend-exclude")))
+        ),
+        extend=frozenset(
+            _as_str_list(ruff.get("extend", lint.get("extend")))
+        ),
+    )
+
+
+def _ignore_map(value: object) -> dict[str, frozenset[str]]:
+    mapped: dict[str, frozenset[str]] = {}
+    for pattern, rules in _as_dict(value).items():
+        mapped[pattern] = frozenset(_as_str_list(rules))
+    return mapped
+
+
+def _iter_pyright_configs(repo_root: Path) -> dict[str, dict[str, object]]:
+    configs: dict[str, dict[str, object]] = {}
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIR_NAMES for part in path.parts):
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        if path.name == "pyrightconfig.json":
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            configs[relative] = _as_dict(loaded)
+        elif path.name == "pyproject.toml":
+            table = _as_dict(_as_dict(_load_toml(path).get("tool")).get("pyright"))
+            if table:
+                configs[relative] = table
+    return configs
+
+
+def _pyright_rule_value(value: object) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return value.strip().lower()
+    return "error"
+
+
+def _pyright_rank(value: str) -> int:
+    ranks = {
+        "error": 4,
+        "true": 4,
+        "warning": 3,
+        "information": 2,
+        "hint": 2,
+        "none": 1,
+        "false": 0,
+    }
+    return ranks.get(value, 4)
+
+
+def _pyright_header_files(repo_root: Path) -> set[str]:
+    found: set[str] = set()
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()[:5]
+        except (OSError, UnicodeDecodeError):
+            continue
+        if any(PYRIGHT_HEADER_RE.search(line) for line in lines):
+            found.add(relative)
+    return found
+
+
+def _type_ignore_counts(repo_root: Path) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for path in _iter_python_files(repo_root):
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        count = len(TYPE_IGNORE_RE.findall(text))
+        if count:
+            counts[relative] = count
+    return counts
 
 
 def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:

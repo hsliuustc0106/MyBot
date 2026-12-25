@@ -124,6 +124,13 @@ def test_protected_path_detection() -> None:
     assert is_protected_path("conftest.py")
     assert is_protected_path("tools/ci/tests/conftest.py")
     assert is_protected_path("components/demo/conftest.py")
+    assert is_protected_path("tools/ruff.toml")
+    assert is_protected_path("tools/.ruff.toml")
+    assert is_protected_path("tools/pyrightconfig.json")
+    assert is_protected_path("pkg/pytest.ini")
+    assert is_protected_path("pkg/tox.ini")
+    assert is_protected_path("pkg/setup.cfg")
+    assert is_protected_path("components/demo/pyproject.toml")
     assert not is_protected_path("README.md")
     assert not is_protected_path("uv.lock")
     assert not is_protected_path("docs/adr/0006-pyright-strict.md")
@@ -942,4 +949,141 @@ def test_empty_removed_tests_list_fails(tmp_path: Path) -> None:
     _write(head, "tools/ci/removed-tests.txt", "# none\n")
     report = compare_trees(base, head)
     assert any(finding.rule == "removed-tests-list" for finding in report.findings)
+
+
+def test_nested_ruff_toml_exclude_all_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/ruff.toml", 'exclude = ["*"]\n')
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert report.failed is True
+    assert any(finding.rule == "nested-tool-config" for finding in report.findings)
+    assert any("exclude" in finding.detail for finding in report.findings)
+
+
+def test_nested_pyproject_change_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/pyproject.toml", "[tool.ruff]\nexclude = [\"*\"]\n")
+    report = compare_trees(base, head)
+    assert any(finding.rule == "nested-tool-config" for finding in report.findings)
+
+
+def test_nested_pyrightconfig_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/pyrightconfig.json", "{}\n")
+    report = compare_trees(base, head)
+    assert any(finding.rule == "nested-tool-config" for finding in report.findings)
+
+
+def test_nested_pytest_ini_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "tools/pytest.ini", "[pytest]\ntestpaths = docs\n")
+    report = compare_trees(base, head)
+    assert any(finding.rule == "nested-tool-config" for finding in report.findings)
+
+
+def test_pyright_ignore_entry_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT + '\nignore = ["tools/ci/tests"]\n',
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_pyright_rule_downgrade_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT + '\nreportMissingImports = "warning"\n',
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_pyright_file_header_downgrade_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "# pyright: standard\n" + BASE_TEST,
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_type_ignore_comment_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True  # type: ignore\n\n"
+        "def test_beta() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any("type: ignore" in finding.detail for finding in report.findings)
+
+
+def test_ruff_extend_exclude_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'select = ["E", "F", "I"]',
+            'select = ["E", "F", "I"]\nextend-exclude = ["tools"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("extend-exclude" in finding.detail for finding in report.findings)
+
+
+def test_ruff_extend_per_file_ignores_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'select = ["E", "F", "I"]',
+            'select = ["E", "F", "I"]\n'
+            'extend-per-file-ignores = { "tools/ci/tests/*" = ["E501"] }',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert any("extend-per-file-ignores" in finding.detail for finding in report.findings)
+
+
+def test_ruff_extend_other_config_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT + '\n[tool.ruff]\nextend = "tools/ruff.toml"\n',
+    )
+    report = compare_trees(base, head)
+    assert any("extend 指向其他配置" in finding.detail for finding in report.findings)
+
+
+def test_shadow_required_check_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/shadow.yml",
+        """
+name: shadow
+on:
+  pull_request:
+jobs:
+  fake:
+    name: ruff, pyright, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+""".lstrip(),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "shadow-check" for finding in report.findings)
 

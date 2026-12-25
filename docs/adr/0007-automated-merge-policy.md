@@ -77,9 +77,8 @@
 - `tools/archgate/**`
 - `testing/**`
 - `pyproject.toml` 中的闸门配置（`ruff` / `pyright` / `pytest` 段）
-- 根目录 `pytest.ini`、`tox.ini`、`setup.cfg`
-- 任意路径下的 `conftest.py`
-- `ruff.toml`、`.ruff.toml`、`pyrightconfig.json`
+- 任意路径下的 `ruff.toml`、`.ruff.toml`、`pyrightconfig.json`、`pytest.ini`、`tox.ini`、`setup.cfg`、`conftest.py`
+- 任意非根目录的 `pyproject.toml`
 - `.pre-commit-config.yaml`
 - `docs/adr/0007-*`
 
@@ -95,9 +94,10 @@
 - 已有作业或步骤上新增或修改 `if:`
 - 必过作业按显示名对齐后，作业映射必须与 main 深相等；只允许在已有步骤之后追加新步骤。已有步骤的全部键必须深相等。含必过作业的工作流，其 `on` / `env` / `defaults` / `permissions` / `concurrency` 必须与 main 深相等
 - `repo-guard.yml` 的解析结果必须与 main 深相等；并继续检查只读权限、secrets 标识符、缓存、`persist-credentials`、fork 失败关闭的精确条件、trusted 检出的允许 ref/repository、仅 `pull_request_target` 触发，以及不得从 `pr/` 执行闸门脚本
-- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include` 或新增 `exclude` 视为削弱
-- 删除或忽略 ruff 规则
-- 删除或重命名必过作业
+- 子目录工具配置被新增、修改或删除
+- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include`、新增 `exclude` / `ignore`、把 `reportXxx` 降为 warning 或更低、新增低于 strict 的 `# pyright:` 文件头、新增 `# type: ignore` 视为削弱
+- 删除或忽略 ruff 规则；新增或扩大 `exclude` / `extend-exclude` / `per-file-ignores` / `extend-per-file-ignores`；`extend` 指向其他配置
+- 删除或重命名必过作业；新工作流或新作业复用必过检查名
 - 收窄 pytest `testpaths`
 
 #### 合并政策
