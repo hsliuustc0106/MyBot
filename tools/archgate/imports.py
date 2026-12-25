@@ -137,6 +137,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     refs.extend(_value_leak_refs(tree, bindings))
     packages = _package_bindings(tree, bindings, refs, root)
     refs.extend(_loader_refs(tree, bindings, packages))
+    refs.extend(_foreign_reflection_refs(tree, bindings, packages))
     refs.extend(_package_attribute_refs(tree, bindings, refs, root, packages))
     refs.extend(_sensitive_leak_refs(tree, bindings, refs, root, packages))
     refs.extend(_operator_access_refs(tree, bindings))
@@ -737,6 +738,76 @@ def _loader_target_name(node: ast.Call) -> str | None:
     if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value:
         return value.value
     return None
+
+
+_FOREIGN_HANDLE_ATTRS = frozenset(
+    {"sys", "importlib", "builtins", "__builtins__", "__import__", "import_module"}
+)
+
+
+def _foreign_reflection_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> list[ImportRef]:
+    refs: list[ImportRef] = []
+    for node in ast.walk(tree):
+        hit = False
+        lineno = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Attribute) and node.attr in _FOREIGN_HANDLE_ATTRS:
+            hit = not _is_direct_handle_attr(node, bindings, packages)
+        elif (
+            isinstance(node, ast.Subscript) and _is_unproven_modules_mapping(node.value, packages)
+        ) or (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get"
+            and _is_unproven_modules_mapping(node.func.value, packages)
+        ):
+            hit = True
+        if hit:
+            refs.append(
+                ImportRef(
+                    module="",
+                    names=(),
+                    lineno=lineno,
+                    dynamic=True,
+                    unresolved_dynamic=True,
+                )
+            )
+    return refs
+
+
+def _is_direct_handle_attr(
+    node: ast.Attribute,
+    bindings: _Bindings,
+    packages: _PkgTable,
+) -> bool:
+    if node.attr == "import_module" and _is_importlib_expr(node.value, bindings):
+        return not _expr_locally_shadowed(node.value, packages)
+    if node.attr == "__import__" and _is_builtins_expr(node.value, bindings):
+        return not _expr_locally_shadowed(node.value, packages)
+    return False
+
+
+def _expr_locally_shadowed(node: ast.expr, packages: _PkgTable) -> bool:
+    return isinstance(node, ast.Name) and packages.is_local_name(node, node.id)
+
+
+def _is_proven_sys_name(node: ast.expr, packages: _PkgTable) -> bool:
+    return (
+        isinstance(node, ast.Name)
+        and node.id in packages.sys_names
+        and not packages.is_local_name(node, node.id)
+    )
+
+
+def _is_unproven_modules_mapping(node: ast.expr, packages: _PkgTable) -> bool:
+    if isinstance(node, ast.Name) and node.id in packages.modules_names:
+        return False
+    if not isinstance(node, ast.Attribute) or node.attr != "modules":
+        return False
+    return not _is_proven_sys_name(node.value, packages)
 
 
 def normalize_module(module: str) -> str:
