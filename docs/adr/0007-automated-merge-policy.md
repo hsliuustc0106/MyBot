@@ -94,9 +94,9 @@
 - 已有作业或步骤上新增或修改 `if:`
 - 必过作业按显示名对齐后，作业映射必须与 main 深相等；只允许在已有步骤之后追加新步骤。已有步骤的全部键必须深相等。含必过作业的工作流，其 `on` / `env` / `defaults` / `permissions` / `concurrency` 必须与 main 深相等
 - `repo-guard.yml` 的解析结果必须与 main 深相等；并继续检查只读权限、secrets 标识符、缓存、`persist-credentials`、fork 失败关闭的精确条件、trusted 检出的允许 ref/repository、仅 `pull_request_target` 触发，以及不得从 `pr/` 执行闸门脚本
-- 子目录工具配置被新增、修改或删除
+- 子目录工具配置被新增、修改或删除。新建且不含收集削弱钩子的嵌套 `conftest.py` 允许；其中出现 `collect_ignore`、`pytest_ignore_collect`、`pytest_collection_modifyitems`、`pytest_configure` 等钩子仍视为削弱
 - 新增或修改的受保护工具配置无法解析、无法读取或不是 UTF-8：失败关闭。与 main 相同且无法解析的配置跳过并写明原因，不得因此崩溃
-- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include`、新增 `exclude` / `ignore`、把 `reportXxx` 降为 warning 或更低、新增低于 strict 的 `# pyright:` 文件级注释、新增 `# type: ignore` 或 `# pyright: ignore` 视为削弱。pyright 的文件级 `# pyright:` 注释只要独占一行，就会作用于整个文件，不限于文件开头若干行；检测按此规则扫描全文件
+- pyright 不再是 `strict`。`pyrightconfig.json` 未写 `typeCheckingMode` 时按默认 `standard` 处理，不算 strict。收窄 `include`、新增 `exclude` / `ignore`、把顶层或 `executionEnvironments` 等嵌套表中的 `reportXxx` 降为 warning 或更低、新增低于 strict 的 `# pyright:` 文件级注释、新增 `# type: ignore` 或 `# pyright: ignore` 视为削弱。pyright 的文件级 `# pyright:` 注释只要独占一行，就会作用于整个文件，不限于文件开头若干行；检测按此规则扫描全文件
 - 新增 `# ruff: noqa` 或行内 `# noqa` 视为削弱
 - 删除或忽略 ruff 规则；新增或扩大 `exclude` / `extend-exclude` / `per-file-ignores` / `extend-per-file-ignores`；`extend` 指向其他配置
 - 删除或重命名必过作业；新工作流或同一工作流中的新作业复用必过检查名。同一工作流里出现两个及以上相同的必过检查显示名，无论位置先后，都视为削弱

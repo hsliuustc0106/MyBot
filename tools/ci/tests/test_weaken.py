@@ -1212,3 +1212,66 @@ def test_pyright_basic_header_after_long_preamble_fails(tmp_path: Path) -> None:
     report = compare_trees(base, head)
     assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
 
+
+def test_pyright_execution_environment_downgrade_in_pyproject_fails(
+    tmp_path: Path,
+) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT
+        + "\n[[tool.pyright.executionEnvironments]]\n"
+        + 'root = "."\nextraPaths = ["."]\nreportAssignmentType = "none"\n',
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_pyright_execution_environment_downgrade_in_pyrightconfig_fails(
+    tmp_path: Path,
+) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyrightconfig.json",
+        '{"typeCheckingMode":"strict","executionEnvironments":['
+        '{"root":".","extraPaths":["."],"reportAssignmentType":"none"}]}\n',
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pyright-downgrade" for finding in report.findings)
+
+
+def test_harmless_nested_conftest_passes(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "components/demo/tests/conftest.py", "import pytest\n")
+    report = compare_trees(base, head)
+    assert report.skipped is False
+    assert not any(finding.rule == "nested-tool-config" for finding in report.findings)
+    assert not any(finding.rule == "conftest-hooks" for finding in report.findings)
+    assert report.failed is False
+
+
+def test_nested_conftest_ignore_collect_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "components/demo/tests/conftest.py",
+        "def pytest_ignore_collect(collection_path, config):\n    return True\n",
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "conftest-hooks" for finding in report.findings)
+
+
+def test_nested_conftest_collect_ignore_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "components/demo/tests/conftest.py",
+        "collect_ignore = ['test_sample.py']\n",
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "conftest-hooks" for finding in report.findings)
+

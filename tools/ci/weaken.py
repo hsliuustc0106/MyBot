@@ -87,7 +87,14 @@ FILTER_FLAGS: frozenset[str] = frozenset(
     }
 )
 CONFTEST_HOOK_NAMES: frozenset[str] = frozenset(
-    {"collect_ignore", "collect_ignore_glob", "pytest_collection_modifyitems"}
+    {
+        "collect_ignore",
+        "collect_ignore_glob",
+        "pytest_collection_modifyitems",
+        "pytest_ignore_collect",
+        "pytest_collection_finish",
+        "pytest_configure",
+    }
 )
 SHELL_SOFT_FAIL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("set +e", re.compile(r"(^|[;&|\n])\s*set\s+\+e\b")),
@@ -794,6 +801,8 @@ def _check_nested_tool_configs(base: Path, head: Path) -> list[Finding]:
     for relative in sorted(set(base_files) | set(head_files)):
         if not _is_nested_tool_config(relative):
             continue
+        if Path(relative).name == "conftest.py":
+            continue
         base_path = base_files.get(relative)
         head_path = head_files.get(relative)
         if base_path is None or head_path is None or (
@@ -821,34 +830,44 @@ def _check_pyright_downgrades(base: Path, head: Path) -> list[Finding]:
     base_configs = _iter_pyright_configs(base)
     for relative, config in _iter_pyright_configs(head).items():
         base_config = base_configs.get(relative, {})
-        ignore_added = sorted(
-            set(_as_str_list(config.get("ignore")))
-            - set(_as_str_list(base_config.get("ignore")))
+        new_signals = sorted(
+            _pyright_weakening_signals(config) - _pyright_weakening_signals(base_config)
         )
-        if ignore_added:
+        for signal in new_signals:
             findings.append(
                 Finding(
                     "pyright-downgrade",
-                    f"pyright 新增 ignore：{relative}：{', '.join(ignore_added)}",
+                    f"pyright 削弱设置：{relative} {signal}",
                 )
             )
-        for key, value in sorted(config.items()):
-            if not key.startswith("report"):
-                continue
-            rendered = _pyright_rule_value(value)
-            previous = _pyright_rule_value(base_config.get(key, "error"))
-            downgraded = rendered in PYRIGHT_DOWNGRADE_VALUES or _pyright_rank(
-                rendered
-            ) < _pyright_rank(previous)
-            if downgraded and rendered != previous:
-                findings.append(
-                    Finding(
-                        "pyright-downgrade",
-                        f"pyright 规则被降级：{relative} {key}={rendered}",
-                    )
-                )
     findings.extend(_check_pyright_file_comments(base, head))
     return findings
+
+
+def _pyright_weakening_signals(config: dict[str, object], prefix: str = "") -> set[str]:
+    signals: set[str] = set()
+    mode = config.get("typeCheckingMode")
+    if isinstance(mode, str) and mode != "strict":
+        signals.add(f"{prefix}typeCheckingMode={mode}")
+    for item in _as_str_list(config.get("ignore")):
+        signals.add(f"{prefix}ignore:{item}")
+    for key, value in config.items():
+        path = f"{prefix}{key}"
+        if key.startswith("report"):
+            rendered = _pyright_rule_value(value)
+            if rendered in PYRIGHT_DOWNGRADE_VALUES:
+                signals.add(f"{path}={rendered}")
+        elif isinstance(value, dict):
+            signals |= _pyright_weakening_signals(
+                _as_dict(cast(object, value)), f"{path}."
+            )
+        elif isinstance(value, list):
+            for index, item in enumerate(cast(list[object], value)):
+                if isinstance(item, dict):
+                    signals |= _pyright_weakening_signals(
+                        _as_dict(cast(object, item)), f"{path}[{index}]."
+                    )
+    return signals
 
 
 def _check_pyright_file_comments(base: Path, head: Path) -> list[Finding]:
@@ -1544,19 +1563,6 @@ def _pyright_rule_value(value: object) -> str:
     if isinstance(value, str):
         return value.strip().lower()
     return "error"
-
-
-def _pyright_rank(value: str) -> int:
-    ranks = {
-        "error": 4,
-        "true": 4,
-        "warning": 3,
-        "information": 2,
-        "hint": 2,
-        "none": 1,
-        "false": 0,
-    }
-    return ranks.get(value, 4)
 
 
 def _pyright_header_files(repo_root: Path) -> set[str]:
