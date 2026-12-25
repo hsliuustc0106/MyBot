@@ -39,9 +39,9 @@ uv run pytest
 
 合并由 MyBot 代理执行，不由工作流执行。评审代理与 QA 代理各自在 MyBot 开发频道发布裁决，并写明完整的 40 位 head SHA。合并前，MyBot 代理确认 CI、评审裁决与 QA 裁决都指向当前完整 head SHA，然后在 PR 上发布一条审计评论（SHA、CI 运行链接、无阻塞 / PASS），再以钉住的 expected head SHA 做 squash merge。裁决缺失或 SHA 不一致则不合并。
 
-评审关注：是否越出切片范围、是否削弱门禁、是否引入密钥或日志、文档是否与决策一致。触及门禁的 PR，评审必须按 AG-09 清单逐项核对；QA 必须用 `main` 上的测试跑 PR 代码。门禁失败必须先修复，不能靠跳过检查合并。
+评审关注：是否越出切片范围、是否削弱门禁、是否引入密钥或日志、文档是否与决策一致。触及门禁的 PR，评审必须按 AG-09 清单逐项核对；QA 必须用 `main` 上的测试检查 PR。门禁失败必须先修复，不能靠跳过检查合并。
 
-防篡改细节见 ADR-0007。`repo-guard` 由 `pull_request_target` 触发，从 `main` 取闸门脚本与测试，对 PR 代码运行，权限只读且无密钥，并关闭缓存。同仓 PR 检出 head 时不保留凭据。fork PR 不检出、不执行 fork 代码，检查失败关闭，交所有者处理。加强门禁的变更可按三项条件自动合并；被判定为削弱的变更不自动合并，交所有者处理。
+防篡改细节见 ADR-0007。`repo-guard` 由 `pull_request_target` 触发，从 `main` 取闸门脚本，权限只读且无密钥，并关闭缓存。同仓 PR 检出 head 时不保留凭据。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前用于核对仓库结构。削弱检测收集 PR 树的 pytest node id 时会 import PR 的 `conftest.py` 与测试模块，因此会执行 PR 代码。fork PR 不检出、不执行 fork 代码，检查失败关闭，交所有者处理。加强门禁的变更可按三项条件自动合并；被判定为削弱的变更不自动合并，交所有者处理。
 
 ## 分支保护与仓库设置
 

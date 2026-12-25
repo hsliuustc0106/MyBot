@@ -54,7 +54,9 @@
 - 两次检出都设置 `persist-credentials: false`。
 - 权限仅为 `contents: read`，不注入任何密钥。
 - 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
-- 绝不执行 PR 修改过的工作流或闸门代码。削弱检测脚本以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动，对 `pr/` 做比较，并用 `main` 的 pytest 套件检查 PR 树（测试通过 `MYBOT_REPO_ROOT` 读取 PR 文件）。
+- 绝不执行 PR 修改过的工作流或闸门脚本。削弱检测以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动。
+- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。
+- 削弱检测里的 `collect_test_node_ids(head)` 会在 PR 树上调用 pytest 收集。这会 import PR 的 `conftest.py` 与测试模块，也就是在只读权限、无密钥的前提下执行 PR 代码。因此 fork PR 失败关闭。
 - `repo-guard` 的检查名是必过状态检查。
 - 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
 - PR 对测试或工作流的修改，只在合并之后才生效。
@@ -64,7 +66,7 @@
 
 采用失败关闭：若 `head.repo` 不是本仓库，`repo-guard` 不检出、不执行 fork 代码，作业直接失败，交仓库所有者处理。
 
-原因：`repo-guard` 必须对 PR 代码运行 pytest，这会执行 PR 代码。在 `pull_request_target` 下对 fork 执行代码不安全，即使权限只读、不注入密钥。同仓 PR 仍跑上述只读检查。
+原因：削弱检测会在 PR 树上收集 pytest node id，从而 import 并执行 PR 的 `conftest.py` 与测试模块。在 `pull_request_target` 下对 fork 执行代码不安全，即使权限只读、不注入密钥。同仓 PR 仍跑上述只读检查。
 
 #### 保护路径
 
@@ -75,13 +77,22 @@
 - `tools/archgate/**`
 - `testing/**`
 - `pyproject.toml` 中的闸门配置（`ruff` / `pyright` / `pytest` 段）
+- 根目录 `pytest.ini`、`tox.ini`、`setup.cfg`
+- 任意路径下的 `conftest.py`
+- `ruff.toml`、`.ruff.toml`、`pyrightconfig.json`
+- `.pre-commit-config.yaml`
 - `docs/adr/0007-*`
+
+`uv.lock` 不作为保护路径。
 
 一旦触及这些路径，`repo-guard` 对削弱行为硬失败，包括：
 
-- 收集到的测试数量少于 `main`
-- 新增 `skip` / `xfail` / `skipif`
-- `continue-on-error`、`|| true` 或同类软失败
+- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件本身的出现或变更也视为削弱，交所有者处理
+- pytest `addopts` 新增过滤参数（如 `--deselect`、`-k`、`-m`、`--ignore`、`--ignore-glob`、`-p no:...`）
+- 新增 `skip` / `xfail` / `skipif`，以及测试或 `conftest.py` 中的 `pytest.skip()`、`pytest.importorskip()`、`pytest.xfail()`、`unittest.skip` / `skipIf` / `skipUnless`
+- `conftest.py` 新增 `collect_ignore`、`collect_ignore_glob` 或 `pytest_collection_modifyitems`
+- `continue-on-error`、`if: always()`、`|| true`、`|| :`、`|| echo`、`; true`、`set +e` 或同类软失败
+- 已有作业或步骤上新增或修改 `if:`
 - pyright 不再是 `strict`
 - 删除或忽略 ruff 规则
 - 删除或重命名必过作业
@@ -95,7 +106,7 @@
 #### 评审与 QA
 
 - 触及门禁的 PR，评审必须按 AG-09 清单逐项核对。
-- QA 还必须用 **`main` 上的测试**去跑 PR 代码。
+- QA 还必须用 **`main` 上的测试**检查 PR。`repo-guard` 里这一步是从 `trusted/` 运行 `main` 的 pytest，并用 `MYBOT_REPO_ROOT` 指向 PR 树；当前测试主要核对仓库结构。
 
 #### 引导期
 

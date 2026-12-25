@@ -36,6 +36,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/features/_template/feature.md",
     "tools/ci/__init__.py",
     "tools/ci/weaken.py",
+    "tools/ci/yaml_load.py",
     "tools/ci/repo_guard.py",
     "tools/ci/tests/test_repo_skeleton.py",
     "tools/ci/tests/test_weaken.py",

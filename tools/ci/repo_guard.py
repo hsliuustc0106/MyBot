@@ -13,7 +13,10 @@ from tools.ci.weaken import compare_trees, format_report
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="用 main 上的闸门检查 PR 代码：削弱检测，并用 main 的 pytest 跑 PR 树。"
+        description=(
+            "用 main 上的闸门做削弱检测；"
+            "再用 trusted/ 中 main 的 pytest 检查仓库结构（MYBOT_REPO_ROOT 指向 PR 树）。"
+        ),
     )
     parser.add_argument("--base", type=Path, required=True, help="可信的 main/base 检出目录")
     parser.add_argument("--head", type=Path, required=True, help="PR head 检出目录")
@@ -36,12 +39,15 @@ def main(argv: list[str] | None = None) -> int:
 
     pytest_failed = False
     if not args.skip_pytest:
-        print("repo-guard：用 main 的 pytest 套件检查 PR 代码")
+        print(
+            "repo-guard：从 trusted/ 运行 main 的 pytest；"
+            "MYBOT_REPO_ROOT 指向 PR 树，骨架测试只读取该树中的文件"
+        )
         pytest_failed = run_trusted_pytest(base, head) != 0
         if pytest_failed:
-            print("repo-guard：main 的 pytest 套件在 PR 代码上失败")
+            print("repo-guard：main 的 pytest 在结构检查中失败")
         else:
-            print("repo-guard：main 的 pytest 套件通过")
+            print("repo-guard：main 的 pytest 结构检查通过")
 
     if weaken_failed or pytest_failed:
         return 1

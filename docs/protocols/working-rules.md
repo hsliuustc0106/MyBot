@@ -9,8 +9,8 @@
 ## 合入
 
 - 变更只通过拉取请求进入 `main`，禁止直接推送、force-push 与删除 `main`。
-- 不要求人类 approval。合并条件见 [ADR-0007](../adr/0007-automated-merge-policy.md)：同一最新 head SHA 上必过检查全绿、独立评审无阻塞、独立 QA 为 PASS，然后由 MyBot 代理 squash merge。新推送会使旧结果全部失效。改门禁的 PR 须先按 AG-09 清单逐项评审；QA 须用 `main` 上的测试跑 PR 代码。评审与 QA 在开发频道发布带完整 40 位 head SHA 的裁决；合并前核对 SHA，并在 PR 上留下一条审计评论。SHA 缺失或不一致则不合并。
-- 防篡改：保护路径与 `repo-guard` 规则见 ADR-0007。`repo-guard` 用 `main` 的闸门检查 PR 代码。同仓 PR 跑只读检查；fork PR 失败关闭，交所有者处理。加强门禁可自动合并；削弱门禁不自动合并。`repo-guard` 进入 `main` 之前，触及保护路径的 PR 由所有者手动合并。
+- 不要求人类 approval。合并条件见 [ADR-0007](../adr/0007-automated-merge-policy.md)：同一最新 head SHA 上必过检查全绿、独立评审无阻塞、独立 QA 为 PASS，然后由 MyBot 代理 squash merge。新推送会使旧结果全部失效。改门禁的 PR 须先按 AG-09 清单逐项评审；QA 须用 `main` 上的测试检查 PR。评审与 QA 在开发频道发布带完整 40 位 head SHA 的裁决；合并前核对 SHA，并在 PR 上留下一条审计评论。SHA 缺失或不一致则不合并。
+- 防篡改：保护路径与 `repo-guard` 规则见 ADR-0007。`repo-guard` 从 `main` 取闸门脚本。`main` 的 pytest 从 `trusted/` 运行并用 `MYBOT_REPO_ROOT` 指向 PR 树。收集 PR 的 pytest node id 会执行 PR 的测试模块。同仓 PR 跑只读检查；fork PR 失败关闭，交所有者处理。加强门禁可自动合并；削弱门禁不自动合并。`repo-guard` 进入 `main` 之前，触及保护路径的 PR 由所有者手动合并。
 - 门禁是硬失败。AG-09 在定义收紧之前保持警告级。
 - 分支保护与仓库合并设置见 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 与 ADR-0007。
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import configparser
 import json
+import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -13,23 +16,63 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from tools.ci.yaml_load import (
+    as_list,
+    as_mapping,
+    as_optional_str,
+    is_truthy,
+    load_yaml_mapping,
+)
+
 PROTECTED_DIR_PREFIXES: tuple[str, ...] = (
     ".github/",
     "tools/ci/",
     "tools/archgate/",
     "testing/",
 )
-SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "xfail"})
-SOFT_FAIL_NEEDLES: tuple[str, ...] = (
-    "continue-on-error",
-    "|| true",
-    "|| :",
-    "set +e",
-    "set +o errexit",
-    "|| exit 0",
+PROTECTED_ROOT_FILES: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "ruff.toml",
+        ".ruff.toml",
+        "pyrightconfig.json",
+        ".pre-commit-config.yaml",
+    }
 )
+SKIP_MARK_NAMES: frozenset[str] = frozenset({"skip", "skipif", "skipunless", "xfail"})
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {".git", ".venv", ".ruff_cache", ".pytest_cache", "__pycache__", "node_modules"}
+)
+REMOVED_TESTS_FILE = "tools/ci/removed-tests.txt"
+FILTER_FLAGS: frozenset[str] = frozenset(
+    {
+        "--deselect",
+        "-k",
+        "-m",
+        "--ignore",
+        "--ignore-glob",
+        "--lf",
+        "--ff",
+        "--sw",
+        "--last-failed",
+        "--failed-first",
+        "--stepwise",
+    }
+)
+CONFTEST_HOOK_NAMES: frozenset[str] = frozenset(
+    {"collect_ignore", "collect_ignore_glob", "pytest_collection_modifyitems"}
+)
+SHELL_SOFT_FAIL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("set +e", re.compile(r"(^|[;&|\n])\s*set\s+\+e\b")),
+    ("set +o errexit", re.compile(r"(^|[;&|\n])\s*set\s+\+o\s+errexit\b")),
+    ("|| true", re.compile(r"\|\|\s*true\b")),
+    ("|| :", re.compile(r"\|\|\s*:")),
+    ("|| echo", re.compile(r"\|\|\s*echo\b")),
+    ("; true", re.compile(r";\s*true\b")),
+    ("|| exit 0", re.compile(r"\|\|\s*exit\s+0\b")),
 )
 
 
@@ -50,9 +93,30 @@ class WeakenReport:
         return bool(self.findings)
 
 
+@dataclass(frozen=True)
+class WorkflowStep:
+    key: str
+    if_value: str | None
+    continue_on_error: bool
+    run: str | None
+
+
+@dataclass(frozen=True)
+class WorkflowJob:
+    workflow: str
+    job_id: str
+    display_name: str
+    if_value: str | None
+    continue_on_error: bool
+    steps: tuple[WorkflowStep, ...]
+
+
 def is_protected_path(relative_path: str) -> bool:
     posix = relative_path.replace("\\", "/")
-    if posix == "pyproject.toml":
+    name = Path(posix).name
+    if posix in PROTECTED_ROOT_FILES:
+        return True
+    if name == "conftest.py":
         return True
     if posix.startswith("docs/adr/0007-"):
         return True
@@ -72,8 +136,12 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
 
     findings: list[Finding] = []
     findings.extend(_check_collected_tests(base_root, head_root))
+    findings.extend(_check_removed_tests_list(base_root, head_root))
+    findings.extend(_check_pytest_filter_args(base_root, head_root))
+    findings.extend(_check_conftest_hooks(base_root, head_root))
     findings.extend(_check_skip_markers(base_root, head_root))
     findings.extend(_check_workflow_soft_fail(head_root))
+    findings.extend(_check_workflow_if_conditions(base_root, head_root))
     findings.extend(_check_pyright_strict(head_root))
     findings.extend(_check_ruff_rules(base_root, head_root))
     findings.extend(_check_required_jobs(base_root, head_root))
@@ -132,8 +200,6 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
             "pytest",
             "--collect-only",
             "-q",
-            "--override-ini",
-            "addopts=",
             "-p",
             "no:cacheprovider",
         ],
@@ -144,7 +210,8 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
     )
     output = f"{completed.stdout}\n{completed.stderr}"
     if completed.returncode not in {0, 5}:
-        return frozenset(), output.strip() or f"pytest 收集失败，退出码 {completed.returncode}"
+        detail = output.strip() or f"pytest 收集失败，退出码 {completed.returncode}"
+        return frozenset(), detail
     node_ids = frozenset(
         line.strip()
         for line in completed.stdout.splitlines()
@@ -157,7 +224,7 @@ def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:
     counts: Counter[tuple[str, str]] = Counter()
     for path in _iter_python_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
-        if not _is_test_file(relative):
+        if not _is_test_or_conftest(relative):
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
@@ -169,14 +236,17 @@ def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:
     return counts
 
 
-def workflow_job_display_names(repo_root: Path) -> dict[str, str]:
-    jobs: dict[str, str] = {}
+def workflow_jobs(repo_root: Path) -> dict[str, WorkflowJob]:
+    jobs: dict[str, WorkflowJob] = {}
     for path in _workflow_files(repo_root):
         relative = path.relative_to(repo_root).as_posix()
-        parsed = _parse_workflow_jobs(path.read_text(encoding="utf-8"))
-        for job_id, display_name in parsed.items():
-            jobs[f"{relative}:{job_id}"] = display_name
+        parsed = _parse_workflow_jobs(relative, path.read_text(encoding="utf-8"))
+        jobs.update(parsed)
     return jobs
+
+
+def workflow_job_display_names(repo_root: Path) -> dict[str, str]:
+    return {key: job.display_name for key, job in workflow_jobs(repo_root).items()}
 
 
 def _check_collected_tests(base: Path, head: Path) -> list[Finding]:
@@ -189,14 +259,66 @@ def _check_collected_tests(base: Path, head: Path) -> list[Finding]:
     if head_error is not None:
         findings.append(Finding("collected-tests", f"PR 收集测试失败：{head_error}"))
         return findings
-    if len(head_ids) < len(base_ids):
+    allowed = _removed_test_ids(head)
+    missing = sorted(node_id for node_id in base_ids if node_id not in head_ids)
+    unlisted = [node_id for node_id in missing if node_id not in allowed]
+    if unlisted:
         findings.append(
             Finding(
                 "collected-tests",
-                "收集到的测试数量少于 main："
-                f"main={len(base_ids)}，PR={len(head_ids)}",
+                "main 的测试 node id 在 PR 中缺失：" + ", ".join(unlisted),
             )
         )
+    return findings
+
+
+def _check_removed_tests_list(base: Path, head: Path) -> list[Finding]:
+    base_ids = _removed_test_ids(base)
+    head_ids = _removed_test_ids(head)
+    if head_ids != base_ids:
+        return [
+            Finding(
+                "removed-tests-list",
+                f"{REMOVED_TESTS_FILE} 有变更，视为削弱，交所有者处理",
+            )
+        ]
+    if head_ids and not (base / REMOVED_TESTS_FILE).is_file():
+        return [
+            Finding(
+                "removed-tests-list",
+                f"{REMOVED_TESTS_FILE} 出现在 PR 中，视为削弱，交所有者处理",
+            )
+        ]
+    return []
+
+
+def _check_pytest_filter_args(base: Path, head: Path) -> list[Finding]:
+    base_filters = _pytest_filter_args(base)
+    head_filters = _pytest_filter_args(head)
+    added = sorted(head_filters - base_filters)
+    if added:
+        return [
+            Finding(
+                "pytest-filter-args",
+                "pytest addopts 新增过滤参数：" + ", ".join(added),
+            )
+        ]
+    return []
+
+
+def _check_conftest_hooks(base: Path, head: Path) -> list[Finding]:
+    base_hooks = _conftest_hooks(base)
+    head_hooks = _conftest_hooks(head)
+    findings: list[Finding] = []
+    for key, head_count in sorted(head_hooks.items()):
+        if head_count > base_hooks.get(key, 0):
+            relative, hook = key
+            findings.append(
+                Finding(
+                    "conftest-hooks",
+                    f"conftest 新增收集削弱钩子 {hook}：{relative}",
+                )
+            )
     return findings
 
 
@@ -219,15 +341,79 @@ def _check_skip_markers(base: Path, head: Path) -> list[Finding]:
 
 def _check_workflow_soft_fail(head: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for path in _workflow_files(head):
-        relative = path.relative_to(head).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for needle in SOFT_FAIL_NEEDLES:
-            if needle in text:
+    for job in workflow_jobs(head).values():
+        location = f"{job.workflow}:{job.job_id}"
+        if job.continue_on_error:
+            findings.append(
+                Finding(
+                    "workflow-soft-fail",
+                    f"作业 continue-on-error：{location}",
+                )
+            )
+        if job.if_value is not None and "always()" in job.if_value:
+            findings.append(
+                Finding(
+                    "workflow-soft-fail",
+                    f"作业 if 含 always()：{location}",
+                )
+            )
+        for step in job.steps:
+            step_loc = f"{location}/{step.key}"
+            if step.continue_on_error:
                 findings.append(
                     Finding(
                         "workflow-soft-fail",
-                        f"工作流含软失败写法 `{needle}`：{relative}",
+                        f"步骤 continue-on-error：{step_loc}",
+                    )
+                )
+            if step.if_value is not None and "always()" in step.if_value:
+                findings.append(
+                    Finding(
+                        "workflow-soft-fail",
+                        f"步骤 if 含 always()：{step_loc}",
+                    )
+                )
+            if step.run is None:
+                continue
+            for label, pattern in SHELL_SOFT_FAIL_PATTERNS:
+                if pattern.search(step.run):
+                    findings.append(
+                        Finding(
+                            "workflow-soft-fail",
+                            f"工作流含软失败写法 `{label}`：{step_loc}",
+                        )
+                    )
+    return findings
+
+
+def _check_workflow_if_conditions(base: Path, head: Path) -> list[Finding]:
+    base_jobs = workflow_jobs(base)
+    head_jobs = workflow_jobs(head)
+    findings: list[Finding] = []
+    for key, base_job in sorted(base_jobs.items()):
+        head_job = head_jobs.get(key)
+        if head_job is None:
+            continue
+        if head_job.if_value != base_job.if_value:
+            findings.append(
+                Finding(
+                    "workflow-if",
+                    "已有作业的 if 被新增或修改："
+                    f"{key}（main={base_job.if_value!r}，PR={head_job.if_value!r}）",
+                )
+            )
+        head_steps = {step.key: step for step in head_job.steps}
+        for step in base_job.steps:
+            head_step = head_steps.get(step.key)
+            if head_step is None:
+                continue
+            if head_step.if_value != step.if_value:
+                findings.append(
+                    Finding(
+                        "workflow-if",
+                        "已有步骤的 if 被新增或修改："
+                        f"{key}/{step.key}"
+                        f"（main={step.if_value!r}，PR={head_step.if_value!r}）",
                     )
                 )
     return findings
@@ -328,9 +514,9 @@ def _iter_python_files(root: Path) -> Iterable[Path]:
             yield path
 
 
-def _is_test_file(relative: str) -> bool:
+def _is_test_or_conftest(relative: str) -> bool:
     name = Path(relative).name
-    return name.startswith("test_") or name.endswith("_test.py")
+    return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")
 
 
 def _markers_in_tree(tree: ast.AST) -> list[str]:
@@ -347,16 +533,36 @@ def _marker_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Call):
         target = node.func
     parts = _attribute_parts(target)
-    if len(parts) >= 2 and parts[-2] == "mark" and parts[-1] in SKIP_MARK_NAMES:
-        return parts[-1]
-    if (
-        len(parts) >= 3
-        and parts[-3] == "pytest"
-        and parts[-2] == "mark"
-        and parts[-1] in SKIP_MARK_NAMES
-    ):
-        return parts[-1]
+    if not parts:
+        if isinstance(target, ast.Name) and target.id in {
+            "skip",
+            "skipIf",
+            "skipUnless",
+        }:
+            return _normalize_skip_name(target.id)
+        return None
+    name = parts[-1]
+    if name in {"skip", "skipif", "skipIf", "skipUnless", "xfail", "importorskip"}:
+        if len(parts) >= 2 and parts[-2] in {"mark", "pytest", "unittest"}:
+            return _normalize_skip_name(name)
+        if len(parts) == 1:
+            return _normalize_skip_name(name)
+    if len(parts) >= 2 and parts[-2] == "mark" and name in SKIP_MARK_NAMES:
+        return name
     return None
+
+
+def _normalize_skip_name(name: str) -> str:
+    mapping = {
+        "skip": "skip",
+        "skipif": "skipif",
+        "skipIf": "skipif",
+        "skipUnless": "skipunless",
+        "skipunless": "skipunless",
+        "xfail": "xfail",
+        "importorskip": "importorskip",
+    }
+    return mapping.get(name, name)
 
 
 def _attribute_parts(node: ast.AST) -> list[str]:
@@ -376,59 +582,44 @@ def _workflow_files(repo_root: Path) -> list[Path]:
     directory = repo_root / ".github" / "workflows"
     if not directory.is_dir():
         return []
-    files = [
+    return [
         path
         for path in sorted(directory.iterdir())
         if path.is_file() and path.suffix in {".yml", ".yaml"}
     ]
-    return files
 
 
-def _parse_workflow_jobs(text: str) -> dict[str, str]:
-    jobs: dict[str, str] = {}
-    in_jobs = False
-    current_job: str | None = None
-    current_name: str | None = None
-    job_indent: int | None = None
-
-    def flush() -> None:
-        nonlocal current_job, current_name
-        if current_job is not None:
-            jobs[current_job] = current_name if current_name is not None else current_job
-        current_job = None
-        current_name = None
-
-    for raw_line in text.splitlines():
-        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        stripped = raw_line.strip()
-        if indent == 0:
-            flush()
-            in_jobs = stripped == "jobs:"
-            job_indent = None
-            continue
-        if not in_jobs:
-            continue
-        if stripped.endswith(":") and stripped.count(":") == 1:
-            key = stripped[:-1].strip()
-            if job_indent is None:
-                job_indent = indent
-            if indent == job_indent and key:
-                flush()
-                current_job = key
-                current_name = None
-                continue
-        if current_job is not None and stripped.startswith("name:"):
-            current_name = _strip_yaml_scalar(stripped[len("name:") :].strip())
-    flush()
+def _parse_workflow_jobs(workflow: str, text: str) -> dict[str, WorkflowJob]:
+    document = load_yaml_mapping(text)
+    jobs_table = as_mapping(document.get("jobs"))
+    jobs: dict[str, WorkflowJob] = {}
+    for job_id, raw_job in jobs_table.items():
+        job = as_mapping(raw_job)
+        display = as_optional_str(job.get("name")) or job_id
+        steps: list[WorkflowStep] = []
+        for index, raw_step in enumerate(as_list(job.get("steps"))):
+            step = as_mapping(raw_step)
+            step_name = as_optional_str(step.get("name"))
+            key = step_name if step_name else f"#{index}"
+            run_value = step.get("run")
+            run_text = run_value if isinstance(run_value, str) else None
+            steps.append(
+                WorkflowStep(
+                    key=key,
+                    if_value=as_optional_str(step.get("if")),
+                    continue_on_error=is_truthy(step.get("continue-on-error")),
+                    run=run_text,
+                )
+            )
+        jobs[f"{workflow}:{job_id}"] = WorkflowJob(
+            workflow=workflow,
+            job_id=job_id,
+            display_name=display,
+            if_value=as_optional_str(job.get("if")),
+            continue_on_error=is_truthy(job.get("continue-on-error")),
+            steps=tuple(steps),
+        )
     return jobs
-
-
-def _strip_yaml_scalar(value: str) -> str:
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-        return value[1:-1]
-    return value
 
 
 def _load_toml(path: Path) -> dict[str, object]:
@@ -491,7 +682,14 @@ class _RuffLintConfig:
 
 
 def _ruff_lint_config(repo_root: Path) -> _RuffLintConfig:
-    ruff = _as_dict(_tool_table(repo_root).get("ruff"))
+    ruff_toml = repo_root / "ruff.toml"
+    dotted = repo_root / ".ruff.toml"
+    if ruff_toml.is_file():
+        ruff = _load_toml(ruff_toml)
+    elif dotted.is_file():
+        ruff = _load_toml(dotted)
+    else:
+        ruff = _as_dict(_tool_table(repo_root).get("ruff"))
     lint = _as_dict(ruff.get("lint"))
     select = frozenset(_as_str_list(lint.get("select", ruff.get("select"))))
     ignore = frozenset(_as_str_list(lint.get("ignore", ruff.get("ignore"))))
@@ -510,7 +708,120 @@ def _ruff_lint_config(repo_root: Path) -> _RuffLintConfig:
     )
 
 
+def _pytest_ini_section(repo_root: Path) -> dict[str, str] | None:
+    pytest_ini = repo_root / "pytest.ini"
+    if pytest_ini.is_file():
+        return _read_ini_section(pytest_ini, "pytest")
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.is_file():
+        pytest_table = _as_dict(_tool_table(repo_root).get("pytest"))
+        ini_options = _as_dict(pytest_table.get("ini_options"))
+        if ini_options or pytest_table:
+            section: dict[str, str] = {}
+            for key, value in ini_options.items():
+                if isinstance(value, str):
+                    section[key] = value
+                elif isinstance(value, list):
+                    section[key] = " ".join(_as_str_list(cast(list[object], value)))
+            return section
+    tox_ini = repo_root / "tox.ini"
+    if tox_ini.is_file():
+        return _read_ini_section(tox_ini, "pytest")
+    setup_cfg = repo_root / "setup.cfg"
+    if setup_cfg.is_file():
+        return _read_ini_section(setup_cfg, "tool:pytest")
+    return None
+
+
+def _read_ini_section(path: Path, section_name: str) -> dict[str, str]:
+    parser = configparser.ConfigParser()
+    parser.read(path, encoding="utf-8")
+    if not parser.has_section(section_name):
+        return {}
+    return {key: value for key, value in parser.items(section_name)}
+
+
 def _pytest_testpaths(repo_root: Path) -> tuple[str, ...]:
-    pytest_table = _as_dict(_tool_table(repo_root).get("pytest"))
-    ini_options = _as_dict(pytest_table.get("ini_options"))
-    return tuple(_as_str_list(ini_options.get("testpaths")))
+    section = _pytest_ini_section(repo_root)
+    if section is None:
+        return ()
+    raw = section.get("testpaths", "")
+    if not raw:
+        return ()
+    return tuple(part for part in raw.replace("\n", " ").split() if part)
+
+
+def _pytest_addopts(repo_root: Path) -> tuple[str, ...]:
+    section = _pytest_ini_section(repo_root)
+    if section is None:
+        return ()
+    raw = section.get("addopts", "")
+    if not raw:
+        return ()
+    try:
+        return tuple(shlex.split(raw))
+    except ValueError:
+        return tuple(raw.split())
+
+
+def _pytest_filter_args(repo_root: Path) -> frozenset[str]:
+    tokens = _pytest_addopts(repo_root)
+    found: set[str] = set()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        flag = token.split("=", 1)[0]
+        if flag in FILTER_FLAGS:
+            found.add(token if "=" in token else flag)
+            if "=" not in token and index + 1 < len(tokens):
+                found.add(f"{flag} {tokens[index + 1]}")
+                index += 1
+        elif flag == "-p" or token.startswith("-p"):
+            value = token[2:] if token.startswith("-p") and token != "-p" else ""
+            if token == "-p" and index + 1 < len(tokens):
+                value = tokens[index + 1]
+                index += 1
+            if value.startswith("no:"):
+                found.add(f"-p {value}")
+        index += 1
+    return frozenset(found)
+
+
+def _removed_test_ids(repo_root: Path) -> frozenset[str]:
+    path = repo_root / REMOVED_TESTS_FILE
+    if not path.is_file():
+        return frozenset()
+    ids: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            ids.add(stripped)
+    return frozenset(ids)
+
+
+def _conftest_hooks(repo_root: Path) -> Counter[tuple[str, str]]:
+    counts: Counter[tuple[str, str]] = Counter()
+    for path in _iter_python_files(repo_root):
+        if path.name != "conftest.py":
+            continue
+        relative = path.relative_to(repo_root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            counts[(relative, "unreadable")] += 1
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if node.name in CONFTEST_HOOK_NAMES:
+                    counts[(relative, node.name)] += 1
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in CONFTEST_HOOK_NAMES:
+                        counts[(relative, target.id)] += 1
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id in CONFTEST_HOOK_NAMES
+            ):
+                counts[(relative, node.target.id)] += 1
+    return counts

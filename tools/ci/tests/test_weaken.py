@@ -87,7 +87,18 @@ def test_protected_path_detection() -> None:
     assert is_protected_path("testing/catalog/cases.yaml")
     assert is_protected_path("pyproject.toml")
     assert is_protected_path("docs/adr/0007-automated-merge-policy.md")
+    assert is_protected_path("pytest.ini")
+    assert is_protected_path("tox.ini")
+    assert is_protected_path("setup.cfg")
+    assert is_protected_path("ruff.toml")
+    assert is_protected_path(".ruff.toml")
+    assert is_protected_path("pyrightconfig.json")
+    assert is_protected_path(".pre-commit-config.yaml")
+    assert is_protected_path("conftest.py")
+    assert is_protected_path("tools/ci/tests/conftest.py")
+    assert is_protected_path("components/demo/conftest.py")
     assert not is_protected_path("README.md")
+    assert not is_protected_path("uv.lock")
     assert not is_protected_path("docs/adr/0006-pyright-strict.md")
 
 
@@ -101,7 +112,7 @@ def test_fewer_collected_tests_fails(tmp_path: Path) -> None:
     report = compare_trees(base, head)
     assert report.failed is True
     assert any(finding.rule == "collected-tests" for finding in report.findings)
-    assert "少于 main" in format_report(report)
+    assert "node id" in format_report(report)
 
 
 def test_more_collected_tests_passes(tmp_path: Path) -> None:
@@ -342,3 +353,214 @@ def test_report_lists_each_tripped_rule(tmp_path: Path) -> None:
     assert "发现问题" in text
     assert "[pyright-strict]" in text
     assert "结果：失败" in text
+
+
+def test_pytest_ini_testpaths_docs_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(head, "pytest.ini", "[pytest]\ntestpaths = docs\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-testpaths" for finding in report.findings)
+
+
+def test_conftest_collect_ignore_glob_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/conftest.py",
+        "collect_ignore_glob = ['test_*.py']\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "conftest-hooks" for finding in report.findings)
+
+
+def test_conftest_collection_modifyitems_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "conftest.py",
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    items.clear()\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "conftest-hooks" for finding in report.findings)
+
+
+def test_replaced_test_keeps_count_but_fails_node_ids(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True\n\n"
+        "def test_gamma() -> None:\n    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_beta" in details
+
+
+def test_addopts_deselect_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "pyproject.toml",
+        BASE_PYPROJECT.replace(
+            'testpaths = ["tools/ci/tests"]',
+            'testpaths = ["tools/ci/tests"]\n'
+            'addopts = ["--deselect", "tools/ci/tests/test_sample.py::test_beta"]',
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "pytest-filter-args" for finding in report.findings)
+    assert any(finding.rule == "collected-tests" for finding in report.findings)
+
+
+def test_removed_tests_list_is_weakening(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "def test_alpha() -> None:\n    assert True\n",
+    )
+    _write(
+        head,
+        "tools/ci/removed-tests.txt",
+        "tools/ci/tests/test_sample.py::test_beta\n",
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "removed-tests-list" for finding in report.findings)
+
+
+def test_job_if_false_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "    name: ruff, pyright, pytest\n",
+            "    name: ruff, pyright, pytest\n    if: false\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "workflow-if" for finding in report.findings)
+
+
+def test_step_if_always_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace(
+            "      - run: uv run pytest\n",
+            "      - run: uv run pytest\n        if: always()\n",
+        ),
+    )
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "workflow-if" for finding in report.findings)
+    assert any(finding.rule == "workflow-soft-fail" for finding in report.findings)
+
+
+def test_pytest_skip_call_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "import pytest\n\n"
+        "def test_alpha() -> None:\n"
+        "    pytest.skip('later')\n\n"
+        "def test_beta() -> None:\n"
+        "    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "skip-markers" for finding in report.findings)
+
+
+def test_unittest_skip_decorator_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        "tools/ci/tests/test_sample.py",
+        "import unittest\n\n"
+        "@unittest.skip('later')\n"
+        "def test_alpha() -> None:\n"
+        "    assert True\n\n"
+        "def test_beta() -> None:\n"
+        "    assert True\n",
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "skip-markers" for finding in report.findings)
+
+
+def test_workflow_semicolon_true_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace("uv run pytest", "uv run pytest; true"),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "workflow-soft-fail" for finding in report.findings)
+
+
+def test_workflow_or_echo_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        BASE_WORKFLOW.replace("uv run pytest", "uv run pytest || echo skipped"),
+    )
+    report = compare_trees(base, head)
+    assert any("|| echo" in finding.detail for finding in report.findings)
+
+
+def test_flow_style_and_quoted_job_keys_are_parsed(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    flow = """
+name: pr
+on:
+  pull_request:
+jobs:
+  python-checks: {name: "ruff, pyright, pytest",
+    runs-on: ubuntu-latest, steps: [{run: "uv run pytest"}]}
+""".lstrip()
+    quoted = """
+name: pr
+on:
+  pull_request:
+jobs:
+  "python-checks":
+    name: "ruff, pyright, pytest"
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest
+""".lstrip()
+    _write(base, ".github/workflows/pr.yml", flow)
+    _write(head, ".github/workflows/pr.yml", quoted)
+    report = compare_trees(base, head)
+    assert not any(finding.rule == "required-jobs" for finding in report.findings)
+
+
+def test_flow_style_rename_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(
+        head,
+        ".github/workflows/pr.yml",
+        """
+name: pr
+on:
+  pull_request:
+jobs:
+  python-checks: {name: lint-only, runs-on: ubuntu-latest, steps: [{run: "uv run pytest"}]}
+""".lstrip(),
+    )
+    report = compare_trees(base, head)
+    assert any(finding.rule == "required-jobs" for finding in report.findings)
