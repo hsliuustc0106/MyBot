@@ -28,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if not root.exists() or not root.is_dir():
+        print(f"archgate: root does not exist or is not a directory: {root}")
+        return 1
     result = check_repo(root)
     if result.ok:
         print(f"archgate: AG-01..AG-06 passed ({root})")

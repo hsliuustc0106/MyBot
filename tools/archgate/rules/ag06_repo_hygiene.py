@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tools.archgate.discover import iter_fixture_files
 from tools.archgate.models import RepoContext, Violation
 from tools.archgate.paths import MAX_FILE_BYTES, posix_relative
 
@@ -27,7 +28,7 @@ _FORBIDDEN_SUFFIXES = frozenset({".log", ".pyc", ".pyo"})
 def check_ag06(context: RepoContext) -> list[Violation]:
     violations: list[Violation] = []
     seen_dirs: set[str] = set()
-    for path in context.files:
+    for path in _ag06_files(context):
         relative = posix_relative(context.root, path)
         violations.extend(_check_forbidden_path(relative, seen_dirs))
         try:
@@ -58,6 +59,13 @@ def check_ag06(context: RepoContext) -> list[Violation]:
                 )
             )
     return violations
+
+
+def _ag06_files(context: RepoContext) -> tuple[Path, ...]:
+    files = list(context.files)
+    if context.skip_fixture_tree:
+        files.extend(iter_fixture_files(context.root))
+    return tuple(files)
 
 
 def _check_forbidden_path(relative: str, seen_dirs: set[str]) -> list[Violation]:

@@ -41,6 +41,14 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
     ("ag02_negative_list_value", "AG-02"),
     ("ag02_negative_vars_lookup", "AG-02"),
     ("ag02_negative_partial", "AG-02"),
+    ("ag02_negative_tuple_import_module", "AG-02"),
+    ("ag02_negative_walrus_later", "AG-02"),
+    ("ag02_negative_dunder_call", "AG-02"),
+    ("ag02_negative_import_fromlist", "AG-02"),
+    ("ag02_negative_import_attr", "AG-02"),
+    ("ag02_negative_import_as_attr", "AG-02"),
+    ("ag02_negative_import_module_attr", "AG-02"),
+    ("ag03_negative_components_prefix", "AG-03"),
     ("ag03_negative", "AG-03"),
     ("ag03_negative_relative_import", "AG-03"),
     ("ag03_negative_dynamic_import", "AG-03"),
@@ -110,3 +118,25 @@ def test_ag06_rejects_oversized_file(tmp_path: Path) -> None:
 def test_each_rule_has_negative_fixture() -> None:
     covered = {rule_id for _, rule_id in NEGATIVE_FIXTURES}
     assert covered == {"AG-01", "AG-02", "AG-03", "AG-04", "AG-05", "AG-06"}
+
+
+def test_missing_root_fails(tmp_path: Path) -> None:
+    missing = tmp_path / "does-not-exist"
+    completed = run_archgate(missing)
+    assert completed.returncode != 0
+    assert "does not exist" in completed.stdout or "does not exist" in completed.stderr
+
+
+def test_ag06_scans_fixture_directory(tmp_path: Path) -> None:
+    fixture_root = tmp_path / "tools" / "archgate" / "fixtures"
+    leak = fixture_root / "logs" / "app.log"
+    leak.parent.mkdir(parents=True)
+    leak.write_text("leak\n", encoding="utf-8")
+    (fixture_root / "DSH_HOME").mkdir()
+    (fixture_root / "DSH_HOME" / "c.json").write_text("{}\n", encoding="utf-8")
+    result = check_repo(tmp_path)
+    assert not result.ok
+    assert any(violation.rule_id == "AG-06" for violation in result.violations)
+    completed = run_archgate(tmp_path)
+    assert completed.returncode != 0
+    assert "AG-06" in completed.stdout

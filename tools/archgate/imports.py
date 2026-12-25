@@ -24,6 +24,8 @@ class ImportRef:
     star: bool = False
     dynamic: bool = False
     unresolved_dynamic: bool = False
+    fromlist: tuple[str, ...] = ()
+    bound_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,14 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                refs.append(ImportRef(module=alias.name, names=(), lineno=node.lineno))
+                refs.append(
+                    ImportRef(
+                        module=normalize_module(alias.name),
+                        names=(),
+                        lineno=node.lineno,
+                        bound_name=alias.asname or alias.name.split(".", maxsplit=1)[0],
+                    )
+                )
         elif isinstance(node, ast.ImportFrom):
             resolved = _resolve_import_from(node, file_module, is_package)
             if resolved is None:
@@ -75,7 +84,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
             names = tuple(alias.name for alias in node.names if alias.name != "*")
             refs.append(
                 ImportRef(
-                    module=resolved,
+                    module=normalize_module(resolved),
                     names=names,
                     lineno=node.lineno,
                     star=star,
@@ -86,6 +95,7 @@ def parse_python_imports(path: Path, root: Path) -> ParseResult:
             if dynamic is not None:
                 refs.append(dynamic)
     refs.extend(_value_leak_refs(tree, bindings))
+    refs.extend(_package_attribute_refs(tree, bindings, refs))
     return ParseResult(refs=tuple(refs))
 
 
@@ -283,11 +293,21 @@ def _dynamic_import_ref(node: ast.Call, bindings: _Bindings) -> ImportRef | None
         )
     first = node.args[0]
     if isinstance(first, ast.Constant) and isinstance(first.value, str) and first.value:
+        fromlist, unresolved = _fromlist_names(node)
+        if unresolved:
+            return ImportRef(
+                module="",
+                names=(),
+                lineno=node.lineno,
+                dynamic=True,
+                unresolved_dynamic=True,
+            )
         return ImportRef(
-            module=first.value,
+            module=normalize_module(first.value),
             names=(),
             lineno=node.lineno,
             dynamic=True,
+            fromlist=fromlist,
         )
     return ImportRef(
         module="",
@@ -306,6 +326,8 @@ def _callee_kind(func: ast.expr, bindings: _Bindings) -> str | None:
             return "dynamic"
         return None
     if isinstance(func, ast.Attribute):
+        if func.attr == "__call__":
+            return _callee_kind(func.value, bindings)
         if func.attr in _DYNAMIC_FUNCS:
             return "dynamic"
         if isinstance(func.value, ast.Name) and func.value.id in bindings.tainted_names:
@@ -333,6 +355,10 @@ def _value_leak_refs(tree: ast.AST, bindings: _Bindings) -> list[ImportRef]:
             and _is_direct_dynamic_callee(node, bindings)
         ):
             continue
+        if isinstance(parent, ast.Attribute) and parent.attr == "__call__":
+            grandparent = parents.get(parent)
+            if isinstance(grandparent, ast.Call) and grandparent.func is parent:
+                continue
         marker = id(node)
         if marker in seen:
             continue
@@ -369,6 +395,8 @@ def _is_dynamic_func_value(node: ast.expr, bindings: _Bindings) -> bool:
             return True
         return node.id in bindings.dynamic_names or node.id in _DYNAMIC_FUNCS
     if isinstance(node, ast.Attribute):
+        if node.attr == "__call__" and _is_dynamic_func_value(node.value, bindings):
+            return True
         if node.attr in _DYNAMIC_FUNCS:
             return True
         return isinstance(node.value, ast.Name) and node.value.id in bindings.tainted_names
@@ -410,8 +438,15 @@ def _is_namespace_mapping(node: ast.expr, bindings: _Bindings) -> bool:
     )
 
 
+def normalize_module(module: str) -> str:
+    prefix = "components."
+    if module.startswith(prefix):
+        return module[len(prefix) :]
+    return module
+
+
 def top_level_module(module: str) -> str:
-    return module.split(".", maxsplit=1)[0]
+    return normalize_module(module).split(".", maxsplit=1)[0]
 
 
 def is_stdlib(module: str) -> bool:
@@ -426,6 +461,120 @@ def iter_python_files(files: tuple[Path, ...], directory: Path) -> tuple[Path, .
         if is_under(path, directory):
             matched.append(path)
     return tuple(matched)
+
+
+def _fromlist_names(node: ast.Call) -> tuple[tuple[str, ...], bool]:
+    value: ast.expr | None = None
+    if len(node.args) >= 4:
+        value = node.args[3]
+    for keyword in node.keywords:
+        if keyword.arg == "fromlist":
+            value = keyword.value
+    if value is None:
+        return (), False
+    if not isinstance(value, (ast.List, ast.Tuple)):
+        return (), True
+    names: list[str] = []
+    for element in value.elts:
+        if isinstance(element, ast.Constant) and isinstance(element.value, str):
+            names.append(element.value)
+        else:
+            return (), True
+    return tuple(names), False
+
+
+def _package_attribute_refs(
+    tree: ast.AST,
+    bindings: _Bindings,
+    refs: list[ImportRef],
+) -> list[ImportRef]:
+    packages = _package_bindings(tree, bindings, refs)
+    extra: list[ImportRef] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr != "__call__":
+            module = _package_module_of(node.value, packages, bindings)
+            if module is None:
+                continue
+            extra.append(
+                ImportRef(
+                    module=f"{module}.{node.attr}",
+                    names=(),
+                    lineno=node.lineno,
+                )
+            )
+        elif isinstance(node, ast.Call) and _is_getattr_call(node) and len(node.args) >= 2:
+            module = _package_module_of(node.args[0], packages, bindings)
+            if module is None:
+                continue
+            attr = node.args[1]
+            if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                extra.append(
+                    ImportRef(
+                        module=f"{module}.{attr.value}",
+                        names=(),
+                        lineno=node.lineno,
+                    )
+                )
+            else:
+                extra.append(
+                    ImportRef(
+                        module="",
+                        names=(),
+                        lineno=node.lineno,
+                        unresolved_dynamic=True,
+                    )
+                )
+    return extra
+
+
+def _package_bindings(
+    tree: ast.AST,
+    bindings: _Bindings,
+    refs: list[ImportRef],
+) -> dict[str, str]:
+    packages: dict[str, str] = {}
+    for ref in refs:
+        if ref.bound_name and ref.module and "." not in ref.module:
+            packages[ref.bound_name] = ref.module
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name):
+                module = _dynamic_package_module(node.value, bindings)
+                if module is not None:
+                    packages[target.id] = module
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            module = _dynamic_package_module(node.value, bindings)
+            if module is not None:
+                packages[node.target.id] = module
+    return packages
+
+
+def _dynamic_package_module(node: ast.expr, bindings: _Bindings) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    if _callee_kind(node.func, bindings) != "dynamic" or not node.args:
+        return None
+    first = node.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str) and first.value:
+        module = normalize_module(first.value)
+        if "." not in module:
+            return module
+    return None
+
+
+def _package_module_of(
+    node: ast.expr,
+    packages: dict[str, str],
+    bindings: _Bindings,
+) -> str | None:
+    if isinstance(node, ast.Name):
+        return packages.get(node.id)
+    return _dynamic_package_module(node, bindings)
 
 
 def iter_all_python_files(files: tuple[Path, ...]) -> tuple[Path, ...]:

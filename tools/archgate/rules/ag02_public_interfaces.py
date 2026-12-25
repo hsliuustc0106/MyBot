@@ -88,6 +88,8 @@ def _check_import(
         ]
 
     interfaces = _referenced_interfaces(target_name, ref)
+    if ref.fromlist and ref.module == target_name:
+        interfaces = tuple(dict.fromkeys((*interfaces, *ref.fromlist)))
     violations: list[Violation] = []
     public = target.manifest.public_interfaces
     for interface in interfaces:

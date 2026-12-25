@@ -126,6 +126,28 @@ def _load_component(root: Path, directory: Path) -> Component:
     return component
 
 
+def iter_fixture_files(root: Path) -> tuple[Path, ...]:
+    fixture_root = fixture_tree(root)
+    if not fixture_root.is_dir():
+        return ()
+    files: list[Path] = []
+    for current, dirnames, filenames in fixture_root.walk():
+        current_path = Path(current)
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name not in {"__pycache__", ".git"}
+            and not name.startswith("ag06_negative")
+        ]
+        if current_path.name.startswith("ag06_negative"):
+            dirnames[:] = []
+            continue
+        for filename in filenames:
+            files.append(current_path / filename)
+    files.sort()
+    return tuple(files)
+
+
 def build_context(root: Path) -> RepoContext:
     resolved = root.resolve()
     skip_fixture_tree = fixture_tree(resolved).is_dir()
