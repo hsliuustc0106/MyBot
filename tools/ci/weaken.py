@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ast
 import configparser
+import fnmatch
 import io
 import json
-import os
 import re
 import shlex
 import shutil
@@ -290,78 +290,369 @@ def protected_paths_touched(base: Path, head: Path) -> list[str]:
     return sorted(touched)
 
 
-_PYTEST_VERBOSITY_FLAGS: frozenset[str] = frozenset(
-    {"-q", "-qq", "-v", "-vv", "--quiet", "--verbose"}
-)
 _VALUE_TAKING_SHORT_OPTION_CHARS: frozenset[str] = frozenset("rWocpkm")
+_DEFAULT_PYTHON_FILES: tuple[str, ...] = ("test_*.py", "*_test.py")
+_DEFAULT_PYTHON_CLASSES: tuple[str, ...] = ("Test*",)
+_DEFAULT_PYTHON_FUNCTIONS: tuple[str, ...] = ("test*",)
+_DEFAULT_NORECURSEDIRS: tuple[str, ...] = (
+    "*.egg",
+    ".*",
+    "_darcs",
+    "build",
+    "CVS",
+    "dist",
+    "node_modules",
+    "venv",
+    "{arch}",
+)
+_UNITTEST_TESTCASE_NAMES: frozenset[str] = frozenset({"TestCase", "IsolatedAsyncioTestCase"})
 
 
-def _strip_verbosity_from_addopts_token(token: str) -> str | None:
-    if token in _PYTEST_VERBOSITY_FLAGS:
-        return None
-    if not token.startswith("-") or token.startswith("--") or token == "-":
-        return token
-    kept: list[str] = []
-    cluster = token[1:]
-    index = 0
-    while index < len(cluster):
-        char = cluster[index]
-        if char in _VALUE_TAKING_SHORT_OPTION_CHARS:
-            kept.append(char)
-            kept.append(cluster[index + 1 :])
-            break
-        if char not in {"q", "v"}:
-            kept.append(char)
-        index += 1
-    if not kept:
-        return None
-    return "-" + "".join(kept)
+@dataclass(frozen=True)
+class _StaticPytestCollectConfig:
+    testpaths: tuple[str, ...]
+    python_files: tuple[str, ...]
+    python_classes: tuple[str, ...]
+    python_functions: tuple[str, ...]
+    norecursedirs: tuple[str, ...]
 
 
 def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
-    env = os.environ.copy()
-    env.pop("PYTEST_ADDOPTS", None)
-    kept_addopts = [
-        stripped
-        for token in _pytest_addopts(repo_root)
-        if (stripped := _strip_verbosity_from_addopts_token(token)) is not None
-    ]
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "--collect-only",
-            "-q",
-            "-o",
-            "addopts=" + shlex.join(kept_addopts),
-            "-p",
-            "no:cacheprovider",
-        ],
-        cwd=repo_root,
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    output = f"{completed.stdout}\n{completed.stderr}"
-    if completed.returncode not in {0, 5}:
-        detail = output.strip() or f"pytest 收集失败，退出码 {completed.returncode}"
-        return frozenset(), detail
-    node_ids = _parse_collected_node_ids(completed.stdout)
-    if completed.returncode == 0 and not node_ids:
-        return frozenset(), "pytest 收集成功但未解析到任何 node id"
-    return node_ids, None
-
-
-def _parse_collected_node_ids(stdout: str) -> frozenset[str]:
+    """静态解析测试源码收集 node id，不 import、不执行树中的代码。"""
+    try:
+        root = repo_root.resolve()
+    except OSError as exc:
+        return frozenset(), f"无法解析仓库根目录：{exc}"
+    if not root.is_dir():
+        return frozenset(), "仓库根目录不存在"
+    config, config_error = _static_pytest_collect_config(root)
+    if config_error is not None or config is None:
+        return frozenset(), config_error or "无法读取 pytest 收集配置"
+    test_files, files_error = _iter_static_test_files(root, config)
+    if files_error is not None:
+        return frozenset(), files_error
     node_ids: set[str] = set()
-    for raw_line in stdout.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("=") or "::" not in line:
-            continue
-        node_ids.add(line)
-    return frozenset(node_ids)
+    for path in test_files:
+        relative = path.relative_to(root).as_posix()
+        file_ids, file_error = _collect_node_ids_from_test_file(path, relative, root, config)
+        if file_error is not None:
+            return frozenset(), file_error
+        node_ids.update(file_ids)
+    return frozenset(node_ids), None
+
+
+def _static_pytest_collect_config(
+    repo_root: Path,
+) -> tuple[_StaticPytestCollectConfig | None, str | None]:
+    try:
+        section = _pytest_ini_section(repo_root) or {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, configparser.Error) as exc:
+        return None, f"无法读取 pytest 收集配置：{type(exc).__name__}: {exc}"
+    testpaths = _split_pytest_option(section.get("testpaths", ""))
+    python_files = _union_patterns(
+        _DEFAULT_PYTHON_FILES, _split_pytest_option(section.get("python_files", ""))
+    )
+    python_classes = _union_patterns(
+        _DEFAULT_PYTHON_CLASSES, _split_pytest_option(section.get("python_classes", ""))
+    )
+    python_functions = _union_patterns(
+        _DEFAULT_PYTHON_FUNCTIONS, _split_pytest_option(section.get("python_functions", ""))
+    )
+    norecursedirs = _union_patterns(
+        _DEFAULT_NORECURSEDIRS, _split_pytest_option(section.get("norecursedirs", ""))
+    )
+    return (
+        _StaticPytestCollectConfig(
+            testpaths=testpaths,
+            python_files=python_files,
+            python_classes=python_classes,
+            python_functions=python_functions,
+            norecursedirs=norecursedirs,
+        ),
+        None,
+    )
+
+
+def _split_pytest_option(raw: str) -> tuple[str, ...]:
+    return tuple(part for part in raw.replace("\n", " ").split() if part)
+
+
+def _union_patterns(defaults: tuple[str, ...], configured: tuple[str, ...]) -> tuple[str, ...]:
+    seen: list[str] = []
+    for pattern in (*defaults, *configured):
+        if pattern not in seen:
+            seen.append(pattern)
+    return tuple(seen)
+
+
+def _iter_static_test_files(
+    repo_root: Path, config: _StaticPytestCollectConfig
+) -> tuple[tuple[Path, ...], str | None]:
+    search_roots, roots_error = _static_collection_roots(repo_root, config)
+    if roots_error is not None:
+        return (), roots_error
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for search_root in search_roots:
+        files, error = _walk_static_test_files(repo_root, search_root, config)
+        if error is not None:
+            return (), error
+        for path in files:
+            if path in seen:
+                continue
+            seen.add(path)
+            found.append(path)
+    found.sort(key=lambda item: item.relative_to(repo_root).as_posix())
+    return tuple(found), None
+
+
+def _static_collection_roots(
+    repo_root: Path, config: _StaticPytestCollectConfig
+) -> tuple[tuple[Path, ...], str | None]:
+    if not config.testpaths:
+        return (repo_root,), None
+    roots: list[Path] = []
+    for raw in config.testpaths:
+        candidate = Path(raw)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            return (), f"pytest testpaths 逃出仓库树：{raw}"
+        path = repo_root / candidate
+        escape_error = _symlink_escape_error(repo_root, path, raw)
+        if escape_error is not None:
+            return (), escape_error
+        if not path.exists():
+            return (), f"pytest testpaths 不存在：{raw}"
+        roots.append(path)
+    return tuple(roots), None
+
+
+def _walk_static_test_files(
+    repo_root: Path, search_root: Path, config: _StaticPytestCollectConfig
+) -> tuple[tuple[Path, ...], str | None]:
+    if search_root.is_file() or search_root.is_symlink():
+        relative = _relative_under_root(repo_root, search_root)
+        if relative is None:
+            return (), f"测试路径逃出仓库树：{search_root}"
+        if search_root.is_symlink():
+            escape_error = _symlink_escape_error(repo_root, search_root, relative)
+            if escape_error is not None:
+                return (), escape_error
+        if search_root.is_file() and _matches_any_pattern(search_root.name, config.python_files):
+            return (search_root,), None
+        if search_root.is_file():
+            return (), None
+    if not search_root.is_dir():
+        return (), f"无法读取测试路径：{search_root}"
+    found: list[Path] = []
+    stack = [search_root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir(), key=lambda item: item.name)
+        except OSError as exc:
+            relative = _relative_under_root(repo_root, current) or current.as_posix()
+            return (), f"无法列出测试目录 {relative}：{exc}"
+        for entry in entries:
+            relative = _relative_under_root(repo_root, entry)
+            if relative is None:
+                return (), f"测试路径逃出仓库树：{entry}"
+            if entry.is_symlink():
+                escape_error = _symlink_escape_error(repo_root, entry, relative)
+                if escape_error is not None:
+                    return (), escape_error
+                if not entry.exists():
+                    return (), f"无法读取符号链接：{relative}"
+            if entry.is_dir():
+                if _should_skip_collection_dir(entry.name, config.norecursedirs):
+                    continue
+                stack.append(entry)
+                continue
+            if not entry.is_file():
+                continue
+            if _matches_any_pattern(entry.name, config.python_files):
+                found.append(entry)
+    return tuple(found), None
+
+
+def _should_skip_collection_dir(name: str, norecursedirs: tuple[str, ...]) -> bool:
+    if name in SKIP_DIR_NAMES:
+        return True
+    return _matches_any_pattern(name, norecursedirs)
+
+
+def _matches_any_pattern(name: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+
+
+def _relative_under_root(repo_root: Path, path: Path) -> str | None:
+    try:
+        return path.relative_to(repo_root).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(repo_root).as_posix()
+        except (OSError, ValueError):
+            return None
+
+
+def _symlink_escape_error(repo_root: Path, path: Path, relative: str) -> str | None:
+    if not path.is_symlink() and not _has_symlink_parent(repo_root, path):
+        return None
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(repo_root)
+    except (OSError, ValueError):
+        return f"符号链接逃出仓库树：{relative}"
+    return None
+
+
+def _has_symlink_parent(repo_root: Path, path: Path) -> bool:
+    current = path
+    root = repo_root
+    while current != root and current != current.parent:
+        if current.is_symlink():
+            return True
+        current = current.parent
+    return False
+
+
+def _collect_node_ids_from_test_file(
+    path: Path,
+    relative: str,
+    repo_root: Path,
+    config: _StaticPytestCollectConfig,
+) -> tuple[frozenset[str], str | None]:
+    escape_error = _symlink_escape_error(repo_root, path, relative)
+    if escape_error is not None:
+        return frozenset(), escape_error
+    try:
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return frozenset(), f"测试文件不是 UTF-8：{relative}"
+    except OSError as exc:
+        return frozenset(), f"无法读取测试文件 {relative}：{exc}"
+    try:
+        tree = ast.parse(source, filename=relative)
+    except SyntaxError as exc:
+        detail = exc.msg or "syntax error"
+        return frozenset(), f"测试文件无法解析 {relative}：{detail}"
+    aliases, unittest_modules = _unittest_bindings(tree)
+    node_ids: set[str] = set()
+    for node in _iter_static_defs(tree.body):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if _matches_any_pattern(node.name, config.python_functions):
+                node_ids.add(f"{relative}::{node.name}")
+        elif isinstance(node, ast.ClassDef):
+            node_ids.update(
+                _collect_node_ids_from_class(
+                    node,
+                    relative,
+                    node.name,
+                    config,
+                    aliases,
+                    unittest_modules,
+                )
+            )
+    return frozenset(node_ids), None
+
+
+def _collect_node_ids_from_class(
+    node: ast.ClassDef,
+    relative: str,
+    qualname: str,
+    config: _StaticPytestCollectConfig,
+    aliases: frozenset[str],
+    unittest_modules: frozenset[str],
+) -> set[str]:
+    found: set[str] = set()
+    collect_methods = _class_is_collectable(node, config, aliases, unittest_modules)
+    if collect_methods and not _class_defines_constructor(node):
+        for child in _iter_static_defs(node.body):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and _matches_any_pattern(
+                child.name, config.python_functions
+            ):
+                found.add(f"{relative}::{qualname}::{child.name}")
+    for child in _iter_static_defs(node.body):
+        if isinstance(child, ast.ClassDef):
+            found.update(
+                _collect_node_ids_from_class(
+                    child,
+                    relative,
+                    f"{qualname}::{child.name}",
+                    config,
+                    aliases,
+                    unittest_modules,
+                )
+            )
+    return found
+
+
+def _class_is_collectable(
+    node: ast.ClassDef,
+    config: _StaticPytestCollectConfig,
+    aliases: frozenset[str],
+    unittest_modules: frozenset[str],
+) -> bool:
+    if _matches_any_pattern(node.name, config.python_classes):
+        return True
+    return any(_is_unittest_testcase_base(base, aliases, unittest_modules) for base in node.bases)
+
+
+def _class_defines_constructor(node: ast.ClassDef) -> bool:
+    for child in node.body:
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and child.name in {
+            "__init__",
+            "__new__",
+        }:
+            return True
+    return False
+
+
+def _is_unittest_testcase_base(
+    base: ast.expr, aliases: frozenset[str], unittest_modules: frozenset[str]
+) -> bool:
+    if isinstance(base, ast.Name):
+        return base.id in aliases
+    parts = _attribute_parts(base)
+    if not parts:
+        return False
+    if parts[-1] not in _UNITTEST_TESTCASE_NAMES:
+        return False
+    if len(parts) == 1:
+        return True
+    return parts[0] in unittest_modules or parts[0] == "unittest"
+
+
+def _unittest_bindings(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]]:
+    aliases = set(_UNITTEST_TESTCASE_NAMES)
+    modules = {"unittest"}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "unittest" or alias.name.startswith("unittest."):
+                    modules.add(alias.asname or "unittest")
+        elif isinstance(node, ast.ImportFrom) and node.module in {"unittest", "unittest.case"}:
+            for alias in node.names:
+                if alias.name == "*":
+                    aliases.update(_UNITTEST_TESTCASE_NAMES)
+                elif alias.name in _UNITTEST_TESTCASE_NAMES:
+                    aliases.add(alias.asname or alias.name)
+    return frozenset(aliases), frozenset(modules)
+
+
+def _iter_static_defs(body: Sequence[ast.stmt]) -> Iterable[ast.stmt]:
+    for node in body:
+        yield node
+        if isinstance(node, ast.If):
+            yield from _iter_static_defs(node.body)
+            yield from _iter_static_defs(node.orelse)
+        elif isinstance(node, ast.Try):
+            yield from _iter_static_defs(node.body)
+            for handler in node.handlers:
+                yield from _iter_static_defs(handler.body)
+            yield from _iter_static_defs(node.orelse)
+            yield from _iter_static_defs(node.finalbody)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            yield from _iter_static_defs(node.body)
 
 
 def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:

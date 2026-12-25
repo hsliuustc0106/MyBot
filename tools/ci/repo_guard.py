@@ -1,4 +1,7 @@
-"""Trusted repo-guard entry point: weakening detection plus main's pytest suite."""
+"""Trusted repo-guard entry point: weakening detection plus main's pytest suite.
+
+削弱检测用静态 AST 收集测试 node id，不 import、不执行 base 或 head 树中的代码。
+"""
 
 from __future__ import annotations
 
