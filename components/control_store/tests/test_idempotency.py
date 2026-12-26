@@ -33,3 +33,11 @@ def test_accept_send_conflict_on_different_text(store: ControlStore) -> None:
     with pytest.raises(ControlStoreConflict) as exc:
         store.accept_send("sess-1", "op-1", "other")
     assert exc.value.code == "CONFLICT"
+
+
+def test_accept_send_conflict_on_different_session(store: ControlStore) -> None:
+    store.accept_send("sess-1", "op-1", "hello")
+    with pytest.raises(ControlStoreConflict) as exc:
+        store.accept_send("sess-2", "op-1", "hello")
+    assert exc.value.code == "CONFLICT"
+    assert store.list_visible_messages("sess-2") == ()

@@ -45,3 +45,35 @@ def test_history_clear_hides_visible_messages(store: ControlStore) -> None:
     result = store.history_clear("sess-1", "op-clear")
     assert result.cleared is True
     assert store.list_visible_messages("sess-1") == ()
+
+
+def test_phase1_crash_recovery_completes_original_clear_operation(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    crashing = ControlStore(path, crash_after_clear_phase=1)
+    try:
+        _seed_history(crashing)
+        with pytest.raises(RuntimeError, match="phase 1"):
+            crashing.history_clear("sess-1", "op-clear")
+    finally:
+        crashing.close()
+
+    recovered = ControlStore(path)
+    try:
+        recovered.startup_recover()
+        found = recovered.reconcile_operation("op-clear")
+        assert found is not None
+        assert found.status == "completed"
+        accepted = recovered.accept_send("sess-1", "op-2", "after-clear")
+        recovered.mark_running(accepted.run_id)
+        recovered.commit_terminal(
+            accepted.run_id,
+            TerminalOutcome(status="completed", text="kept"),
+        )
+        visible_before_retry = recovered.list_visible_messages("sess-1")
+        assert [item.text for item in visible_before_retry] == ["after-clear", "kept"]
+        retry = recovered.history_clear("sess-1", "op-clear")
+        assert retry.cleared is True
+        visible_after_retry = recovered.list_visible_messages("sess-1")
+        assert [item.text for item in visible_after_retry] == ["after-clear", "kept"]
+    finally:
+        recovered.close()

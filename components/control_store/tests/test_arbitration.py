@@ -73,7 +73,7 @@ def test_barrier_stress_exactly_one_terminal(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     store = ControlStore(path)
     try:
-        for index in range(200):
+        for index in range(1000):
             session_id = f"sess-{index}"
             operation_id = f"op-{index}"
             accepted = store.accept_send(session_id, operation_id, "hello")

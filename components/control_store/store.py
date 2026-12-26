@@ -274,7 +274,11 @@ class ControlStore:
         try:
             existing = self._operation(conn, operation_id)
             if existing is not None:
-                if existing.kind != "message.send" or existing.payload_text != text:
+                if (
+                    existing.kind != "message.send"
+                    or existing.payload_text != text
+                    or existing.session_id != session_id
+                ):
                     raise ControlStoreConflict()
                 if existing.run_id is None or existing.user_message_id is None:
                     raise ControlStoreError("INVALID", "stored send operation is incomplete")
@@ -502,17 +506,24 @@ class ControlStore:
             raise
         for row in rows:
             run_id = str(row["id"])
-            self._commit_terminal(
+            committed = self._commit_terminal(
                 run_id,
                 TerminalOutcome(status="unknown", draft_text=""),
             )
-            unknown_ids.append(run_id)
+            if committed.status == "unknown":
+                unknown_ids.append(run_id)
         clear_rows = self._write_conn.execute(
-            "SELECT id FROM sessions WHERE clear_phase > 0"
+            """
+            SELECT sessions.id AS session_id, tombstones.operation_id AS operation_id
+            FROM sessions
+            LEFT JOIN tombstones ON tombstones.session_id = sessions.id
+            WHERE sessions.clear_phase > 0
+            """
         ).fetchall()
         for row in clear_rows:
-            session_id = str(row["id"])
-            self._history_clear(session_id, None)
+            session_id = str(row["session_id"])
+            operation_id = None if row["operation_id"] is None else str(row["operation_id"])
+            self._history_clear(session_id, operation_id)
             resumed.append(session_id)
         self._purge_expired_drafts()
         return RecoverResult(unknown_run_ids=tuple(unknown_ids), resumed_clears=tuple(resumed))
