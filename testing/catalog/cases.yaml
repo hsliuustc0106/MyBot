@@ -346,6 +346,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: runtime-lifecycle
+    path: components/runtime/tests/test_lifecycle.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: runtime-assemble
     path: components/runtime/tests/test_assemble.py
     lane: L1
@@ -497,4 +504,18 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: s7-start-and-lock
+    path: testing/s7/tests/test_start_and_lock.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: s7-crash-recover
+    path: testing/s7/tests/test_crash_recover.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
 

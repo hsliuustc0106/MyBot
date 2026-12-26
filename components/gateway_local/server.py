@@ -379,6 +379,7 @@ class GatewayLocal:
                 stale.append(websocket)
         for websocket in stale:
             self._clients.pop(websocket, None)
+            self._features.pop(websocket, None)
 
     async def _send_result(
         self,

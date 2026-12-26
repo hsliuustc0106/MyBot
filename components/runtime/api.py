@@ -10,6 +10,7 @@ from runtime.assemble import (
     assemble,
     start_harness,
 )
+from runtime.cli import main
 
 __all__ = [
     "DEFAULT_HARNESS",
@@ -17,5 +18,6 @@ __all__ = [
     "Runtime",
     "RuntimeConfig",
     "assemble",
+    "main",
     "start_harness",
 ]
