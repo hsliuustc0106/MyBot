@@ -56,7 +56,7 @@
 - 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
 - 绝不执行 PR 修改过的工作流或闸门脚本。削弱检测以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动。
 - `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。`test_later_slice_trees_are_absent` 只检查测试文件所在树，避免后续切片新增 `tools/archgate/` 或 `components/` 时被 `main` 上的旧断言卡住。工作流安全断言读取 `MYBOT_REPO_ROOT` 下的 `repo-guard.yml`。
-- 削弱检测里的 `collect_test_node_ids` 只对 `base` 与 `head` 树做静态 AST 解析，收集 pytest 风格的测试 node id。它不 import、不执行树中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。语法错误、非 UTF-8、无法读取的测试文件，以及逃出仓库树的符号链接，一律失败关闭。
+- 削弱检测里的 `collect_test_node_ids` 只对 `base` 与 `head` 树做静态 AST 解析，收集 pytest 风格的测试 node id。它不 import、不执行树中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。只收集模块与类体中无条件的顶层 `def test_*` / `async def test_*`；放入 `if` / `try` / `with` 的定义不计入。按语句顺序处理 `__test__`、`del` 与重新绑定。`@pytest.fixture`、`@fixture`、`@pytest_asyncio.fixture` 以及 `*.fixture` / `*.fixture(...)` 装饰的函数视为 fixture，不计入测试 node id。`@pytest.mark.parametrize` 只静态展开字面量序列、模块级常量、同文件可静态求值的辅助函数，以及仓库内 `Path` / `glob` / `rglob` / `iterdir` 枚举；叠层 parametrize 按笛卡尔积展开。无法静态解析的 `argvalues` 失败关闭。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置、目录符号链接与遍历循环、以及逃出仓库树的符号链接，一律失败关闭。
 - `repo-guard` 的检查名是必过状态检查。
 - 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
 - PR 对测试或工作流的修改，只在合并之后才生效。
@@ -86,7 +86,7 @@
 
 一旦触及这些路径，`repo-guard` 对削弱行为硬失败，包括：
 
-- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件即使为空或只有注释，只要被新增或修改也视为削弱，交所有者处理。收集 node id 使用静态 AST，不执行 pytest `addopts`；若 main 有测试而收集结果为空，或测试文件无法解析，失败关闭
+- `main` 的任一 pytest node id 在 PR 中缺失。唯一例外是 `tools/ci/removed-tests.txt` 列出的 node id；该文件即使为空或只有注释，只要被新增或修改也视为削弱，交所有者处理。收集 node id 使用静态 AST，不执行 pytest `addopts`；`parametrize` 用例被清空或删减、既有测试被改成 fixture、若 main 有测试而收集结果为空，或测试文件 / pytest 配置无法解析，失败关闭
 - pytest `addopts` 新增过滤参数（如 `--deselect`、`-k`、`-m`、`--ignore`、`--ignore-glob`、`-p no:...`）
 - 新增 `skip` / `xfail` / `skipif`，以及测试或 `conftest.py` 中的 `pytest.skip()`、`pytest.importorskip()`、`pytest.xfail()`、`unittest.skip` / `skipIf` / `skipUnless`
 - `conftest.py` 新增 `collect_ignore`、`collect_ignore_glob` 或 `pytest_collection_modifyitems`

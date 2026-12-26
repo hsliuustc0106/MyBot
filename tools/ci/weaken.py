@@ -341,9 +341,15 @@ def collect_test_node_ids(repo_root: Path) -> tuple[frozenset[str], str | None]:
     return frozenset(node_ids), None
 
 
+_UNRESOLVED = object()
+
+
 def _static_pytest_collect_config(
     repo_root: Path,
 ) -> tuple[_StaticPytestCollectConfig | None, str | None]:
+    parse_error = _pytest_collect_config_parse_error(repo_root)
+    if parse_error is not None:
+        return None, parse_error
     try:
         section = _pytest_ini_section(repo_root) or {}
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, configparser.Error) as exc:
@@ -371,6 +377,37 @@ def _static_pytest_collect_config(
         ),
         None,
     )
+
+
+def _pytest_collect_config_parse_error(repo_root: Path) -> str | None:
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.is_file():
+        _loaded, error = _try_load_toml(pyproject)
+        if error is not None:
+            return f"pyproject.toml 无法解析：{error}"
+    for name in ("pytest.toml", ".pytest.toml"):
+        path = repo_root / name
+        if not path.is_file():
+            continue
+        _loaded, error = _try_load_toml(path)
+        if error is not None:
+            return f"{name} 无法解析：{error}"
+    ini_files = (
+        ("pytest.ini", "pytest"),
+        (".pytest.ini", "pytest"),
+        ("tox.ini", "pytest"),
+        ("setup.cfg", "tool:pytest"),
+    )
+    for name, _section in ini_files:
+        path = repo_root / name
+        if not path.is_file():
+            continue
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(path, encoding="utf-8")
+        except (configparser.Error, OSError, UnicodeDecodeError) as exc:
+            return f"{name} 无法解析：{type(exc).__name__}: {exc}"
+    return None
 
 
 def _split_pytest_option(raw: str) -> tuple[str, ...]:
@@ -437,6 +474,8 @@ def _walk_static_test_files(
             escape_error = _symlink_escape_error(repo_root, search_root, relative)
             if escape_error is not None:
                 return (), escape_error
+            if search_root.is_dir():
+                return (), f"测试目录是符号链接：{relative}"
         if search_root.is_file() and _matches_any_pattern(search_root.name, config.python_files):
             return (search_root,), None
         if search_root.is_file():
@@ -445,6 +484,11 @@ def _walk_static_test_files(
         return (), f"无法读取测试路径：{search_root}"
     found: list[Path] = []
     stack = [search_root]
+    visited: set[Path] = set()
+    try:
+        visited.add(search_root.resolve())
+    except OSError as exc:
+        return (), f"无法解析测试路径：{exc}"
     while stack:
         current = stack.pop()
         try:
@@ -462,9 +506,18 @@ def _walk_static_test_files(
                     return (), escape_error
                 if not entry.exists():
                     return (), f"无法读取符号链接：{relative}"
+                if entry.is_dir():
+                    return (), f"测试目录是符号链接：{relative}"
             if entry.is_dir():
                 if _should_skip_collection_dir(entry.name, config.norecursedirs):
                     continue
+                try:
+                    resolved = entry.resolve()
+                except OSError as exc:
+                    return (), f"无法解析测试目录 {relative}：{exc}"
+                if resolved in visited:
+                    return (), f"测试目录遍历出现循环：{relative}"
+                visited.add(resolved)
                 stack.append(entry)
                 continue
             if not entry.is_file():
@@ -524,66 +577,924 @@ def _collect_node_ids_from_test_file(
     escape_error = _symlink_escape_error(repo_root, path, relative)
     if escape_error is not None:
         return frozenset(), escape_error
+    tree, parse_error = _parse_python_file(path, relative)
+    if parse_error is not None or tree is None:
+        return frozenset(), parse_error or f"测试文件无法解析 {relative}"
+    collector = _StaticTestCollector(repo_root, path, relative, config)
+    return collector.collect_module(tree)
+
+
+def _parse_python_file(path: Path, relative: str) -> tuple[ast.Module | None, str | None]:
     try:
         source = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        return frozenset(), f"测试文件不是 UTF-8：{relative}"
+        return None, f"测试文件不是 UTF-8：{relative}"
     except OSError as exc:
-        return frozenset(), f"无法读取测试文件 {relative}：{exc}"
+        return None, f"无法读取测试文件 {relative}：{exc}"
     try:
-        tree = ast.parse(source, filename=relative)
+        parsed = ast.parse(source, filename=relative)
     except SyntaxError as exc:
         detail = exc.msg or "syntax error"
-        return frozenset(), f"测试文件无法解析 {relative}：{detail}"
-    aliases, unittest_modules = _unittest_bindings(tree)
-    node_ids: set[str] = set()
-    for node in _iter_static_defs(tree.body):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            if _matches_any_pattern(node.name, config.python_functions):
-                node_ids.add(f"{relative}::{node.name}")
-        elif isinstance(node, ast.ClassDef):
-            node_ids.update(
-                _collect_node_ids_from_class(
-                    node,
-                    relative,
-                    node.name,
-                    config,
-                    aliases,
-                    unittest_modules,
-                )
-            )
-    return frozenset(node_ids), None
+        return None, f"测试文件无法解析 {relative}：{detail}"
+    return parsed, None
 
 
-def _collect_node_ids_from_class(
-    node: ast.ClassDef,
-    relative: str,
-    qualname: str,
-    config: _StaticPytestCollectConfig,
-    aliases: frozenset[str],
-    unittest_modules: frozenset[str],
-) -> set[str]:
-    found: set[str] = set()
-    collect_methods = _class_is_collectable(node, config, aliases, unittest_modules)
-    if collect_methods and not _class_defines_constructor(node):
-        for child in _iter_static_defs(node.body):
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and _matches_any_pattern(
-                child.name, config.python_functions
+class _StaticTestCollector:
+    def __init__(
+        self,
+        repo_root: Path,
+        file_path: Path,
+        relative: str,
+        config: _StaticPytestCollectConfig,
+    ) -> None:
+        self.repo_root = repo_root
+        self.file_path = file_path
+        self.relative = relative
+        self.config = config
+        self.aliases: frozenset[str] = frozenset()
+        self.unittest_modules: frozenset[str] = frozenset()
+        self.testcase_classes: frozenset[str] = frozenset()
+        self.import_cache: dict[Path, dict[str, object]] = {}
+
+    def collect_module(self, tree: ast.Module) -> tuple[frozenset[str], str | None]:
+        self.aliases, self.unittest_modules = _unittest_bindings(tree)
+        self.testcase_classes = _unittest_subclass_names(tree, self.aliases, self.unittest_modules)
+        env = _StaticEvalEnv(
+            repo_root=self.repo_root,
+            file_path=self.file_path,
+            bindings={"__file__": str(self.file_path)},
+            functions={},
+            collector=self,
+        )
+        live_functions: dict[str, set[str]] = {}
+        live_classes: dict[str, set[str]] = {}
+        module_enabled = True
+        for stmt in tree.body:
+            bind_error = self._bind_statement(stmt, env)
+            if bind_error is not None:
+                return frozenset(), bind_error
+            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+                live_classes.pop(stmt.name, None)
+                if _matches_any_pattern(stmt.name, self.config.python_functions):
+                    ids, error = self._node_ids_for_function(stmt, stmt.name, env)
+                    if error is not None:
+                        return frozenset(), error
+                    live_functions[stmt.name] = ids
+                else:
+                    live_functions.pop(stmt.name, None)
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                live_functions.pop(stmt.name, None)
+                ids, error = self._collect_class(stmt, stmt.name, env)
+                if error is not None:
+                    return frozenset(), error
+                live_classes[stmt.name] = ids
+                continue
+            rebound = _rebound_names(stmt)
+            for name in rebound:
+                live_functions.pop(name, None)
+                live_classes.pop(name, None)
+            disabled = _disabled_test_targets(stmt, env)
+            if disabled.module:
+                module_enabled = disabled.module_enabled
+            for func_name in disabled.functions:
+                live_functions.pop(func_name, None)
+            for class_name in disabled.classes:
+                live_classes.pop(class_name, None)
+            for class_name, method_name in disabled.methods:
+                _drop_class_method(live_classes, self.relative, class_name, method_name)
+            attr_target = _attribute_target(stmt)
+            if attr_target is not None and attr_target[1] != "__test__":
+                _drop_class_method(live_classes, self.relative, attr_target[0], attr_target[1])
+        if not module_enabled:
+            return frozenset(), None
+        node_ids: set[str] = set()
+        for ids in live_functions.values():
+            node_ids.update(ids)
+        for ids in live_classes.values():
+            node_ids.update(ids)
+        return frozenset(node_ids), None
+
+    def _collect_class(
+        self,
+        node: ast.ClassDef,
+        qualname: str,
+        module_env: _StaticEvalEnv,
+    ) -> tuple[set[str], str | None]:
+        if not _class_is_collectable(
+            node, self.config, self.aliases, self.unittest_modules, self.testcase_classes
+        ):
+            nested_ids: set[str] = set()
+            for child in node.body:
+                if isinstance(child, ast.ClassDef):
+                    child_ids, error = self._collect_class(
+                        child, f"{qualname}::{child.name}", module_env
+                    )
+                    if error is not None:
+                        return set(), error
+                    nested_ids.update(child_ids)
+            return nested_ids, None
+        if _class_defines_constructor(node) and node.name not in self.testcase_classes:
+            return set(), None
+        env = module_env.child()
+        live_methods: dict[str, set[str]] = {}
+        nested: dict[str, set[str]] = {}
+        class_enabled = True
+        for stmt in node.body:
+            bind_error = self._bind_statement(stmt, env)
+            if bind_error is not None:
+                return set(), bind_error
+            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+                nested.pop(stmt.name, None)
+                if _matches_any_pattern(stmt.name, self.config.python_functions):
+                    ids, error = self._node_ids_for_function(stmt, f"{qualname}::{stmt.name}", env)
+                    if error is not None:
+                        return set(), error
+                    live_methods[stmt.name] = ids
+                else:
+                    live_methods.pop(stmt.name, None)
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                live_methods.pop(stmt.name, None)
+                ids, error = self._collect_class(stmt, f"{qualname}::{stmt.name}", env)
+                if error is not None:
+                    return set(), error
+                nested[stmt.name] = ids
+                continue
+            rebound = _rebound_names(stmt)
+            for name in rebound:
+                live_methods.pop(name, None)
+                nested.pop(name, None)
+            disabled = _disabled_test_targets(stmt, env)
+            if disabled.class_flag:
+                class_enabled = disabled.class_enabled
+            for method_name in disabled.functions:
+                live_methods.pop(method_name, None)
+        if not class_enabled:
+            return set(), None
+        found: set[str] = set()
+        for ids in live_methods.values():
+            found.update(ids)
+        for ids in nested.values():
+            found.update(ids)
+        return found, None
+
+    def _node_ids_for_function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        qualname: str,
+        env: _StaticEvalEnv,
+    ) -> tuple[set[str], str | None]:
+        if not _dunder_test_enabled(node.name, env, default=True):
+            return set(), None
+        if _is_fixture_function(node):
+            return set(), None
+        expansions, error = _parametrize_expansions(node, env)
+        if error is not None:
+            return set(), f"{self.relative}::{qualname} {error}"
+        base = f"{self.relative}::{qualname}"
+        if expansions is None:
+            return {base}, None
+        if not expansions:
+            return set(), None
+        return {f"{base}[{item}]" for item in expansions}, None
+
+    def _bind_statement(self, stmt: ast.stmt, env: _StaticEvalEnv) -> str | None:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                env.bindings[alias.asname or alias.name.split(".")[0]] = _UNRESOLVED
+            return None
+        if isinstance(stmt, ast.ImportFrom):
+            loaded = self._load_imported_bindings(stmt, env)
+            for alias in stmt.names:
+                if alias.name == "*":
+                    env.bindings.update(loaded)
+                    continue
+                env.bindings[alias.asname or alias.name] = loaded.get(alias.name, _UNRESOLVED)
+            return None
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            env.functions[stmt.name] = stmt
+            env.bindings[stmt.name] = _UNRESOLVED
+            return None
+        if isinstance(stmt, ast.ClassDef):
+            env.bindings[stmt.name] = _UNRESOLVED
+            return None
+        if isinstance(stmt, ast.Assign):
+            value = env.eval(stmt.value)
+            for target in stmt.targets:
+                _store_binding(target, value, env)
+            return None
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            _store_binding(stmt.target, env.eval(stmt.value), env)
+            return None
+        if isinstance(stmt, ast.AugAssign):
+            _store_binding(stmt.target, _UNRESOLVED, env)
+            return None
+        if isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                _store_binding(target, _UNRESOLVED, env)
+            return None
+        return None
+
+    def _load_imported_bindings(
+        self, stmt: ast.ImportFrom, env: _StaticEvalEnv
+    ) -> dict[str, object]:
+        module_file = _resolve_imported_module(self.repo_root, self.file_path, stmt)
+        if module_file is None:
+            return {}
+        cached = self.import_cache.get(module_file)
+        if cached is not None:
+            return cached
+        relative = module_file.relative_to(self.repo_root).as_posix()
+        tree, error = _parse_python_file(module_file, relative)
+        if error is not None or tree is None:
+            self.import_cache[module_file] = {}
+            return {}
+        nested = _StaticTestCollector(self.repo_root, module_file, relative, self.config)
+        nested.import_cache = self.import_cache
+        imported_env = _StaticEvalEnv(
+            repo_root=self.repo_root,
+            file_path=module_file,
+            bindings={"__file__": str(module_file)},
+            functions={},
+            collector=nested,
+        )
+        self.import_cache[module_file] = imported_env.bindings
+        for child in tree.body:
+            nested._bind_statement(child, imported_env)
+        self.import_cache[module_file] = dict(imported_env.bindings)
+        return self.import_cache[module_file]
+
+
+@dataclass
+class _StaticEvalEnv:
+    repo_root: Path
+    file_path: Path
+    bindings: dict[str, object]
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
+    collector: _StaticTestCollector
+
+    def child(self) -> _StaticEvalEnv:
+        return _StaticEvalEnv(
+            repo_root=self.repo_root,
+            file_path=self.file_path,
+            bindings=dict(self.bindings),
+            functions=dict(self.functions),
+            collector=self.collector,
+        )
+
+    def eval(self, node: ast.AST) -> object:
+        return _eval_static(node, self)
+
+
+@dataclass(frozen=True)
+class _DisabledTests:
+    module: bool = False
+    module_enabled: bool = True
+    class_flag: bool = False
+    class_enabled: bool = True
+    functions: tuple[str, ...] = ()
+    classes: tuple[str, ...] = ()
+    methods: tuple[tuple[str, str], ...] = ()
+
+
+def _dunder_test_enabled(name: str, env: _StaticEvalEnv, default: bool) -> bool:
+    key = f"{name}.__test__"
+    if key not in env.bindings:
+        return default
+    return env.bindings[key] is True
+
+
+def _literal_true(value: object) -> bool:
+    return value is True
+
+
+def _rebound_names(stmt: ast.stmt) -> tuple[str, ...]:
+    names: list[str] = []
+    if isinstance(stmt, ast.Assign):
+        for target in stmt.targets:
+            names.extend(_target_names(target))
+    elif isinstance(stmt, ast.AnnAssign | ast.AugAssign):
+        names.extend(_target_names(stmt.target))
+    elif isinstance(stmt, ast.Delete):
+        for target in stmt.targets:
+            names.extend(_target_names(target))
+    return tuple(names)
+
+
+def _target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Tuple | ast.List):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_target_names(elt))
+        return names
+    return []
+
+
+def _store_binding(target: ast.AST, value: object, env: _StaticEvalEnv) -> None:
+    if isinstance(target, ast.Name):
+        env.bindings[target.id] = value
+        return
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        env.bindings[f"{target.value.id}.{target.attr}"] = value
+        return
+    if isinstance(target, ast.Tuple | ast.List) and isinstance(value, tuple | list):
+        sequence = list(cast(Sequence[object], value))
+        if len(sequence) == len(target.elts):
+            for elt, item in zip(target.elts, sequence, strict=True):
+                _store_binding(elt, item, env)
+
+
+def _disabled_test_targets(stmt: ast.stmt, env: _StaticEvalEnv) -> _DisabledTests:
+    functions: list[str] = []
+    classes: list[str] = []
+    methods: list[tuple[str, str]] = []
+    module = False
+    module_enabled = True
+    class_flag = False
+    class_enabled = True
+
+    def disable_name(name: str) -> None:
+        functions.append(name)
+
+    if isinstance(stmt, ast.Assign):
+        value = env.eval(stmt.value)
+        for target in stmt.targets:
+            if isinstance(target, ast.Name) and target.id == "__test__":
+                module = True
+                module_enabled = _literal_true(value)
+                class_flag = True
+                class_enabled = _literal_true(value)
+            elif (
+                isinstance(target, ast.Attribute)
+                and target.attr == "__test__"
+                and isinstance(target.value, ast.Name)
+                and not _literal_true(value)
             ):
-                found.add(f"{relative}::{qualname}::{child.name}")
-    for child in _iter_static_defs(node.body):
-        if isinstance(child, ast.ClassDef):
-            found.update(
-                _collect_node_ids_from_class(
-                    child,
-                    relative,
-                    f"{qualname}::{child.name}",
-                    config,
-                    aliases,
-                    unittest_modules,
-                )
-            )
+                disable_name(target.value.id)
+                classes.append(target.value.id)
+    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+        value = env.eval(stmt.value)
+        target = stmt.target
+        if isinstance(target, ast.Name) and target.id == "__test__":
+            module = True
+            module_enabled = _literal_true(value)
+            class_flag = True
+            class_enabled = _literal_true(value)
+        elif (
+            isinstance(target, ast.Attribute)
+            and target.attr == "__test__"
+            and isinstance(target.value, ast.Name)
+            and not _literal_true(value)
+        ):
+            disable_name(target.value.id)
+            classes.append(target.value.id)
+    elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        call = stmt.value
+        if isinstance(call.func, ast.Name) and call.func.id == "setattr" and len(call.args) >= 3:
+            owner = call.args[0]
+            attr = env.eval(call.args[1])
+            value = env.eval(call.args[2])
+            if attr == "__test__" and isinstance(owner, ast.Name) and not _literal_true(value):
+                disable_name(owner.id)
+                classes.append(owner.id)
+    return _DisabledTests(
+        module=module,
+        module_enabled=module_enabled,
+        class_flag=class_flag,
+        class_enabled=class_enabled,
+        functions=tuple(functions),
+        classes=tuple(classes),
+        methods=tuple(methods),
+    )
+
+
+def _parametrize_expansions(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    env: _StaticEvalEnv,
+) -> tuple[tuple[str, ...] | None, str | None]:
+    layers: list[tuple[tuple[str, ...], tuple[object, ...], tuple[str, ...] | None]] = []
+    for decorator in reversed(node.decorator_list):
+        parsed, error = _parse_parametrize_decorator(decorator, env)
+        if error is not None:
+            return None, error
+        if parsed is not None:
+            layers.append(parsed)
+    if not layers:
+        return None, None
+    combinations: list[tuple[str, ...]] = [()]
+    for _argnames, values, ids in layers:
+        if not values:
+            return (), None
+        next_combos: list[tuple[str, ...]] = []
+        rendered_ids = (
+            ids if ids is not None else tuple(_parametrize_value_id(value) for value in values)
+        )
+        if len(rendered_ids) != len(values):
+            return None, "parametrize ids 与 argvalues 数量不一致"
+        for prefix in combinations:
+            for item_id in rendered_ids:
+                next_combos.append((*prefix, item_id))
+        combinations = next_combos
+    return tuple("-".join(parts) for parts in combinations), None
+
+
+def _parse_parametrize_decorator(
+    decorator: ast.expr,
+    env: _StaticEvalEnv,
+) -> tuple[tuple[tuple[str, ...], tuple[object, ...], tuple[str, ...] | None] | None, str | None]:
+    if not isinstance(decorator, ast.Call) or not _is_parametrize_func(decorator.func):
+        return None, None
+    if len(decorator.args) < 2:
+        return None, "parametrize 缺少 argvalues"
+    argnames = _parse_argnames(decorator.args[0], env)
+    if argnames is None:
+        return None, "parametrize argnames 无法静态解析"
+    values = env.eval(decorator.args[1])
+    sequence = _as_param_sequence(values)
+    if sequence is None:
+        return None, "parametrize argvalues 无法静态解析"
+    ids: tuple[str, ...] | None = None
+    for keyword in decorator.keywords:
+        if keyword.arg == "ids":
+            raw_ids = env.eval(keyword.value)
+            parsed_ids = _as_id_sequence(raw_ids)
+            if parsed_ids is None:
+                return None, "parametrize ids 无法静态解析"
+            ids = parsed_ids
+    entries: list[object] = []
+    explicit_ids: list[str] = []
+    for item in sequence:
+        if isinstance(item, _ParamEntry):
+            entries.append(item.value)
+            if item.ident is not None:
+                explicit_ids.append(item.ident)
+        else:
+            entries.append(item)
+    if explicit_ids:
+        if len(explicit_ids) != len(entries):
+            return None, "parametrize ids 无法静态解析"
+        ids = tuple(explicit_ids)
+    return (argnames, tuple(entries), ids), None
+
+
+@dataclass(frozen=True)
+class _ParamEntry:
+    value: object
+    ident: str | None
+
+
+def _is_parametrize_func(node: ast.expr) -> bool:
+    parts = _attribute_parts(node)
+    return bool(parts) and parts[-1] == "parametrize"
+
+
+def _is_fixture_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Name) and target.id == "fixture":
+            return True
+        parts = _attribute_parts(target)
+        if parts and parts[-1] == "fixture":
+            return True
+    return False
+
+
+def _parse_argnames(node: ast.expr, env: _StaticEvalEnv) -> tuple[str, ...] | None:
+    value = env.eval(node)
+    if isinstance(value, str):
+        names = tuple(part.strip() for part in value.split(",") if part.strip())
+        return names or None
+    if isinstance(value, tuple | list):
+        parsed: list[str] = []
+        for item in cast(Sequence[object], value):
+            if not isinstance(item, str):
+                return None
+            parsed.append(item)
+        return tuple(parsed) or None
+    return None
+
+
+def _as_param_sequence(value: object) -> tuple[object, ...] | None:
+    if value is _UNRESOLVED or value is None:
+        return None
+    if isinstance(value, tuple | list):
+        return tuple(cast(Sequence[object], value))
+    if isinstance(value, set | frozenset):
+        items = list(cast(set[object], value))
+        items.sort(key=repr)
+        return tuple(items)
+    return None
+
+
+def _as_id_sequence(value: object) -> tuple[str, ...] | None:
+    sequence = _as_param_sequence(value)
+    if sequence is None:
+        return None
+    ids: list[str] = []
+    for item in sequence:
+        if not isinstance(item, str):
+            return None
+        ids.append(item)
+    return tuple(ids)
+
+
+def _parametrize_value_id(value: object) -> str:
+    if isinstance(value, _ParamEntry):
+        if value.ident is not None:
+            return value.ident
+        return _parametrize_value_id(value.value)
+    if isinstance(value, tuple | list):
+        return "-".join(_parametrize_value_id(item) for item in cast(Sequence[object], value))
+    if isinstance(value, Path):
+        return value.name
+    if isinstance(value, bool):
+        return str(value)
+    if value is None:
+        return "None"
+    return str(value)
+
+
+def _resolve_imported_module(
+    repo_root: Path, current_file: Path, stmt: ast.ImportFrom
+) -> Path | None:
+    if stmt.level:
+        base = current_file.parent
+        for _ in range(stmt.level - 1):
+            base = base.parent
+        candidate = base.joinpath(*stmt.module.split(".")) if stmt.module else base
+    elif stmt.module:
+        candidate = repo_root.joinpath(*stmt.module.split("."))
+    else:
+        return None
+    for path in (candidate.with_suffix(".py"), candidate / "__init__.py"):
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(repo_root)
+        except (OSError, ValueError):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _eval_static(node: ast.AST, env: _StaticEvalEnv) -> object:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id == "__file__":
+            return str(env.file_path)
+        return env.bindings.get(node.id, _UNRESOLVED)
+    if isinstance(node, ast.Tuple):
+        return tuple(env.eval(elt) for elt in node.elts)
+    if isinstance(node, ast.List):
+        return [env.eval(elt) for elt in node.elts]
+    if isinstance(node, ast.Set):
+        values = [env.eval(elt) for elt in node.elts]
+        if any(item is _UNRESOLVED for item in values):
+            return _UNRESOLVED
+        try:
+            return set(values)
+        except TypeError:
+            return _UNRESOLVED
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = env.eval(node.operand)
+        if isinstance(value, int | float):
+            return -value
+        return _UNRESOLVED
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = env.eval(node.left)
+        right = env.eval(node.right)
+        if isinstance(left, str) and isinstance(right, str):
+            return left + right
+        if isinstance(left, Path) and isinstance(right, str):
+            return left / right
+        return _UNRESOLVED
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = env.eval(node.left)
+        right = env.eval(node.right)
+        if isinstance(left, Path) and isinstance(right, str):
+            return left / right
+        return _UNRESOLVED
+    if isinstance(node, ast.Attribute):
+        return _eval_attribute(node, env)
+    if isinstance(node, ast.Subscript):
+        return _eval_subscript(node, env)
+    if isinstance(node, ast.Call):
+        return _eval_call(node, env)
+    if isinstance(node, ast.ListComp | ast.GeneratorExp | ast.SetComp):
+        return _eval_comprehension(node, env)
+    if isinstance(node, ast.Compare):
+        return _eval_compare(node, env)
+    if isinstance(node, ast.BoolOp):
+        return _eval_bool(node, env)
+    if isinstance(node, ast.IfExp):
+        test = env.eval(node.test)
+        if test is _UNRESOLVED:
+            return _UNRESOLVED
+        return env.eval(node.body if test else node.orelse)
+    return _UNRESOLVED
+
+
+def _eval_attribute(node: ast.Attribute, env: _StaticEvalEnv) -> object:
+    value = env.eval(node.value)
+    if value is _UNRESOLVED:
+        return _UNRESOLVED
+    if isinstance(value, Path):
+        if node.attr == "name":
+            return value.name
+        if node.attr == "parents":
+            return value.parents
+        if node.attr == "parent":
+            return value.parent
+        return _UNRESOLVED
+    if node.attr == "__test__":
+        key = f"{node.value.id}.__test__" if isinstance(node.value, ast.Name) else ""
+        return env.bindings.get(key, _UNRESOLVED)
+    return _UNRESOLVED
+
+
+def _eval_subscript(node: ast.Subscript, env: _StaticEvalEnv) -> object:
+    value = env.eval(node.value)
+    index = env.eval(node.slice)
+    if value is _UNRESOLVED or not isinstance(index, int):
+        return _UNRESOLVED
+    getter = getattr(value, "__getitem__", None)
+    if getter is None:
+        return _UNRESOLVED
+    try:
+        return getter(index)
+    except (IndexError, KeyError, TypeError):
+        return _UNRESOLVED
+
+
+def _eval_call(node: ast.Call, env: _StaticEvalEnv) -> object:
+    if isinstance(node.func, ast.Name) and node.func.id in {"tuple", "list", "set", "sorted"}:
+        if len(node.args) != 1:
+            return _UNRESOLVED
+        value = env.eval(node.args[0])
+        sequence = _as_param_sequence(value)
+        if sequence is None and not isinstance(value, list | tuple | set | frozenset):
+            if isinstance(value, Path):
+                return _UNRESOLVED
+            try:
+                sequence = tuple(cast(Iterable[object], value))
+            except TypeError:
+                return _UNRESOLVED
+        if sequence is None:
+            return _UNRESOLVED
+        if node.func.id == "tuple":
+            return tuple(sequence)
+        if node.func.id == "list":
+            return list(sequence)
+        if node.func.id == "set":
+            try:
+                return set(sequence)
+            except TypeError:
+                return _UNRESOLVED
+        reverse = False
+        for keyword in node.keywords:
+            if keyword.arg == "reverse":
+                flag = env.eval(keyword.value)
+                reverse = bool(flag)
+        try:
+            ordered = sorted(sequence, key=repr, reverse=reverse)
+            return ordered
+        except TypeError:
+            return _UNRESOLVED
+    if isinstance(node.func, ast.Name) and node.func.id == "Path":
+        if len(node.args) != 1:
+            return _UNRESOLVED
+        value = env.eval(node.args[0])
+        if isinstance(value, str | Path):
+            return Path(value)
+        return _UNRESOLVED
+    if isinstance(node.func, ast.Attribute):
+        owner = env.eval(node.func.value)
+        if isinstance(owner, Path):
+            return _eval_path_call(owner, node, env)
+        if node.func.attr == "startswith" and isinstance(owner, str) and node.args:
+            prefix = env.eval(node.args[0])
+            if isinstance(prefix, str):
+                return owner.startswith(prefix)
+        if isinstance(owner, str) and node.func.attr in {"lstrip", "rstrip", "strip"}:
+            if not node.args:
+                method = getattr(owner, node.func.attr)
+                return method()
+            chars = env.eval(node.args[0])
+            if isinstance(chars, str):
+                method = getattr(owner, node.func.attr)
+                return method(chars)
+        if node.func.attr == "param" or (
+            isinstance(node.func.value, ast.Attribute) and node.func.attr == "param"
+        ):
+            return _eval_pytest_param(node, env)
+    if _is_pytest_param_func(node.func):
+        return _eval_pytest_param(node, env)
+    if isinstance(node.func, ast.Name) and node.func.id in env.functions:
+        return _eval_helper_call(env.functions[node.func.id], node, env)
+    return _UNRESOLVED
+
+
+def _is_pytest_param_func(node: ast.expr) -> bool:
+    parts = _attribute_parts(node)
+    return bool(parts) and parts[-1] == "param"
+
+
+def _eval_pytest_param(node: ast.Call, env: _StaticEvalEnv) -> object:
+    values = tuple(env.eval(arg) for arg in node.args)
+    if any(item is _UNRESOLVED for item in values):
+        return _UNRESOLVED
+    ident: str | None = None
+    for keyword in node.keywords:
+        if keyword.arg == "id":
+            raw = env.eval(keyword.value)
+            if not isinstance(raw, str):
+                return _UNRESOLVED
+            ident = raw
+    value: object = values[0] if len(values) == 1 else values
+    return _ParamEntry(value=value, ident=ident)
+
+
+def _eval_path_call(owner: Path, node: ast.Call, env: _StaticEvalEnv) -> object:
+    attr = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+    try:
+        resolved = owner if owner.is_absolute() else (env.file_path.parent / owner)
+        resolved = resolved.resolve()
+        resolved.relative_to(env.repo_root)
+    except (OSError, ValueError):
+        return _UNRESOLVED
+    if attr == "resolve" and not node.args:
+        return resolved
+    if attr == "iterdir" and not node.args:
+        try:
+            return tuple(sorted(resolved.iterdir(), key=lambda item: item.name))
+        except OSError:
+            return _UNRESOLVED
+    if attr in {"glob", "rglob"} and node.args:
+        pattern = env.eval(node.args[0])
+        if not isinstance(pattern, str):
+            return _UNRESOLVED
+        iterator = resolved.glob(pattern) if attr == "glob" else resolved.rglob(pattern)
+        found: list[Path] = []
+        for item in iterator:
+            try:
+                item.resolve().relative_to(env.repo_root)
+            except (OSError, ValueError):
+                return _UNRESOLVED
+            found.append(item)
+        found.sort(key=lambda item: item.as_posix())
+        return tuple(found)
+    if attr == "is_dir" and not node.args:
+        return resolved.is_dir()
+    if attr == "is_file" and not node.args:
+        return resolved.is_file()
+    return _UNRESOLVED
+
+
+def _eval_helper_call(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    call: ast.Call,
+    env: _StaticEvalEnv,
+) -> object:
+    if call.keywords or len(call.args) != len(func.args.args):
+        return _UNRESOLVED
+    local = env.child()
+    for arg, raw in zip(func.args.args, call.args, strict=True):
+        local.bindings[arg.arg] = env.eval(raw)
+    if (
+        len(func.body) != 1
+        or not isinstance(func.body[0], ast.Return)
+        or func.body[0].value is None
+    ):
+        return _UNRESOLVED
+    return local.eval(func.body[0].value)
+
+
+def _eval_comprehension(
+    node: ast.ListComp | ast.GeneratorExp | ast.SetComp,
+    env: _StaticEvalEnv,
+) -> object:
+    if len(node.generators) != 1:
+        return _UNRESOLVED
+    generator = node.generators[0]
+    if generator.is_async:
+        return _UNRESOLVED
+    iterable = env.eval(generator.iter)
+    sequence = _as_param_sequence(iterable)
+    if sequence is None:
+        return _UNRESOLVED
+    found: list[object] = []
+    for item in sequence:
+        local = env.child()
+        _store_binding(generator.target, item, local)
+        matched = True
+        for condition in generator.ifs:
+            flag = local.eval(condition)
+            if flag is _UNRESOLVED:
+                return _UNRESOLVED
+            if not flag:
+                matched = False
+                break
+        if matched:
+            found.append(local.eval(node.elt))
+    if any(item is _UNRESOLVED for item in found):
+        return _UNRESOLVED
+    if isinstance(node, ast.SetComp):
+        try:
+            return set(found)
+        except TypeError:
+            return _UNRESOLVED
     return found
+
+
+def _eval_compare(node: ast.Compare, env: _StaticEvalEnv) -> object:
+    left = env.eval(node.left)
+    if left is _UNRESOLVED or len(node.ops) != 1 or len(node.comparators) != 1:
+        return _UNRESOLVED
+    right = env.eval(node.comparators[0])
+    if right is _UNRESOLVED:
+        return _UNRESOLVED
+    op = node.ops[0]
+    try:
+        if isinstance(op, ast.Eq):
+            return left == right
+        if isinstance(op, ast.NotEq):
+            return left != right
+        if isinstance(op, ast.In):
+            contained = _static_contains(right, left)
+            return contained
+        if isinstance(op, ast.NotIn):
+            contained = _static_contains(right, left)
+            if contained is _UNRESOLVED:
+                return _UNRESOLVED
+            return not contained
+    except TypeError:
+        return _UNRESOLVED
+    return _UNRESOLVED
+
+
+def _static_contains(container: object, item: object) -> object:
+    if isinstance(container, str):
+        return isinstance(item, str) and item in container
+    if isinstance(container, tuple | list | set | frozenset | dict):
+        try:
+            return item in container
+        except TypeError:
+            return _UNRESOLVED
+    return _UNRESOLVED
+
+
+def _eval_bool(node: ast.BoolOp, env: _StaticEvalEnv) -> object:
+    if isinstance(node.op, ast.And):
+        result: object = True
+        for value in node.values:
+            result = env.eval(value)
+            if result is _UNRESOLVED:
+                return _UNRESOLVED
+            if not result:
+                return result
+        return result
+    result = False
+    for value in node.values:
+        result = env.eval(value)
+        if result is _UNRESOLVED:
+            return _UNRESOLVED
+        if result:
+            return result
+    return result
+
+
+def _attribute_target(stmt: ast.stmt) -> tuple[str, str] | None:
+    target: ast.AST | None = None
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+        target = stmt.targets[0]
+    elif isinstance(stmt, ast.AnnAssign | ast.AugAssign):
+        target = stmt.target
+    elif isinstance(stmt, ast.Delete) and len(stmt.targets) == 1:
+        target = stmt.targets[0]
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        return target.value.id, target.attr
+    return None
+
+
+def _drop_class_method(
+    live_classes: dict[str, set[str]],
+    relative: str,
+    class_name: str,
+    method_name: str,
+) -> None:
+    class_ids = live_classes.get(class_name)
+    if class_ids is None:
+        return
+    prefix = f"{relative}::{class_name}::{method_name}"
+    live_classes[class_name] = {
+        node_id
+        for node_id in class_ids
+        if node_id != prefix and not node_id.startswith(prefix + "[")
+    }
 
 
 def _class_is_collectable(
@@ -591,10 +1502,47 @@ def _class_is_collectable(
     config: _StaticPytestCollectConfig,
     aliases: frozenset[str],
     unittest_modules: frozenset[str],
+    testcase_classes: frozenset[str],
 ) -> bool:
+    if node.name in testcase_classes:
+        return True
     if _matches_any_pattern(node.name, config.python_classes):
         return True
     return any(_is_unittest_testcase_base(base, aliases, unittest_modules) for base in node.bases)
+
+
+def _unittest_subclass_names(
+    tree: ast.Module,
+    aliases: frozenset[str],
+    unittest_modules: frozenset[str],
+) -> frozenset[str]:
+    classes: dict[str, tuple[str, ...]] = {}
+
+    def walk(body: Sequence[ast.stmt]) -> None:
+        for node in body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bases: list[str] = []
+            for base in node.bases:
+                if _is_unittest_testcase_base(base, aliases, unittest_modules):
+                    bases.append("<testcase>")
+                elif isinstance(base, ast.Name):
+                    bases.append(base.id)
+            classes[node.name] = tuple(bases)
+            walk(node.body)
+
+    walk(tree.body)
+    found: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, bases in classes.items():
+            if name in found:
+                continue
+            if any(base == "<testcase>" or base in found for base in bases):
+                found.add(name)
+                changed = True
+    return frozenset(found)
 
 
 def _class_defines_constructor(node: ast.ClassDef) -> bool:
@@ -637,22 +1585,6 @@ def _unittest_bindings(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]
                 elif alias.name in _UNITTEST_TESTCASE_NAMES:
                     aliases.add(alias.asname or alias.name)
     return frozenset(aliases), frozenset(modules)
-
-
-def _iter_static_defs(body: Sequence[ast.stmt]) -> Iterable[ast.stmt]:
-    for node in body:
-        yield node
-        if isinstance(node, ast.If):
-            yield from _iter_static_defs(node.body)
-            yield from _iter_static_defs(node.orelse)
-        elif isinstance(node, ast.Try):
-            yield from _iter_static_defs(node.body)
-            for handler in node.handlers:
-                yield from _iter_static_defs(handler.body)
-            yield from _iter_static_defs(node.orelse)
-            yield from _iter_static_defs(node.finalbody)
-        elif isinstance(node, ast.With | ast.AsyncWith):
-            yield from _iter_static_defs(node.body)
 
 
 def collect_skip_markers(repo_root: Path) -> Counter[tuple[str, str]]:
