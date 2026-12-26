@@ -1,0 +1,26 @@
+name = "control_store"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "事务型 SQLite 控制面，是 Run 终态与可见历史的唯一写者。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = [
+    "sessions",
+    "operations",
+    "messages",
+    "runs",
+    "run_drafts",
+    "events",
+    "tombstones",
+    "harness_bindings",
+]
+
+[dependencies]
+allowed = ["pytest"]
+
+[tests]
+roots = ["tests"]

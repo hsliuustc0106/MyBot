@@ -148,4 +148,70 @@ cases:
     quarantine:
       issue: "#1"
       expires: "2027-01-31"
-
+  - id: harness-port
+    path: components/harness/tests/test_harness_port.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-idempotency
+    path: components/control_store/tests/test_idempotency.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-busy
+    path: components/control_store/tests/test_busy.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-constraints
+    path: components/control_store/tests/test_constraints.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-migrations
+    path: components/control_store/tests/test_migrations.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-history-clear
+    path: components/control_store/tests/test_history_clear.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-recover
+    path: components/control_store/tests/test_recover.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-reconcile
+    path: components/control_store/tests/test_reconcile.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-arbitration
+    path: components/control_store/tests/test_arbitration.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-stop-and-running
+    path: components/control_store/tests/test_stop_and_running.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: harness-fake
+    path: testing/fakes/tests/test_harness_fake.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]

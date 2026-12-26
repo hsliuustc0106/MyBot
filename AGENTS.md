@@ -6,7 +6,7 @@
 
 - 跟踪 issue 把工作拆成切片（S0、S1、…）。一次只做一个切片里的一个 PR。
 - 先读跟踪 issue 与当前切片 issue，它们是规格。未列入本 PR 范围的目录与实现不要提前创建。
-- 一次只做当前切片 PR 的范围。仍不创建 `components/*`。仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`。契约测试放在 `testing/`。闸门脚本放在 `tools/ci/`。
+- 一次只做当前切片 PR 的范围。S2 PR 1 创建 `components/harness` 与 `components/control_store`。仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`。契约测试放在 `testing/`。闸门脚本放在 `tools/ci/`。
 
 ## pstack
 

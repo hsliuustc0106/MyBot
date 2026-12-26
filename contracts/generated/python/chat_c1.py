@@ -105,10 +105,16 @@ class ReplyStopParams(TypedDict):
     run_id: NotRequired[RunId]
 
 
-class ReplyStopResult(TypedDict):
+class ReplyStopCancelledResult(TypedDict):
     session_id: SessionId
     run_id: RunId
-    status: Literal["cancelled", "idle"]
+    status: Literal["cancelled"]
+
+
+class ReplyStopIdleResult(TypedDict):
+    session_id: SessionId
+    run_id: RunId | None
+    status: Literal["idle"]
 
 
 class OperationGetParams(TypedDict):
@@ -269,6 +275,7 @@ Message = (
     | AssistantFailedMessage
     | AssistantUnknownMessage
 )
+ReplyStopResult = ReplyStopCancelledResult | ReplyStopIdleResult
 ReplyTerminalParams = (
     ReplyTerminalCompletedParams
     | ReplyTerminalCancelledParams

@@ -21,24 +21,25 @@ dev = [
 package = false
 
 [tool.uv.workspace]
-members = ["components/*"]
+members = []
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["tools", "testing", "contracts"]
+src = ["tools", "testing", "contracts", "components"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
-testpaths = ["tools/ci/tests", "tools/archgate/tests", "testing"]
-pythonpath = ["."]
+testpaths = ["tools/ci/tests", "tools/archgate/tests", "testing", "components"]
+pythonpath = [".", "components"]
 addopts = ["-q"]
 
 [tool.pyright]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
+extraPaths = ["components"]
 include = [
     "tools/ci",
     "tools/archgate/*.py",
@@ -47,4 +48,5 @@ include = [
     "tools/contracts",
     "contracts/generated",
     "testing",
+    "components",
 ]

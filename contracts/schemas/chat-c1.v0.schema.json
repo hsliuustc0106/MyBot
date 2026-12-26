@@ -237,15 +237,36 @@
         "run_id": { "$ref": "#/$defs/RunId" }
       }
     },
-    "ReplyStopResult": {
+    "ReplyStopCancelledResult": {
       "type": "object",
       "additionalProperties": false,
       "required": ["session_id", "run_id", "status"],
       "properties": {
         "session_id": { "$ref": "#/$defs/SessionId" },
         "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "enum": ["cancelled", "idle"] }
+        "status": { "type": "string", "const": "cancelled" }
       }
+    },
+    "ReplyStopIdleResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "run_id", "status"],
+      "properties": {
+        "session_id": { "$ref": "#/$defs/SessionId" },
+        "run_id": {
+          "oneOf": [
+            { "$ref": "#/$defs/RunId" },
+            { "type": "null" }
+          ]
+        },
+        "status": { "type": "string", "const": "idle" }
+      }
+    },
+    "ReplyStopResult": {
+      "oneOf": [
+        { "$ref": "#/$defs/ReplyStopCancelledResult" },
+        { "$ref": "#/$defs/ReplyStopIdleResult" }
+      ]
     },
     "OperationGetParams": {
       "type": "object",

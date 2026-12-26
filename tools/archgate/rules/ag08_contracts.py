@@ -45,6 +45,8 @@ def check_ag08(context: RepoContext) -> list[Violation]:
     for path in sorted(contracts_dir.rglob("*")):
         if not path.is_file():
             continue
+        if "__pycache__" in path.parts or path.suffix.lower() in {".pyc", ".pyo"}:
+            continue
         relative = posix_relative(context.root, path)
         if path.name in _ALLOWED_EXTRA_NAMES:
             continue
