@@ -12,3 +12,4 @@
 | [s6-host-mcp-approval.md](s6-host-mcp-approval.md) | S6 Host MCP 工具链路与非阻塞审批设计 |
 | [s4-harness-parity.md](s4-harness-parity.md) | S4 假 harness 与真实 DSH 的行为差异 |
 | [web-ui-testid.md](web-ui-testid.md) | Web UI 的 `data-testid` 约定 |
+| [s7-local-launch-lifecycle.md](../design/s7-local-launch-lifecycle.md) | S7 本机启动、进程生命周期与孤儿回收 |

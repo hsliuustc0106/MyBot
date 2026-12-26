@@ -149,6 +149,10 @@ class HostMcpServer:
         if converge_status is not None:
             self._store.converge_pending_approvals(session_id, converge_status)
 
+    def drop_mcp_session(self, mcp_session_id: str) -> None:
+        with self._lock:
+            self._mcp_sessions.pop(mcp_session_id, None)
+
     def session_for_token(self, token: str) -> str | None:
         with self._lock:
             return self._tokens.get(token)
@@ -526,6 +530,9 @@ def _make_handler(server: HostMcpServer) -> type[BaseHTTPRequestHandler]:
             if session_id is None:
                 self._send(404, b"")
                 return
+            mcp_session_id = self.headers.get("Mcp-Session-Id")
+            if mcp_session_id:
+                server.drop_mcp_session(mcp_session_id)
             self._send(200, b"")
 
         def do_POST(self) -> None:
@@ -590,6 +597,9 @@ def _make_handler(server: HostMcpServer) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Mcp-Session-Id", mcp_session)
             self.end_headers()
             if body:
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
 
     return Handler
