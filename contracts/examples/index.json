@@ -24,6 +24,9 @@
     "reply.stop.response.json": {
       "result": "#/$defs/ReplyStopResult"
     },
+    "reply.stop.idle.response.json": {
+      "result": "#/$defs/ReplyStopResult"
+    },
     "operation.get.request.json": {
       "$ref": "#/$defs/OperationGetRequest"
     },

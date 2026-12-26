@@ -110,11 +110,19 @@ export interface ReplyStopParams {
   run_id?: RunId;
 }
 
-export interface ReplyStopResult {
+export interface ReplyStopCancelledResult {
   session_id: SessionId;
   run_id: RunId;
-  status: "cancelled" | "idle";
+  status: "cancelled";
 }
+
+export interface ReplyStopIdleResult {
+  session_id: SessionId;
+  run_id: RunId | null;
+  status: "idle";
+}
+
+export type ReplyStopResult = ReplyStopCancelledResult | ReplyStopIdleResult;
 
 export interface OperationGetParams {
   session_id: SessionId;

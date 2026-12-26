@@ -1,0 +1,8 @@
+{
+  "id": "req-stop-idle",
+  "result": {
+    "session_id": "sess-1",
+    "run_id": null,
+    "status": "idle"
+  }
+}
