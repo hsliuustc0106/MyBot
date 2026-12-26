@@ -1,0 +1,7 @@
+{
+  "id": "req-send",
+  "error": {
+    "code": "TIMEOUT",
+    "message": "slow"
+  }
+}

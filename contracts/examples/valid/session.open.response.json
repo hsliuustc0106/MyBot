@@ -1,0 +1,8 @@
+{
+  "id": "req-open",
+  "result": {
+    "protocol": "CHAT-C1/v0",
+    "session_id": "sess-1",
+    "features": []
+  }
+}

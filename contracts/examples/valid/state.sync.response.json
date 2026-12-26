@@ -1,0 +1,14 @@
+{
+  "id": "req-sync",
+  "result": {
+    "session_id": "sess-1",
+    "state": "running",
+    "active_run": {
+      "run_id": "run-1",
+      "operation_id": "op-1",
+      "last_seq": 2,
+      "draft_text": "hi"
+    },
+    "last_message_id": "msg-u1"
+  }
+}

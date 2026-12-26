@@ -1,0 +1,9 @@
+{
+  "id": "req-send",
+  "method": "message.send",
+  "params": {
+    "session_id": "sess-1",
+    "operation_id": "op-1",
+    "text": "hello"
+  }
+}

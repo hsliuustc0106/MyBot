@@ -1,0 +1,8 @@
+{
+  "event": "run.started",
+  "params": {
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "operation_id": "op-1"
+  }
+}

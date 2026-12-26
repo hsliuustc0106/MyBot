@@ -8,7 +8,9 @@ FIXTURE_RELATIVE = Path("tools/archgate/fixtures")
 REPO_TEST_ROOTS: tuple[str, ...] = (
     "tools/ci/tests",
     "tools/archgate/tests",
+    "testing",
 )
+CONTRACT_GENERATED_PREFIX = "contracts/generated/"
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {
         ".git",

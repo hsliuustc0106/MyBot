@@ -16,6 +16,7 @@ SCHEMA_RELATIVE = Path("testing/catalog/cases.schema.json")
 REPO_CASE_ROOTS: tuple[str, ...] = (
     "tools/ci/tests",
     "tools/archgate/tests",
+    "testing",
 )
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {

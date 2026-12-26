@@ -1,0 +1,9 @@
+{
+  "id": "req-send",
+  "result": {
+    "session_id": "sess-1",
+    "operation_id": "op-1",
+    "user_message_id": "msg-u1",
+    "run_id": "run-1"
+  }
+}

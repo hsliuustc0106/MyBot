@@ -1,0 +1,7 @@
+{
+  "id": "req-sync",
+  "method": "state.sync",
+  "params": {
+    "session_id": "sess-1"
+  }
+}

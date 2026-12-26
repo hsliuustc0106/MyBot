@@ -1,7 +1,7 @@
 """AG-08: contract files under contracts/ must be well-formed and consistent.
 
-S0 only provides the skeleton. When contracts/ is absent or empty, the rule
-passes. Concrete contract schemas belong to S1.
+When contracts/ is absent or empty, the rule passes. S1 requires generated
+Python and TypeScript under contracts/generated/ to match the current schema.
 """
 
 from __future__ import annotations
@@ -18,9 +18,12 @@ from tools.archgate.paths import posix_relative
 _CONTRACTS_DIR = "contracts"
 _MANIFEST_NAMES = ("manifest.yaml", "manifest.yml", "manifest.json")
 _DATA_SUFFIXES = frozenset({".json", ".yaml", ".yml"})
+_GENERATED_SUFFIXES = frozenset({".py", ".ts"})
 _ALLOWED_EXTRA_NAMES = frozenset({"README.md", ".gitkeep"})
+_UNLISTED_PREFIXES = ("examples/", "generated/")
 _MANIFEST_KEYS = frozenset({"schema_version", "contracts"})
 _ENTRY_KEYS = frozenset({"id", "path"})
+_CHAT_C1_SCHEMA = Path("contracts/schemas/chat-c1.v0.schema.json")
 
 
 def check_ag08(context: RepoContext) -> list[Violation]:
@@ -45,12 +48,18 @@ def check_ag08(context: RepoContext) -> list[Violation]:
         relative = posix_relative(context.root, path)
         if path.name in _ALLOWED_EXTRA_NAMES:
             continue
-        if path.suffix.lower() not in _DATA_SUFFIXES:
+        posix = path.relative_to(contracts_dir).as_posix()
+        suffix = path.suffix.lower()
+        if posix.startswith("generated/") and suffix in _GENERATED_SUFFIXES:
+            continue
+        if suffix not in _DATA_SUFFIXES:
             violations.append(
                 Violation(
                     rule_id="AG-08",
                     path=relative,
-                    message="契约目录只允许 JSON、YAML 与 README.md",
+                    message=(
+                        "契约目录只允许 JSON、YAML、README.md 与 contracts/generated/ 下的类型文件"
+                    ),
                 )
             )
             continue
@@ -58,7 +67,6 @@ def check_ag08(context: RepoContext) -> list[Violation]:
         if error is not None:
             violations.append(Violation(rule_id="AG-08", path=relative, message=error))
             continue
-        posix = path.relative_to(contracts_dir).as_posix()
         if path.name in _MANIFEST_NAMES and path.parent == contracts_dir:
             if manifest_path is not None:
                 violations.append(
@@ -71,6 +79,8 @@ def check_ag08(context: RepoContext) -> list[Violation]:
             else:
                 manifest_path = path
                 violations.extend(_validate_manifest_shape(relative, parsed))
+            continue
+        if posix.startswith(_UNLISTED_PREFIXES):
             continue
         data_files[posix] = path
 
@@ -85,13 +95,16 @@ def check_ag08(context: RepoContext) -> list[Violation]:
                 message="存在契约文件但缺少 contracts/manifest.yaml、manifest.yml 或 manifest.json",
             )
         )
+        violations.extend(_check_generated_consistency(context.root))
         return violations
 
     if manifest_path is None:
+        violations.extend(_check_generated_consistency(context.root))
         return violations
 
     parsed, error = _parse_contract_file(manifest_path)
     if error is not None or parsed is None:
+        violations.extend(_check_generated_consistency(context.root))
         return violations
     violations.extend(
         _validate_manifest_consistency(
@@ -102,7 +115,29 @@ def check_ag08(context: RepoContext) -> list[Violation]:
             data_files,
         )
     )
+    violations.extend(_check_generated_consistency(context.root))
     return violations
+
+
+def _check_generated_consistency(root: Path) -> list[Violation]:
+    schema_path = root / _CHAT_C1_SCHEMA
+    generated_dir = root / "contracts" / "generated"
+    if not schema_path.is_file() and not generated_dir.exists():
+        return []
+    try:
+        from tools.contracts.generate import check_generated
+    except ImportError as exc:
+        return [
+            Violation(
+                rule_id="AG-08",
+                path="tools/contracts/generate.py",
+                message=f"无法加载契约类型生成器: {exc}",
+            )
+        ]
+    errors = check_generated(root)
+    return [
+        Violation(rule_id="AG-08", path="contracts/generated", message=error) for error in errors
+    ]
 
 
 def _parse_contract_file(path: Path) -> tuple[object | None, str | None]:

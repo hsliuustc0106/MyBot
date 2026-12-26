@@ -1,0 +1,8 @@
+{
+  "id": "req-clear",
+  "method": "history.clear",
+  "params": {
+    "session_id": "sess-1",
+    "operation_id": "op-clear"
+  }
+}

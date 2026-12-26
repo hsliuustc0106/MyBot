@@ -24,7 +24,7 @@ def test_lane_list_l0_includes_current_repo_tests(capsys: CaptureFixture[str]) -
     assert "tools/ci/tests/test_repo_skeleton.py" in output
     assert "tools/ci/tests/test_registry.py" in output
     assert "tools/archgate/tests/test_archgate.py" in output
-    assert "L1\t" not in output
+    assert "tools/archgate/tests/test_archgate_ext.py" in output
 
 
 def test_lane_validate_cli_module_exits_zero() -> None:

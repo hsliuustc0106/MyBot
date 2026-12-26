@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tools.archgate.discover import iter_fixture_files
 from tools.archgate.models import RepoContext, Violation
-from tools.archgate.paths import MAX_FILE_BYTES, posix_relative
+from tools.archgate.paths import CONTRACT_GENERATED_PREFIX, MAX_FILE_BYTES, posix_relative
 
 _FORBIDDEN_DIR_NAMES = frozenset(
     {
@@ -50,7 +50,7 @@ def check_ag06(context: RepoContext) -> list[Violation]:
                     message=f"文件大小 {size} 字节，超过上限 {MAX_FILE_BYTES} 字节",
                 )
             )
-        if _is_generated_artifact(path):
+        if _is_generated_artifact(path, relative):
             violations.append(
                 Violation(
                     rule_id="AG-06",
@@ -87,7 +87,9 @@ def _check_forbidden_path(relative: str, seen_dirs: set[str]) -> list[Violation]
     return violations
 
 
-def _is_generated_artifact(path: Path) -> bool:
+def _is_generated_artifact(path: Path, relative: str) -> bool:
+    if relative == "contracts/generated" or relative.startswith(CONTRACT_GENERATED_PREFIX):
+        return False
     name = path.name
     if path.suffix.lower() in _FORBIDDEN_SUFFIXES:
         return True

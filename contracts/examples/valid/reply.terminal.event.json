@@ -1,0 +1,14 @@
+{
+  "event": "reply.terminal",
+  "params": {
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "status": "completed",
+    "message": {
+      "id": "msg-a1",
+      "role": "assistant",
+      "status": "completed",
+      "text": "hi"
+    }
+  }
+}
