@@ -1,6 +1,6 @@
 # S7 本机一键启动、进程生命周期与回收
 
-对照 [Issue #17](https://github.com/hsliuustc0106/MyBot/issues/17)。本文先记录父进程 `SIGKILL` 的实测，再定启动、单实例、优雅退出与孤儿回收方案。实现另开本切片 PR。
+对照 [Issue #17](https://github.com/hsliuustc0106/MyBot/issues/17)。本文记录父进程 `SIGKILL` 的实测，以及启动、单实例、优雅退出与孤儿回收方案。
 
 ## 父进程 SIGKILL 实测
 

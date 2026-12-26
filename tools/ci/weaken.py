@@ -227,6 +227,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_shadow_required_checks(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
     findings.extend(_check_comment_ban_gate(base_root, head_root))
+    findings.extend(_check_md_guard_gate(base_root, head_root))
     return WeakenReport(
         touched_protected_paths=touched,
         findings=tuple(findings),
@@ -3756,6 +3757,33 @@ def _check_comment_ban_gate(base: Path, head: Path) -> list[Finding]:
             Finding(
                 rule="comment-ban-unwired",
                 detail="tools/ci/check.py 不再调用 tools.ci.comment_ban",
+            )
+        )
+    return findings
+
+
+def _check_md_guard_gate(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_gate = base / "tools" / "ci" / "md_guard.py"
+    head_gate = head / "tools" / "ci" / "md_guard.py"
+    if base_gate.is_file() and not head_gate.is_file():
+        findings.append(
+            Finding(
+                rule="md-guard-removed",
+                detail="删除了 tools/ci/md_guard.py",
+            )
+        )
+    base_check, _base_error = _try_read_text(base / "tools" / "ci" / "check.py")
+    head_check, _head_error = _try_read_text(head / "tools" / "ci" / "check.py")
+    if (
+        base_check is not None
+        and "tools.ci.md_guard" in base_check
+        and (head_check is None or "tools.ci.md_guard" not in head_check)
+    ):
+        findings.append(
+            Finding(
+                rule="md-guard-unwired",
+                detail="tools/ci/check.py 不再调用 tools.ci.md_guard",
             )
         )
     return findings
