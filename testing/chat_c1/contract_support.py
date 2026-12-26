@@ -9,30 +9,68 @@ import sys
 import tempfile
 import time
 import urllib.request
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from control_store.api import ControlStore
 from gateway_local.api import GatewayLocal
+from runtime.api import RuntimeConfig, assemble
 from session_manager.api import SessionManager
 from testing.chat_c1.client import ChatC1Client
-from testing.fakes.harness_fake import FakeHarness, ScriptName
+from testing.fakes.harness_fake import ScriptName
+from testing.fakes.llm_mock import LlmMock
 
 TOKEN = "local-dev-token"
 REPO_ROOT = Path(__file__).resolve().parents[2]
+HarnessKind = Literal["fake", "dsh"]
 
 
 @asynccontextmanager
 async def contract_target(
     script: ScriptName = "reply",
+    *,
+    harness: HarnessKind = "fake",
+    llm_mock: LlmMock | None = None,
 ) -> AsyncGenerator[tuple[str, GatewayLocal | None]]:
     override = os.environ.get("CHAT_C1_WS_URL")
     if override:
         yield override, None
         return
     tmp = tempfile.TemporaryDirectory()
-    store = ControlStore(Path(tmp.name) / "control.sqlite")
+    root = Path(tmp.name)
+    mock = llm_mock
+    owns_mock = False
+    if harness == "dsh" and mock is None:
+        mock = LlmMock()
+        mock.start()
+        owns_mock = True
+    if harness == "dsh":
+        assert mock is not None
+        _enqueue_for_script(mock, script)
+        assembled = assemble(
+            RuntimeConfig(
+                db_path=root / "control.sqlite",
+                token=TOKEN,
+                harness="dsh",
+                dsh_home=root / "dsh-home",
+                workspace=root / "workspace",
+                llm_base_url=mock.base_url,
+            )
+        )
+        url = await assembled.start()
+        try:
+            yield url, assembled.gateway
+        finally:
+            await assembled.stop()
+            if owns_mock:
+                mock.stop()
+            tmp.cleanup()
+        return
+    store = ControlStore(root / "control.sqlite")
+    from testing.fakes.harness_fake import FakeHarness
+
     manager = SessionManager(store, FakeHarness(script, reply_text="hello from fake"))
     gateway = GatewayLocal(manager, token=TOKEN)
     url = await gateway.start()
@@ -44,8 +82,18 @@ async def contract_target(
         tmp.cleanup()
 
 
-async def opened_client(url: str) -> ChatC1Client:
-    client = ChatC1Client(url, timeout=2.0)
+def _enqueue_for_script(mock: LlmMock, script: ScriptName) -> None:
+    if script in {"stall", "cancel_latency", "late_chunks_after_cancel"}:
+        mock.enqueue("stall")
+        return
+    if script == "fail":
+        mock.enqueue("success", text="x")
+        return
+    mock.enqueue("success", text="hello from fake")
+
+
+async def opened_client(url: str, *, timeout: float = 2.0) -> ChatC1Client:
+    client = ChatC1Client(url, timeout=timeout)
     await client.connect()
     await client.open_session(TOKEN)
     return client
@@ -93,33 +141,85 @@ def spawn_gateway(
     *,
     port: int = 0,
     script: ScriptName = "stall",
+    harness: HarnessKind = "fake",
+    dsh_home: Path | None = None,
+    workspace: Path | None = None,
+    llm_base_url: str | None = None,
+    extra_args: list[str] | None = None,
+    module: str = "runtime",
+    ready_timeout_s: float = 5.0,
 ) -> tuple[subprocess.Popen[str], str]:
+    command = [
+        sys.executable,
+        "-m",
+        module,
+        "--db",
+        str(db_path),
+        "--token",
+        TOKEN,
+        "--port",
+        str(port),
+        "--harness",
+        harness,
+        "--script",
+        script,
+    ]
+    if harness == "dsh":
+        if dsh_home is None or workspace is None or llm_base_url is None:
+            raise ValueError("dsh gateway requires dsh_home, workspace, and llm_base_url")
+        command.extend(
+            [
+                "--dsh-home",
+                str(dsh_home),
+                "--workspace",
+                str(workspace),
+                "--llm-base-url",
+                llm_base_url,
+            ]
+        )
+    if extra_args:
+        command.extend(extra_args)
+    env = _child_env()
     proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "gateway_local",
-            "--db",
-            str(db_path),
-            "--token",
-            TOKEN,
-            "--port",
-            str(port),
-            "--script",
-            script,
-        ],
+        command,
         cwd=str(REPO_ROOT),
-        env=_child_env(),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
-    url = _wait_ready(proc)
+    url = _wait_ready(proc, timeout_s=ready_timeout_s)
     port_text = url.rsplit(":", maxsplit=1)[1]
-    _wait_health(f"http://127.0.0.1:{port_text}")
+    _wait_health(f"http://127.0.0.1:{port_text}", timeout_s=ready_timeout_s)
     return proc, url
 
 
 def kill_gateway(proc: subprocess.Popen[str]) -> None:
-    os.kill(proc.pid, signal.SIGKILL)
+    with_group = True
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        with_group = False
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGKILL)
     proc.wait(timeout=5)
+    del with_group
+
+
+def wait_for_path(path: Path, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text(encoding="utf-8"):
+            return
+        time.sleep(0.02)
+    raise TimeoutError(f"等待文件超时: {path}")
+
+
+def llm_mock_session() -> Iterator[LlmMock]:
+    mock = LlmMock()
+    mock.start()
+    try:
+        yield mock
+    finally:
+        mock.stop()

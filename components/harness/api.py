@@ -100,6 +100,10 @@ class HarnessPort(Protocol):
         """Release the binding for ``session_id``."""
         ...
 
+    def delete_session(self, session_id: str) -> None:
+        """Delete a closed session binding. Resume after this must fail."""
+        ...
+
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         """Run one user turn and yield chunks followed by exactly one terminal event."""
         ...

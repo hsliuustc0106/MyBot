@@ -1,4 +1,4 @@
-"""CLI entry: python -m gateway_local --db PATH --token TOKEN [--script NAME]."""
+"""CLI entry: python -m runtime --db PATH --token TOKEN [--harness dsh|fake]."""
 
 from __future__ import annotations
 
@@ -17,11 +17,12 @@ def _ensure_import_path() -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="MyBot local CHAT-C1 gateway")
+    parser = argparse.ArgumentParser(description="MyBot local CHAT-C1 runtime")
     parser.add_argument("--db", type=Path, required=True, help="SQLite 控制库路径")
     parser.add_argument("--token", required=True, help="session.open 握手令牌")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--harness", choices=("dsh", "fake"), default="dsh")
     parser.add_argument(
         "--script",
         choices=(
@@ -32,37 +33,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "crash_mid_turn",
             "complete_but_not_durable",
             "late_chunks_after_cancel",
+            "persist_fail",
         ),
         default="reply",
     )
     parser.add_argument("--reply-text", default="hello from fake")
+    parser.add_argument("--dsh-home", type=Path)
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--llm-base-url")
+    parser.add_argument("--api-key", default="dummy-dsh-key")
     return parser.parse_args(argv)
 
 
 async def run(args: argparse.Namespace) -> None:
-    from testing.fakes.harness_fake import SCRIPTS, FakeHarness, ScriptName
-
-    from control_store.api import ControlStore
-    from gateway_local.api import LOOPBACK_HOST, GatewayLocal
-    from session_manager.api import SessionManager
+    from gateway_local.api import LOOPBACK_HOST
+    from runtime.api import RuntimeConfig, assemble
 
     if args.host != LOOPBACK_HOST:
         raise SystemExit("gateway_local 只能绑定 127.0.0.1")
-    script = args.script
-    if script not in SCRIPTS:
-        raise SystemExit(f"unknown script {script}")
-    typed_script: ScriptName = script
-    store = ControlStore(args.db)
-    harness = FakeHarness(typed_script, reply_text=args.reply_text)
-    manager = SessionManager(store, harness)
-    gateway = GatewayLocal(manager, token=args.token, host=args.host, port=args.port)
-    url = await gateway.start()
+    assembled = assemble(
+        RuntimeConfig(
+            db_path=args.db,
+            token=args.token,
+            host=args.host,
+            port=args.port,
+            harness=args.harness,
+            fake_script=args.script,
+            fake_reply_text=args.reply_text,
+            dsh_home=args.dsh_home,
+            workspace=args.workspace,
+            llm_base_url=args.llm_base_url,
+            api_key=args.api_key,
+        )
+    )
+    url = await assembled.start()
     print(f"READY {url}", flush=True)
     try:
         await asyncio.Future()
     finally:
-        await gateway.stop()
-        store.close()
+        await assembled.stop()
 
 
 def main(argv: list[str] | None = None) -> None:

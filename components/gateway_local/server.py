@@ -55,9 +55,13 @@ class GatewayLocal:
         self.http_url = ""
         manager.subscribe(self._on_session_event)
 
-    async def start(self) -> str:
+    @property
+    def manager(self) -> SessionManager:
+        return self._manager
+
+    async def start(self, *, recover: bool = True) -> str:
         self._loop = asyncio.get_running_loop()
-        self._manager.start()
+        self._manager.start(recover=recover)
         self._server = await serve(
             self._on_client,
             self._host,
@@ -188,7 +192,8 @@ class GatewayLocal:
                 return
             if method == "reply.stop":
                 run_id = params.get("run_id")
-                stopped = self._manager.stop(
+                stopped = await asyncio.to_thread(
+                    self._manager.stop,
                     opened_session,
                     run_id if isinstance(run_id, str) else None,
                 )
@@ -279,7 +284,7 @@ class GatewayLocal:
 
     def _on_session_event(self, event: SessionEvent) -> None:
         loop = self._loop
-        if loop is None:
+        if loop is None or loop.is_closed():
             return
         asyncio.run_coroutine_threadsafe(self._broadcast(event), loop)
 
