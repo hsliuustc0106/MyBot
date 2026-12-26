@@ -4,19 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import sys
 import time
 from pathlib import Path
 
 from runtime.api import RuntimeConfig, assemble
-
-
-def _ensure_import_path() -> None:
-    root = Path(__file__).resolve().parents[2]
-    components = root / "components"
-    for entry in (str(root), str(components)):
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -89,7 +80,6 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    _ensure_import_path()
     args = parse_args(argv)
     try:
         asyncio.run(run(args))
