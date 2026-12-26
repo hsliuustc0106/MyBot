@@ -123,8 +123,35 @@ def test_invalid_examples_fail_with_reason() -> None:
             raise AssertionError(f"{name} 应当失败")
 
 
+def _copy_generated_sources(generated_src: Path, replica: Path) -> None:
+    for path in generated_src.rglob("*"):
+        if not path.is_file():
+            continue
+        if "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        target = replica / path.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def test_generated_types_match_schema() -> None:
     assert check_generated(ROOT) == []
+
+
+def test_generated_pycache_does_not_fail_check(tmp_path: Path) -> None:
+    replica = tmp_path / "repo"
+    schema_src = SCHEMA_PATH.read_text(encoding="utf-8")
+    generated_src = ROOT / "contracts" / "generated"
+    (replica / "contracts" / "schemas").mkdir(parents=True)
+    (replica / "contracts" / "schemas" / "chat-c1.v0.schema.json").write_text(
+        schema_src,
+        encoding="utf-8",
+    )
+    _copy_generated_sources(generated_src, replica)
+    pycache = replica / "contracts" / "generated" / "python" / "__pycache__"
+    pycache.mkdir(parents=True)
+    (pycache / "chat_c1.cpython-312.pyc").write_bytes(b"fake-pyc")
+    assert check_generated(replica) == []
 
 
 def test_mutating_schema_without_regen_fails_check(tmp_path: Path) -> None:
@@ -136,11 +163,7 @@ def test_mutating_schema_without_regen_fails_check(tmp_path: Path) -> None:
         schema_src,
         encoding="utf-8",
     )
-    for path in generated_src.rglob("*"):
-        if path.is_file():
-            target = replica / path.relative_to(ROOT)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    _copy_generated_sources(generated_src, replica)
     mutated = schema_src.replace('"BUSY"', '"BUSY2"', 1)
     (replica / "contracts" / "schemas" / "chat-c1.v0.schema.json").write_text(
         mutated,

@@ -91,9 +91,12 @@ def check_generated(root: Path) -> list[str]:
     if generated_dir.is_dir():
         expected_paths = {(root / relative).resolve() for relative in expected}
         for path in sorted(generated_dir.rglob("*")):
-            if path.is_file() and path.resolve() not in expected_paths:
-                relative = path.relative_to(root).as_posix()
-                errors.append(f"未预期的生成文件 {relative}")
+            if not path.is_file() or path.resolve() in expected_paths:
+                continue
+            if "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
+            relative = path.relative_to(root).as_posix()
+            errors.append(f"未预期的生成文件 {relative}")
     return errors
 
 

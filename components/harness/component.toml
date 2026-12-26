@@ -1,0 +1,17 @@
+name = "harness"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "HarnessPort 与 TurnEvent 类型，供假 harness 与 DSH 适配层共用。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = []
+
+[tests]
+roots = ["tests"]

@@ -362,7 +362,7 @@ class ReferenceChatServer:
                     "id": request_id,
                     "result": {
                         "session_id": self.session_id,
-                        "run_id": "none",
+                        "run_id": None,
                         "status": "idle",
                     },
                 },

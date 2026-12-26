@@ -26,7 +26,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 除 `session.open` 的请求参数外，每个方法和每个事件都携带 `session_id`。阶段一只有一个默认会话。保留该字段是为了以后支持多会话时不改 v0 的字段集合。
 
-`reply.stop` 与 `history.clear` 可以带可选的 `operation_id`。`operation.get` 的 `status` 取值是 `accepted`、`running`、`completed`、`cancelled`、`failed`、`unknown`。
+`reply.stop` 与 `history.clear` 可以带可选的 `operation_id`。`reply.stop` 在取消进行中的回复时返回 `status: "cancelled"` 与对应 `run_id`。没有进行中的回复时返回 `status: "idle"`，此时 `run_id` 为 `null`。`operation.get` 的 `status` 取值是 `accepted`、`running`、`completed`、`cancelled`、`failed`、`unknown`。
 
 ## 错误码
 

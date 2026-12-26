@@ -57,7 +57,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "testing/catalog/cases.schema.json",
 )
 
-FORBIDDEN_PREFIXES: tuple[str, ...] = ("components/",)
+FORBIDDEN_PREFIXES: tuple[str, ...] = ()
 
 
 def test_required_files_exist() -> None:
