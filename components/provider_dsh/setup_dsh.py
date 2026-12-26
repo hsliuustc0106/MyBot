@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,31 @@ from provider_dsh.paths import (
     RUNTIME_DIR,
 )
 
-_NODE_DIST = "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz"
+_NODE_VERSION = "24.22.3"
+_NODE_DIST_ROOT = f"https://nodejs.org/dist/v{_NODE_VERSION}"
+_NODE_PLATFORMS: dict[tuple[str, str], str] = {
+    ("darwin", "arm64"): "darwin-arm64",
+    ("darwin", "aarch64"): "darwin-arm64",
+    ("darwin", "x86_64"): "darwin-x64",
+    ("darwin", "amd64"): "darwin-x64",
+    ("linux", "x86_64"): "linux-x64",
+    ("linux", "amd64"): "linux-x64",
+    ("linux", "arm64"): "linux-arm64",
+    ("linux", "aarch64"): "linux-arm64",
+}
+
+
+def node_platform_id(system: str, machine: str) -> str:
+    key = (system.lower(), machine.lower())
+    mapped = _NODE_PLATFORMS.get(key)
+    if mapped is None:
+        raise RuntimeError(f"unsupported Node platform: {system} {machine}")
+    return mapped
+
+
+def node_archive_name(platform_id: str) -> str:
+    suffix = "tar.gz" if platform_id.startswith("darwin-") else "tar.xz"
+    return f"node-v{_NODE_VERSION}-{platform_id}.{suffix}"
 
 
 def sha256_file(path: Path) -> str:
@@ -35,8 +60,8 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def load_checksums() -> dict[str, str]:
-    payload = json.loads(CHECKSUM_PATH.read_text(encoding="utf-8"))
+def load_checksums(checksum_path: Path = CHECKSUM_PATH) -> dict[str, str]:
+    payload = json.loads(checksum_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("checksums.json must be an object")
     typed_payload = cast(dict[str, object], payload)
@@ -52,10 +77,10 @@ def load_checksums() -> dict[str, str]:
     return result
 
 
-def installed_dsh_version() -> str | None:
-    if not DSH_PACKAGE_JSON.is_file():
+def installed_dsh_version(package_json: Path = DSH_PACKAGE_JSON) -> str | None:
+    if not package_json.is_file():
         return None
-    payload = json.loads(DSH_PACKAGE_JSON.read_text(encoding="utf-8"))
+    payload = json.loads(package_json.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return None
     typed_payload = cast(dict[str, object], payload)
@@ -79,20 +104,23 @@ def runtime_ready() -> bool:
     return True
 
 
-def verify_runtime() -> None:
-    version = installed_dsh_version()
+def verify_runtime(runtime_dir: Path = RUNTIME_DIR) -> None:
+    package_json = runtime_dir / "node_modules" / "@deepseek-ai" / "dsh" / "package.json"
+    patched_index = runtime_dir / "node_modules" / "@deepseek-ai" / "dsh-acp" / "lib" / "index.js"
+    checksum_path = runtime_dir / "checksums.json"
+    version = installed_dsh_version(package_json)
     if version != PINNED_DSH_VERSION:
         raise RuntimeError("dsh version mismatch")
-    if not PATCHED_ACP_INDEX.is_file():
+    if not patched_index.is_file():
         raise RuntimeError("dsh patch missing")
-    expected = load_checksums()
+    expected = load_checksums(checksum_path)
     for relative, digest in expected.items():
-        path = RUNTIME_DIR / relative
+        path = runtime_dir / relative
         if not path.is_file():
             raise RuntimeError("dsh patch missing")
         if sha256_file(path) != digest:
             raise RuntimeError("dsh patch checksum mismatch")
-    text = PATCHED_ACP_INDEX.read_text(encoding="utf-8")
+    text = patched_index.read_text(encoding="utf-8")
     if "prompt persistence flush failed" not in text or "SESSION_ALREADY_OWNED" not in text:
         raise RuntimeError("dsh patch missing")
 
@@ -120,14 +148,18 @@ def _node_version(node: str) -> tuple[int, int, int] | None:
 
 
 def _download_node(cache_dir: Path) -> Path:
+    platform_id = node_platform_id(platform.system(), platform.machine())
+    archive_name = node_archive_name(platform_id)
+    extracted_dir = f"node-v{_NODE_VERSION}-{platform_id}"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    extracted = cache_dir / "node-v24.22.3-linux-x64" / "bin" / "node"
+    extracted = cache_dir / extracted_dir / "bin" / "node"
     if extracted.is_file():
         return extracted
-    archive = cache_dir / "node-v24.22.3-linux-x64.tar.xz"
+    archive = cache_dir / archive_name
     if not archive.is_file():
-        urllib.request.urlretrieve(_NODE_DIST, archive)
-    with tarfile.open(archive, "r:xz") as tar:
+        urllib.request.urlretrieve(f"{_NODE_DIST_ROOT}/{archive_name}", archive)
+    mode = "r:gz" if archive_name.endswith(".tar.gz") else "r:xz"
+    with tarfile.open(archive, mode) as tar:
         tar.extractall(cache_dir, filter="data")
     if not extracted.is_file():
         raise RuntimeError("downloaded Node archive is missing the node binary")

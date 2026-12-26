@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from harness.api import HarnessError, HarnessSessionOwned, HarnessUnavailable
+from harness.api import HarnessError, HarnessNotFound, HarnessSessionOwned, HarnessUnavailable
 from provider_dsh.jsonutil import JsonDict, as_json_dict, load_json_dict
 from provider_dsh.paths import DSH_BIN
 
@@ -35,6 +35,7 @@ class AcpClient:
         self._pending: dict[int, threading.Event] = {}
         self._results: dict[int, JsonDict] = {}
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._closed = False
         env = os.environ.copy()
         env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH", "")
@@ -163,8 +164,10 @@ class AcpClient:
         stdin = self.proc.stdin
         if stdin is None or self.proc.poll() is not None:
             raise HarnessUnavailable("dsh disconnected")
-        stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
-        stdin.flush()
+        payload = json.dumps(message, separators=(",", ":")) + "\n"
+        with self._write_lock:
+            stdin.write(payload)
+            stdin.flush()
 
     def _read_loop(self) -> None:
         stdout = self.proc.stdout
@@ -230,7 +233,10 @@ def map_rpc_error(error: JsonDict) -> HarnessError:
     data = as_json_dict(error.get("data"))
     if data is not None and data.get("code") == "SESSION_ALREADY_OWNED":
         return HarnessSessionOwned()
+    if data is not None and data.get("code") in {"NOT_FOUND", "SESSION_NOT_FOUND"}:
+        return HarnessNotFound()
     message = error.get("message")
-    if isinstance(message, str) and "already owned" in message.lower():
-        return HarnessSessionOwned()
+    text = message.lower() if isinstance(message, str) else ""
+    if "not resumable" in text or "unknown session" in text or "not found" in text:
+        return HarnessNotFound()
     return HarnessUnavailable("dsh request failed")

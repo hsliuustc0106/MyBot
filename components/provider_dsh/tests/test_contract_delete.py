@@ -21,7 +21,7 @@ def test_delete_after_close_hides_session(harness: DshHarness, llm_mock: LlmMock
     harness.delete_session("sess-del")
     assert find_session_dir(harness.dsh_home, binding) is None
     assert binding not in harness.list_bindings()
-    with pytest.raises((HarnessNotFound, Exception)):
+    with pytest.raises(HarnessNotFound):
         harness.resume_session("sess-del", binding)
 
 

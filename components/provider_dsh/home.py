@@ -49,7 +49,8 @@ def find_session_dir(dsh_home: Path, binding_id: str) -> Path | None:
 
 
 def projection_cache_path(dsh_home: Path, binding_id: str) -> Path:
-    return dsh_home / "storages" / "session_projcache" / "sessions" / f"{binding_id}.json"
+    encoded = encode_segment(binding_id)
+    return dsh_home / "storages" / "session_projcache" / "sessions" / f"{encoded}.json"
 
 
 def delete_closed_session(dsh_home: Path, binding_id: str) -> None:

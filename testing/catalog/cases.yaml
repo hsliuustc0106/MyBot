@@ -253,6 +253,12 @@ cases:
     status: active
     participants:
       real: []
+  - id: provider-dsh-setup-platform
+    path: components/provider_dsh/tests/test_setup_platform.py
+    lane: L1
+    status: active
+    participants:
+      real: []
   - id: provider-dsh-flock
     path: components/provider_dsh/tests/test_home_flock.py
     lane: L1

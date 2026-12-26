@@ -60,6 +60,7 @@ class DshHarness:
         self._cancel_requested = False
         self._late_updates_after_cancel = 0
         self._cancel_returned = False
+        self._state_lock = threading.Lock()
 
     def start(self) -> None:
         require_patched_runtime()
@@ -121,6 +122,7 @@ class DshHarness:
         self._bindings[session_id] = binding_id
         self._cwds[session_id] = cwd
         self._closed.discard(session_id)
+        self._durable[session_id] = True
 
     def close_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)
@@ -148,25 +150,29 @@ class DshHarness:
         if binding_id is None:
             raise HarnessNotFound()
         client = self._require_client()
-        self._active_run = run_id
-        self._active_session = session_id
-        self._chunks = []
-        self._seq = 0
-        self._updates = []
-        self._prompt_result = None
-        self._prompt_error = None
-        self._cancel_requested = False
-        self._late_updates_after_cancel = 0
-        self._cancel_returned = False
+        with self._state_lock:
+            self._active_run = run_id
+            self._active_session = session_id
+            self._chunks = []
+            self._seq = 0
+            self._updates = []
+            self._prompt_result = None
+            self._prompt_error = None
+            self._cancel_requested = False
+            self._late_updates_after_cancel = 0
+            self._cancel_returned = False
         self._prompt_done.clear()
         self._update_event.clear()
         self._disconnected.clear()
 
         def _run_prompt() -> None:
             try:
-                self._prompt_result = client.prompt(binding_id, text)
+                result = client.prompt(binding_id, text)
+                with self._state_lock:
+                    self._prompt_result = result
             except Exception as exc:
-                self._prompt_error = exc
+                with self._state_lock:
+                    self._prompt_error = exc
             finally:
                 self._prompt_done.set()
                 self._update_event.set()
@@ -178,8 +184,9 @@ class DshHarness:
             while True:
                 self._update_event.wait(0.05)
                 self._update_event.clear()
-                while emitted < len(self._chunks):
-                    delta = self._chunks[emitted]
+                with self._state_lock:
+                    pending = list(self._chunks[emitted:])
+                for delta in pending:
                     emitted += 1
                     self._seq += 1
                     yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
@@ -187,66 +194,78 @@ class DshHarness:
                     yield TurnInterrupted(run_id=run_id, reason="dsh disconnected")
                     return
                 if self._prompt_done.is_set():
-                    while emitted < len(self._chunks):
-                        delta = self._chunks[emitted]
+                    with self._state_lock:
+                        pending = list(self._chunks[emitted:])
+                    for delta in pending:
                         emitted += 1
                         self._seq += 1
                         yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
                     yield self._terminal_event(run_id)
                     return
         finally:
-            self._active_run = None
-            self._active_session = None
+            with self._state_lock:
+                self._active_run = None
+                self._active_session = None
 
     def cancel_turn(self, session_id: str, run_id: str) -> None:
-        del run_id
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
-        self._cancel_requested = True
+        with self._state_lock:
+            if self._active_run != run_id:
+                return
+            self._cancel_requested = True
         self._require_client().cancel(binding_id)
-        self._cancel_returned = True
+        with self._state_lock:
+            self._cancel_returned = True
 
     def binding_is_durable(self, session_id: str) -> bool:
         return self._durable.get(session_id, False)
 
     def recorded_updates(self) -> tuple[JsonDict, ...]:
-        return tuple(self._updates)
+        with self._state_lock:
+            return tuple(self._updates)
 
     def late_updates_after_cancel(self) -> int:
-        return self._late_updates_after_cancel
+        with self._state_lock:
+            return self._late_updates_after_cancel
 
     def _terminal_event(self, run_id: str) -> TurnEvent:
         if self._disconnected.is_set() or (
             self._client is None or self._client.proc.poll() is not None
         ):
             return TurnInterrupted(run_id=run_id, reason="dsh disconnected")
-        if self._prompt_error is not None:
-            if self._cancel_requested:
-                return TurnCancelled(run_id=run_id)
+        with self._state_lock:
+            prompt_error = self._prompt_error
+            result = self._prompt_result or {}
+            text = "".join(self._chunks)
+            session_id = self._active_session
+        if prompt_error is not None:
             return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
-        result = self._prompt_result or {}
         stop = result.get("stopReason")
-        text = "".join(self._chunks)
-        if stop == "cancelled" or self._cancel_requested:
+        if stop == "cancelled":
             return TurnCancelled(run_id=run_id)
         if stop in {"end_turn", "max_tokens", None}:
-            if self._active_session is not None:
-                self._durable[self._active_session] = True
+            if session_id is not None:
+                self._durable[session_id] = True
             return TurnCompleted(run_id=run_id, text=text)
         return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
 
     def _on_update(self, params: JsonDict) -> None:
-        self._updates.append(params)
-        if self._cancel_returned:
-            self._late_updates_after_cancel += 1
-        typed_update = as_json_dict(params.get("update"))
-        if typed_update is not None and typed_update.get("sessionUpdate") == "agent_message_chunk":
-            typed_content = as_json_dict(typed_update.get("content"))
-            if typed_content is not None:
-                text = typed_content.get("text")
-                if isinstance(text, str) and text:
-                    self._chunks.append(text)
+        with self._state_lock:
+            self._updates.append(params)
+            if self._cancel_returned:
+                self._late_updates_after_cancel += 1
+            typed_update = as_json_dict(params.get("update"))
+            if (
+                typed_update is not None
+                and typed_update.get("sessionUpdate") == "agent_message_chunk"
+            ):
+                typed_content = as_json_dict(typed_update.get("content"))
+                if typed_content is not None:
+                    text = typed_content.get("text")
+                    if isinstance(text, str) and text:
+                        self._chunks.append(text)
         self._update_event.set()
 
     def _on_disconnect(self) -> None:
