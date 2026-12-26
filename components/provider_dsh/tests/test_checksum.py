@@ -31,12 +31,14 @@ def _copy_runtime_slice(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.mark.usefixtures("patched_runtime")
 def test_installed_runtime_matches_pinned_version_and_checksum() -> None:
     assert installed_dsh_version() == PINNED_DSH_VERSION
     verify_runtime()
     require_patched_runtime()
 
 
+@pytest.mark.usefixtures("patched_runtime")
 def test_tampered_copy_fails_verification(tmp_path: Path) -> None:
     root = _copy_runtime_slice(tmp_path)
     patched = root / "node_modules" / "@deepseek-ai" / "dsh-acp" / "lib" / "index.js"
@@ -46,6 +48,7 @@ def test_tampered_copy_fails_verification(tmp_path: Path) -> None:
     verify_runtime()
 
 
+@pytest.mark.usefixtures("patched_runtime")
 def test_version_mismatch_fails_verification(tmp_path: Path) -> None:
     root = _copy_runtime_slice(tmp_path)
     package_json = root / "node_modules" / "@deepseek-ai" / "dsh" / "package.json"
@@ -58,6 +61,7 @@ def test_version_mismatch_fails_verification(tmp_path: Path) -> None:
     verify_runtime()
 
 
+@pytest.mark.usefixtures("patched_runtime")
 def test_unpatched_copy_fails_verification(tmp_path: Path) -> None:
     root = _copy_runtime_slice(tmp_path)
     patched = root / "node_modules" / "@deepseek-ai" / "dsh-acp" / "lib" / "index.js"

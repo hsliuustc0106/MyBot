@@ -32,3 +32,6 @@ jobs:
 
       - name: L0
         run: uv run python -m tools.ci.check
+
+      - name: L1
+        run: uv run python -m tools.ci.lane run --lane L1

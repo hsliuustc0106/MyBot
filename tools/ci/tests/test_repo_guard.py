@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from tools.ci.repo_guard import main
 from tools.ci.weaken import collect_test_node_ids, compare_trees
 
@@ -643,3 +646,60 @@ def test_weaken_collector_source_does_not_invoke_pytest() -> None:
     assert "--collect-only" not in source
     assert "subprocess" not in collector
     assert "sys.executable" not in collector
+
+
+def test_repo_guard_pytest_runs_only_structural_gate_tests(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    for root in (base, head):
+        (root / "tools" / "archgate" / "tests").mkdir(parents=True)
+        (root / "tools" / "archgate" / "tests" / "test_gate.py").write_text(
+            "def test_gate() -> None:\n    assert True\n",
+            encoding="utf-8",
+        )
+        (root / "components" / "demo" / "tests").mkdir(parents=True)
+        (root / "components" / "demo" / "tests" / "test_boom.py").write_text(
+            "def test_boom() -> None:\n    raise AssertionError('components tests must not run')\n",
+            encoding="utf-8",
+        )
+        (root / "pyproject.toml").write_text(
+            "[tool.pytest.ini_options]\n"
+            'testpaths = ["tools/ci/tests", "tools/archgate/tests", "components"]\n'
+            '[tool.pyright]\ntypeCheckingMode = "strict"\n'
+            '[tool.ruff.lint]\nselect = ["E"]\n',
+            encoding="utf-8",
+        )
+    assert main(["--base", str(base), "--head", str(head)]) == 0
+
+
+def test_repo_guard_cli_accepts_git_ref_for_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    _seed_cli_tree(repo)
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "config", "user.email", "repo-guard@example.test"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "repo-guard"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "commit", "-m", "seed"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    head = tmp_path / "head"
+    shutil.copytree(repo, head, ignore=shutil.ignore_patterns(".git"))
+    monkeypatch.chdir(repo)
+    assert main(["--base", "HEAD", "--head", str(head), "--skip-pytest"]) == 0

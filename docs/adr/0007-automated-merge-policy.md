@@ -25,17 +25,20 @@
 - 合并由 **MyBot 代理**执行，不由工作流自动合并。
 - 独立评审代理与独立 QA 代理各自在 **MyBot 开发频道**发布裁决，并写明完整的 40 位 head SHA。
 - 合并前，MyBot 代理核对：CI、评审裁决、QA 裁决都指向该 PR **当前**的完整 head SHA。
-- 核对通过后，MyBot 代理在该 PR 上发布**一条**评论作为审计记录，列出该 SHA、CI 运行链接，以及两项裁决（无阻塞 / PASS），然后以钉住的 expected head SHA 做 squash merge。若合并时 head 已移动，合并失败。
+- 核对通过后，MyBot 代理在该 PR 上发布**一条**合并审计评论，然后以钉住的 expected head SHA 做 squash merge。若合并时 head 已移动，合并失败。
+- 该审计评论必须包含：完整 40 位 head SHA、`pr` 与 `repo-guard` 的 CI 运行 URL、评审无阻塞（Reviewer PASS）、以及 QA PASS。
 - 裁决缺失，或任一 SHA 与当前 head 不一致，则不合并。
 
 ### `main` 的分支保护
+
+所有者已批准下列单一维护者规则集。政策与 GitHub 设置必须一致。
 
 - 必须通过拉取请求合入。
 - 禁止直接推送、force-push 与删除分支。
 - 必过状态检查必须通过，且分支必须与 `main` 保持最新。必过检查名包括 `ruff, pyright, pytest` 与 `repo-guard`。
 - 要求线性历史。
-- 禁止绕过上述保护设置。
 - 要求的 approval 数为 0。
+- **管理员紧急绕过（`bypass_actors`: Admin）为单一维护者开发有意保留。** 日常合并仍走上述三道闸，不把绕过当作常规路径。
 
 ### 仓库合并设置
 
@@ -55,12 +58,11 @@
 - 权限仅为 `contents: read`，不注入任何密钥。
 - 关闭全部缓存：`setup-uv` 使用 `enable-cache: false`，且不使用 `actions/cache`，避免 PR 代码污染 `main` 的缓存。
 - 绝不执行 PR 修改过的工作流或闸门脚本。削弱检测以 `python -m tools.ci.repo_guard` 从 `trusted/` 启动。
-- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。当前骨架测试只读取 PR 树中的文件，检查的是仓库结构，并不等于用 `main` 的测试去执行 PR 的业务代码。`test_later_slice_trees_are_absent` 只检查测试文件所在树，避免后续切片新增 `tools/archgate/` 或 `components/` 时被 `main` 上的旧断言卡住。工作流安全断言读取 `MYBOT_REPO_ROOT` 下的 `repo-guard.yml`。
+- `main` 的 pytest 从 `trusted/` 运行，并通过 `MYBOT_REPO_ROOT` 指向 `pr/`。该步骤只跑 `tools/archgate/tests` 与 `tools/ci/tests`，检查仓库结构与闸门，不跑 `components/`，也不触发 Node 或 DSH 下载。`test_later_slice_trees_are_absent` 只检查测试文件所在树，避免后续切片新增 `tools/archgate/` 或 `components/` 时被 `main` 上的旧断言卡住。工作流安全断言读取 `MYBOT_REPO_ROOT` 下的 `repo-guard.yml`。
 - 削弱检测里的 `collect_test_node_ids` 只对 `base` 与 `head` 树做静态 AST 解析，收集 pytest 风格的测试 node id。它不 import、不执行树中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。只收集模块与类体中无条件的顶层 `def test_*` / `async def test_*`；放入 `if` / `try` / `with` 的定义不计入。按语句顺序处理 `__test__`、`del` 与重新绑定。`@pytest.fixture`、`@fixture`、`@pytest_asyncio.fixture` 以及 `*.fixture` / `*.fixture(...)` 装饰的函数视为 fixture，不计入测试 node id。`@pytest.mark.parametrize` 只静态展开字面量序列、模块级常量、同文件可静态求值的辅助函数，以及仓库内 `Path` / `glob` / `rglob` / `iterdir` 枚举；叠层 parametrize 按笛卡尔积展开。无法静态解析的 `argvalues` 失败关闭。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置、目录符号链接与遍历循环、以及逃出仓库树的符号链接，一律失败关闭。
 - `repo-guard` 的检查名是必过状态检查。
 - 作业设置 `timeout-minutes`，concurrency 按 PR 编号分组。
 - PR 对测试或工作流的修改，只在合并之后才生效。
-- 本工作流文件进入 `main` 之前，`pull_request_target` 不会用 PR 里的新工作流检查该 PR 自身。
 
 #### Fork 拉取请求
 
@@ -110,12 +112,7 @@
 #### 评审与 QA
 
 - 触及门禁的 PR，评审必须按 AG-09 清单逐项核对。
-- QA 还必须用 **`main` 上的测试**检查 PR。`repo-guard` 里这一步是从 `trusted/` 运行 `main` 的 pytest，并用 `MYBOT_REPO_ROOT` 指向 PR 树；当前测试主要核对仓库结构。
-
-#### 引导期
-
-- 在 `repo-guard` 合并进 `main` 之前，凡触及保护路径的 PR 都须由所有者手动合并。
-- 实现 `repo-guard` 的 PR 自身触及保护路径，且 `main` 上尚无该工作流，因此仍由所有者手动合并。
+- QA 还必须用 **`main` 上的测试**检查 PR。`repo-guard` 里这一步是从 `trusted/` 运行 `main` 的结构测试，并用 `MYBOT_REPO_ROOT` 指向 PR 树。
 
 ## 后果
 
@@ -123,10 +120,12 @@
 - 改门禁的 PR 同样走这三道闸，不能靠改规则给自己放行；评审须对照 AG-09 清单逐项核对。
 - 三项条件必须属于同一 head SHA；新推送后旧结果全部作废。
 - 评审与 QA 裁决以开发频道消息为准，合并前由 MyBot 代理核对 SHA，并在 PR 上留下一条审计评论。
-- 防篡改依赖来自 `main` 的 `repo-guard`。fork PR 失败关闭。在它落地前，触及保护路径的 PR 由所有者手动合并。
+- 防篡改依赖来自 `main` 的 `repo-guard`。fork PR 失败关闭。
 - 失败后只通过新提交重跑，不在失败的 head 上合并。
+- 管理员紧急绕过保留给单一维护者，不改变日常三道闸。
 
 ## 备选
 
 - 继续要求 1 个 approval：单一维护者无法满足，会永久卡住合并。
 - 允许直接推送 `main`：失去 PR 与必过检查。
+- 关闭管理员绕过：紧急修复将无法进入受保护的 `main`，与当前单一维护者设置不符。
