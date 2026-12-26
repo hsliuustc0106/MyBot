@@ -1,0 +1,10 @@
+--- a/node_modules/@deepseek-ai/dsh-acp/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-acp/lib/index.js
+@@ -1205,6 +1205,7 @@
+ 					});
+ 				} catch (error) {
+ 					if (error instanceof AcpMcpConfigError) throw invalidParams(error.message);
++					if (error instanceof Error && error.name === "SessionAlreadyOwnedError") throw RequestError.internalError({ code: "SESSION_ALREADY_OWNED" }, "session already owned");
+ 					throw error;
+ 				}
+ 				/* v8 ignore start -- the persisted header was checked before resume; the factory restores that exact header. */

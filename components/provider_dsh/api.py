@@ -1,0 +1,279 @@
+"""Public DSH HarnessPort implementation."""
+
+from __future__ import annotations
+
+import os
+import signal
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+from harness.api import (
+    HarnessInvalid,
+    HarnessNotFound,
+    HarnessUnavailable,
+    TurnCancelled,
+    TurnChunk,
+    TurnCompleted,
+    TurnEvent,
+    TurnFailed,
+    TurnInterrupted,
+)
+from provider_dsh.acp import AcpClient, JsonDict
+from provider_dsh.home import delete_closed_session, prepare_dsh_home
+from provider_dsh.jsonutil import as_json_dict
+from provider_dsh.profile import write_profile_patch
+from provider_dsh.setup_dsh import resolve_node
+from provider_dsh.verify import require_patched_runtime
+
+
+class DshHarness:
+    """Drive ``dsh --profile acp`` and map ACP traffic onto HarnessPort events."""
+
+    def __init__(
+        self,
+        *,
+        dsh_home: Path,
+        workspace: Path,
+        llm_base_url: str,
+        api_key: str = "dummy-dsh-key",
+    ) -> None:
+        self.dsh_home = dsh_home
+        self.workspace = workspace
+        self.llm_base_url = llm_base_url
+        self.api_key = api_key
+        self._client: AcpClient | None = None
+        self._bindings: dict[str, str] = {}
+        self._cwds: dict[str, Path] = {}
+        self._closed: set[str] = set()
+        self._durable: dict[str, bool] = {}
+        self._active_run: str | None = None
+        self._active_session: str | None = None
+        self._chunks: list[str] = []
+        self._seq = 0
+        self._updates: list[JsonDict] = []
+        self._update_event = threading.Event()
+        self._disconnected = threading.Event()
+        self._prompt_done = threading.Event()
+        self._prompt_result: JsonDict | None = None
+        self._prompt_error: Exception | None = None
+        self._cancel_requested = False
+        self._late_updates_after_cancel = 0
+        self._cancel_returned = False
+        self._state_lock = threading.Lock()
+
+    def start(self) -> None:
+        require_patched_runtime()
+        prepare_dsh_home(self.dsh_home)
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        write_profile_patch(self.dsh_home, llm_base_url=self.llm_base_url)
+        self._disconnected.clear()
+        self._client = AcpClient(
+            dsh_home=self.dsh_home,
+            workspace=self.workspace,
+            llm_base_url=self.llm_base_url,
+            api_key=self.api_key,
+            node=resolve_node(),
+            on_update=self._on_update,
+            on_disconnect=self._on_disconnect,
+        )
+        try:
+            self._client.initialize()
+        except Exception as exc:
+            self.stop()
+            raise HarnessUnavailable("dsh failed to initialize") from exc
+
+    def stop(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            client.terminate()
+
+    def kill(self) -> None:
+        client = self._client
+        self._client = None
+        self._disconnected.set()
+        self._update_event.set()
+        if client is not None:
+            client.kill()
+        self._prompt_done.set()
+
+    def freeze(self) -> None:
+        client = self._require_client()
+        os.kill(client.pid, signal.SIGSTOP)
+
+    @property
+    def pid(self) -> int:
+        return self._require_client().pid
+
+    def open_session(self, session_id: str) -> str:
+        client = self._require_client()
+        binding_id = client.new_session(self.workspace)
+        self._bindings[session_id] = binding_id
+        self._cwds[session_id] = self.workspace
+        self._closed.discard(session_id)
+        self._durable[session_id] = True
+        return binding_id
+
+    def resume_session(self, session_id: str, binding_id: str) -> None:
+        client = self._require_client()
+        cwd = self._cwds.get(session_id, self.workspace)
+        client.resume_session(binding_id, cwd)
+        self._bindings[session_id] = binding_id
+        self._cwds[session_id] = cwd
+        self._closed.discard(session_id)
+        self._durable[session_id] = True
+
+    def close_session(self, session_id: str) -> None:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
+            raise HarnessNotFound()
+        client = self._require_client()
+        client.close_session(binding_id)
+        self._closed.add(session_id)
+
+    def list_bindings(self) -> list[str]:
+        return self._require_client().list_sessions()
+
+    def delete_session(self, session_id: str) -> None:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
+            raise HarnessNotFound()
+        if session_id not in self._closed:
+            raise HarnessInvalid("session must be closed before deletion")
+        delete_closed_session(self.dsh_home, binding_id)
+        self._bindings.pop(session_id, None)
+        self._durable.pop(session_id, None)
+
+    def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
+            raise HarnessNotFound()
+        client = self._require_client()
+        with self._state_lock:
+            self._active_run = run_id
+            self._active_session = session_id
+            self._chunks = []
+            self._seq = 0
+            self._updates = []
+            self._prompt_result = None
+            self._prompt_error = None
+            self._cancel_requested = False
+            self._late_updates_after_cancel = 0
+            self._cancel_returned = False
+        self._prompt_done.clear()
+        self._update_event.clear()
+        self._disconnected.clear()
+
+        def _run_prompt() -> None:
+            try:
+                result = client.prompt(binding_id, text)
+                with self._state_lock:
+                    self._prompt_result = result
+            except Exception as exc:
+                with self._state_lock:
+                    self._prompt_error = exc
+            finally:
+                self._prompt_done.set()
+                self._update_event.set()
+
+        worker = threading.Thread(target=_run_prompt, name="dsh-prompt", daemon=True)
+        worker.start()
+        emitted = 0
+        try:
+            while True:
+                self._update_event.wait(0.05)
+                self._update_event.clear()
+                with self._state_lock:
+                    pending = list(self._chunks[emitted:])
+                for delta in pending:
+                    emitted += 1
+                    self._seq += 1
+                    yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
+                if self._disconnected.is_set() and not self._prompt_done.is_set():
+                    yield TurnInterrupted(run_id=run_id, reason="dsh disconnected")
+                    return
+                if self._prompt_done.is_set():
+                    with self._state_lock:
+                        pending = list(self._chunks[emitted:])
+                    for delta in pending:
+                        emitted += 1
+                        self._seq += 1
+                        yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
+                    yield self._terminal_event(run_id)
+                    return
+        finally:
+            with self._state_lock:
+                self._active_run = None
+                self._active_session = None
+
+    def cancel_turn(self, session_id: str, run_id: str) -> None:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
+            raise HarnessNotFound()
+        with self._state_lock:
+            if self._active_run != run_id:
+                return
+            self._cancel_requested = True
+        self._require_client().cancel(binding_id)
+        with self._state_lock:
+            self._cancel_returned = True
+
+    def binding_is_durable(self, session_id: str) -> bool:
+        return self._durable.get(session_id, False)
+
+    def recorded_updates(self) -> tuple[JsonDict, ...]:
+        with self._state_lock:
+            return tuple(self._updates)
+
+    def late_updates_after_cancel(self) -> int:
+        with self._state_lock:
+            return self._late_updates_after_cancel
+
+    def _terminal_event(self, run_id: str) -> TurnEvent:
+        if self._disconnected.is_set() or (
+            self._client is None or self._client.proc.poll() is not None
+        ):
+            return TurnInterrupted(run_id=run_id, reason="dsh disconnected")
+        with self._state_lock:
+            prompt_error = self._prompt_error
+            result = self._prompt_result or {}
+            text = "".join(self._chunks)
+            session_id = self._active_session
+        if prompt_error is not None:
+            return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
+        stop = result.get("stopReason")
+        if stop == "cancelled":
+            return TurnCancelled(run_id=run_id)
+        if stop in {"end_turn", "max_tokens", None}:
+            if session_id is not None:
+                self._durable[session_id] = True
+            return TurnCompleted(run_id=run_id, text=text)
+        return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
+
+    def _on_update(self, params: JsonDict) -> None:
+        with self._state_lock:
+            self._updates.append(params)
+            if self._cancel_returned:
+                self._late_updates_after_cancel += 1
+            typed_update = as_json_dict(params.get("update"))
+            if (
+                typed_update is not None
+                and typed_update.get("sessionUpdate") == "agent_message_chunk"
+            ):
+                typed_content = as_json_dict(typed_update.get("content"))
+                if typed_content is not None:
+                    text = typed_content.get("text")
+                    if isinstance(text, str) and text:
+                        self._chunks.append(text)
+        self._update_event.set()
+
+    def _on_disconnect(self) -> None:
+        self._disconnected.set()
+        self._update_event.set()
+        self._prompt_done.set()
+
+    def _require_client(self) -> AcpClient:
+        if self._client is None:
+            raise HarnessUnavailable("dsh is not running")
+        return self._client

@@ -240,3 +240,90 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: llm-mock
+    path: testing/fakes/tests/test_llm_mock.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["llm_mock"]
+  - id: provider-dsh-checksum
+    path: components/provider_dsh/tests/test_checksum.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: provider-dsh-setup-platform
+    path: components/provider_dsh/tests/test_setup_platform.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: provider-dsh-flock
+    path: components/provider_dsh/tests/test_home_flock.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: provider-dsh-profile-patch
+    path: components/provider_dsh/tests/test_profile_patch.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: provider-dsh-acp-mapping
+    path: components/provider_dsh/tests/test_acp_mapping.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: dsh-contract-persist
+    path: components/provider_dsh/tests/test_contract_persist.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-cancel
+    path: components/provider_dsh/tests/test_contract_cancel.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-crash
+    path: components/provider_dsh/tests/test_contract_crash.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-ownership
+    path: components/provider_dsh/tests/test_contract_ownership.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-race
+    path: components/provider_dsh/tests/test_contract_race.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-delete
+    path: components/provider_dsh/tests/test_contract_delete.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-tools
+    path: components/provider_dsh/tests/test_contract_tools.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+

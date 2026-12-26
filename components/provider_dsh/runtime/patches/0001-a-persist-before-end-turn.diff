@@ -1,0 +1,19 @@
+--- a/node_modules/@deepseek-ai/dsh-acp/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-acp/lib/index.js
+@@ -998,7 +998,15 @@
+ 			const end = inflight.endReason;
+ 			if (end === void 0) inflight.resolve("cancelled");
+ 			else if (end.kind === "error") inflight.reject(internalError$1(`turn failed: ${end.error.message}`));
+-			else inflight.resolve(turnEndToStopReason(end));
++			else {
++				try {
++					await this.ctx.sessions.flush(this.agent.session);
++				} catch (error) {
++					inflight.reject(internalError$1(`prompt persistence flush failed: ${errorChain(error)}`));
++					return;
++				}
++				inflight.resolve(turnEndToStopReason(end));
++			}
+ 		})().catch((error) => {
+ 			if (this.inflight !== inflight) return;
+ 			this.inflight = void 0;
