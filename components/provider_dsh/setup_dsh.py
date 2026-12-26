@@ -135,13 +135,16 @@ def _parse_version(raw: str) -> tuple[int, int, int] | None:
         return None
 
 
-def _node_version(node: str) -> tuple[int, int, int] | None:
-    completed = subprocess.run(
-        [node, "--version"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+def node_version(node: str) -> tuple[int, int, int] | None:
+    try:
+        completed = subprocess.run(
+            [node, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (FileNotFoundError, OSError):
+        return None
     if completed.returncode != 0:
         return None
     return _parse_version(completed.stdout)
@@ -177,7 +180,7 @@ def resolve_node() -> Path:
     nvm_node = Path.home() / ".nvm" / "versions" / "node" / "v24.22.3" / "bin" / "node"
     candidates.append(nvm_node)
     for candidate in candidates:
-        version = _node_version(str(candidate))
+        version = node_version(str(candidate))
         if version is not None and version >= MIN_NODE_VERSION:
             return candidate
     return _download_node(RUNTIME_DIR / ".cache")

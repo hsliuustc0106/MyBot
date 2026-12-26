@@ -8,7 +8,7 @@ import shutil
 import stat
 from pathlib import Path
 
-from harness.api import HarnessError, HarnessInvalid, HarnessNotFound
+from harness.api import HarnessInvalid, HarnessNotFound, HarnessSessionOwned
 
 
 def prepare_dsh_home(path: Path) -> Path:
@@ -65,7 +65,7 @@ def delete_closed_session(dsh_home: Path, binding_id: str) -> None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise HarnessError("SESSION_ALREADY_OWNED", "session already owned") from exc
+            raise HarnessSessionOwned() from exc
         cache = projection_cache_path(dsh_home, binding_id)
         shutil.rmtree(session_dir)
         if cache.is_file():

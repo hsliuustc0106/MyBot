@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.api import HarnessError
+from harness.api import HarnessSessionOwned
 from provider_dsh.home import delete_closed_session, prepare_dsh_home
 
 
@@ -26,7 +26,7 @@ def test_delete_holds_exclusive_nonblocking_flock(tmp_path: Path) -> None:
     fd = os.open(lock_path, os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(HarnessError) as raised:
+        with pytest.raises(HarnessSessionOwned) as raised:
             delete_closed_session(home, "bind-1")
         assert raised.value.code == "SESSION_ALREADY_OWNED"
         assert session_dir.is_dir()

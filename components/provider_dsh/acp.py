@@ -127,6 +127,9 @@ class AcpClient:
             self._pending[request_id] = event
         self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
         if not event.wait(timeout_s):
+            with self._lock:
+                self._pending.pop(request_id, None)
+                self._results.pop(request_id, None)
             raise HarnessUnavailable("dsh request timed out")
         with self._lock:
             payload = self._results.pop(request_id, None)
@@ -165,9 +168,12 @@ class AcpClient:
         if stdin is None or self.proc.poll() is not None:
             raise HarnessUnavailable("dsh disconnected")
         payload = json.dumps(message, separators=(",", ":")) + "\n"
-        with self._write_lock:
-            stdin.write(payload)
-            stdin.flush()
+        try:
+            with self._write_lock:
+                stdin.write(payload)
+                stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise HarnessUnavailable("dsh disconnected") from exc
 
     def _read_loop(self) -> None:
         stdout = self.proc.stdout
