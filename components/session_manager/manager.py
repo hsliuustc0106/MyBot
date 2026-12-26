@@ -1,0 +1,349 @@
+"""Run lifecycle orchestration over ControlStore and HarnessPort."""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from control_store.api import (
+    AcceptSendResult,
+    ControlStore,
+    ControlStoreError,
+    ControlStoreNotFound,
+    HistoryClearResult,
+    MessageRecord,
+    OperationRecord,
+    RecoverResult,
+    RequestStopResult,
+    TerminalOutcome,
+)
+from harness.api import (
+    HarnessError,
+    HarnessPort,
+    TurnCancelled,
+    TurnChunk,
+    TurnCompleted,
+    TurnEvent,
+    TurnFailed,
+)
+
+DEFAULT_SESSION_ID = "sess-1"
+EventListener = Callable[["SessionEvent"], None]
+
+
+@dataclass(frozen=True)
+class SessionEvent:
+    event: str
+    params: dict[str, object]
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    session_id: str
+    state: str
+    active_run: dict[str, object] | None
+    last_message_id: str | None
+
+
+@dataclass
+class _ActiveTurn:
+    session_id: str
+    run_id: str
+    operation_id: str
+    text: str
+    last_seq: int = 0
+    draft_text: str = ""
+    drop_chunks: bool = False
+    terminal_emitted: bool = False
+    thread: threading.Thread | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class SessionManager:
+    """Own one in-flight turn per session and publish CHAT-C1-shaped events."""
+
+    def __init__(
+        self,
+        store: ControlStore,
+        harness: HarnessPort,
+        *,
+        default_session_id: str = DEFAULT_SESSION_ID,
+    ) -> None:
+        self._store = store
+        self._harness = harness
+        self._default_session_id = default_session_id
+        self._lock = threading.Lock()
+        self._listeners: list[EventListener] = []
+        self._active: _ActiveTurn | None = None
+        self._opened_sessions: set[str] = set()
+
+    def start(self) -> RecoverResult:
+        recovered = self._store.startup_recover()
+        self._ensure_harness_session(self._default_session_id)
+        return recovered
+
+    def close(self) -> None:
+        active = None
+        with self._lock:
+            active = self._active
+            if active is not None:
+                active.drop_chunks = True
+        if active is not None:
+            with contextlib.suppress(HarnessError):
+                self._harness.cancel_turn(active.session_id, active.run_id)
+            if active.thread is not None:
+                active.thread.join(timeout=2)
+        for session_id in list(self._opened_sessions):
+            with contextlib.suppress(HarnessError):
+                self._harness.close_session(session_id)
+        self._opened_sessions.clear()
+
+    def subscribe(self, listener: EventListener) -> None:
+        with self._lock:
+            self._listeners.append(listener)
+
+    def open_session(self, session_id: str | None = None) -> str:
+        resolved = session_id or self._default_session_id
+        self._ensure_harness_session(resolved)
+        return resolved
+
+    def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]:
+        return self._store.list_visible_messages(session_id)
+
+    def send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
+        accepted = self._store.accept_send(session_id, operation_id, text)
+        if accepted.replayed:
+            return accepted
+        self._ensure_harness_session(session_id)
+        turn = _ActiveTurn(
+            session_id=session_id,
+            run_id=accepted.run_id,
+            operation_id=operation_id,
+            text=text,
+        )
+        worker = threading.Thread(
+            target=self._run_turn,
+            args=(turn,),
+            name=f"session-turn-{accepted.run_id}",
+            daemon=True,
+        )
+        turn.thread = worker
+        with self._lock:
+            self._active = turn
+        worker.start()
+        return accepted
+
+    def stop(self, session_id: str, run_id: str | None = None) -> RequestStopResult:
+        stopped = self._store.request_stop(session_id, run_id)
+        if stopped.status == "idle" or stopped.run_id is None:
+            return stopped
+        with self._lock:
+            active = self._active
+            if active is not None and active.run_id == stopped.run_id:
+                active.drop_chunks = True
+        with contextlib.suppress(HarnessError):
+            self._harness.cancel_turn(session_id, stopped.run_id)
+        if active is not None and active.run_id == stopped.run_id:
+            active.done.wait(timeout=2)
+            self._commit_if_still_active(active, TerminalOutcome(status="cancelled"))
+        return stopped
+
+    def get_operation(self, session_id: str, operation_id: str) -> OperationRecord:
+        record = self._store.reconcile_operation(operation_id)
+        if record is None or record.session_id != session_id:
+            raise ControlStoreNotFound("unknown operation")
+        return record
+
+    def sync_state(self, session_id: str) -> StateSnapshot:
+        messages = self._store.list_visible_messages(session_id)
+        last_message_id = messages[-1].id if messages else None
+        with self._lock:
+            active = self._active
+            if active is None or active.session_id != session_id:
+                return StateSnapshot(
+                    session_id=session_id,
+                    state="idle",
+                    active_run=None,
+                    last_message_id=last_message_id,
+                )
+            return StateSnapshot(
+                session_id=session_id,
+                state="running",
+                active_run={
+                    "run_id": active.run_id,
+                    "operation_id": active.operation_id,
+                    "last_seq": active.last_seq,
+                    "draft_text": active.draft_text,
+                },
+                last_message_id=last_message_id,
+            )
+
+    def clear_history(
+        self,
+        session_id: str,
+        operation_id: str | None = None,
+    ) -> HistoryClearResult:
+        result = self._store.history_clear(session_id, operation_id)
+        with contextlib.suppress(HarnessError):
+            self._harness.close_session(session_id)
+        self._opened_sessions.discard(session_id)
+        self._ensure_harness_session(session_id)
+        return result
+
+    def wait_until_idle(self, timeout: float = 2.0) -> bool:
+        with self._lock:
+            active = self._active
+        if active is None:
+            return True
+        return active.done.wait(timeout=timeout)
+
+    def _ensure_harness_session(self, session_id: str) -> None:
+        if session_id in self._opened_sessions:
+            return
+        self._harness.open_session(session_id)
+        self._opened_sessions.add(session_id)
+
+    def _run_turn(self, turn: _ActiveTurn) -> None:
+        try:
+            self._store.mark_running(turn.run_id)
+            self._emit(
+                "run.started",
+                {
+                    "session_id": turn.session_id,
+                    "run_id": turn.run_id,
+                    "operation_id": turn.operation_id,
+                },
+            )
+            self._emit("state.changed", {"session_id": turn.session_id, "state": "running"})
+            outcome = TerminalOutcome(status="unknown", draft_text="")
+            saw_terminal = False
+            try:
+                for event in self._harness.start_turn(turn.session_id, turn.run_id, turn.text):
+                    handled = self._handle_turn_event(turn, event)
+                    if handled is not None:
+                        outcome = handled
+                        saw_terminal = True
+                        break
+            except HarnessError as exc:
+                outcome = TerminalOutcome(
+                    status="failed",
+                    error_code="UNAVAILABLE",
+                    error_message=exc.message,
+                    draft_text=turn.draft_text,
+                )
+                saw_terminal = True
+            if not saw_terminal:
+                outcome = TerminalOutcome(status="unknown", draft_text=turn.draft_text)
+            self._commit_if_still_active(turn, outcome)
+        finally:
+            turn.done.set()
+            with self._lock:
+                if self._active is turn:
+                    self._active = None
+            self._emit("state.changed", {"session_id": turn.session_id, "state": "idle"})
+
+    def _handle_turn_event(self, turn: _ActiveTurn, event: TurnEvent) -> TerminalOutcome | None:
+        if isinstance(event, TurnChunk):
+            self._accept_chunk(turn, event)
+            return None
+        if isinstance(event, TurnCompleted):
+            return TerminalOutcome(
+                status="completed",
+                text=event.text,
+                draft_text=turn.draft_text,
+            )
+        if isinstance(event, TurnFailed):
+            return TerminalOutcome(
+                status="failed",
+                error_code=event.code or "UNAVAILABLE",
+                error_message=event.message,
+                draft_text=turn.draft_text,
+            )
+        if isinstance(event, TurnCancelled):
+            return TerminalOutcome(status="cancelled", draft_text=turn.draft_text)
+        return TerminalOutcome(status="unknown", draft_text=turn.draft_text)
+
+    def _accept_chunk(self, turn: _ActiveTurn, event: TurnChunk) -> None:
+        with self._lock:
+            if turn.drop_chunks or turn.terminal_emitted or self._active is not turn:
+                return
+            turn.last_seq += 1
+            turn.draft_text += event.delta
+            seq = turn.last_seq
+        self._emit(
+            "message.delta",
+            {
+                "session_id": turn.session_id,
+                "run_id": turn.run_id,
+                "seq": seq,
+                "delta": event.delta,
+            },
+        )
+
+    def _commit_if_still_active(self, turn: _ActiveTurn, outcome: TerminalOutcome) -> None:
+        with self._lock:
+            if turn.terminal_emitted:
+                return
+        try:
+            committed = self._store.commit_terminal(turn.run_id, outcome)
+        except ControlStoreError:
+            return
+        with self._lock:
+            if turn.terminal_emitted:
+                return
+            turn.terminal_emitted = True
+        message = self._assistant_message(turn, committed.status, committed.assistant_message_id)
+        self._emit(
+            "reply.terminal",
+            {
+                "session_id": turn.session_id,
+                "run_id": turn.run_id,
+                "status": committed.status,
+                "message": message,
+            },
+        )
+
+    def _assistant_message(
+        self,
+        turn: _ActiveTurn,
+        status: str,
+        message_id: str,
+    ) -> dict[str, object]:
+        if status == "completed":
+            text = ""
+            for record in self._store.list_visible_messages(turn.session_id):
+                if record.id == message_id and record.text is not None:
+                    text = record.text
+                    break
+            return {
+                "id": message_id,
+                "role": "assistant",
+                "status": "completed",
+                "text": text,
+            }
+        if status == "failed":
+            error_code = "UNAVAILABLE"
+            error_message = "harness failed"
+            for record in self._store.list_visible_messages(turn.session_id):
+                if record.id == message_id:
+                    if record.error_code:
+                        error_code = record.error_code
+                    if record.error_message:
+                        error_message = record.error_message
+                    break
+            return {
+                "id": message_id,
+                "role": "assistant",
+                "status": "failed",
+                "error": {"code": error_code, "message": error_message},
+            }
+        return {"id": message_id, "role": "assistant", "status": status}
+
+    def _emit(self, event: str, params: dict[str, object]) -> None:
+        payload = SessionEvent(event=event, params=params)
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            listener(payload)

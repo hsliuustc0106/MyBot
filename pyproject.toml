@@ -5,7 +5,9 @@ description = "MyBot personal agent monorepo"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
-dependencies = []
+dependencies = [
+    "websockets>=14.0",
+]
 
 [dependency-groups]
 dev = [
@@ -14,7 +16,6 @@ dev = [
     "pytest>=8.3.0",
     "pyyaml==6.0.3",
     "ruff>=0.8.0",
-    "websockets>=14.0",
 ]
 
 [tool.uv]

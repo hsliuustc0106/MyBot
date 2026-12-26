@@ -1,0 +1,17 @@
+name = "session_manager"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "编排 ControlStore 与 HarnessPort，管理 Run 生命周期、草稿与启动恢复。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = ["control_store", "harness", "pytest", "testing"]
+
+[tests]
+roots = ["tests"]
