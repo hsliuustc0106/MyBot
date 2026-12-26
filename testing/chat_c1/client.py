@@ -68,7 +68,15 @@ class ChatC1Client:
         await self.close()
         self._events = asyncio.Queue()
         self._pending = {}
+        self.reset_seq()
         await self.connect()
+
+    def sync_seq(self, run_id: str, last_seq: int) -> None:
+        self._last_seq[run_id] = last_seq
+
+    def reset_seq(self) -> None:
+        self._last_seq.clear()
+        self.seq_gaps.clear()
 
     async def open_session(
         self,
@@ -107,7 +115,7 @@ class ChatC1Client:
         payload = {"id": request_id, "method": method, "params": dict(params)}
         await ws.send(json.dumps(payload, ensure_ascii=False))
         try:
-            message = await asyncio.wait_for(future, timeout or self._timeout)
+            message = await asyncio.wait_for(future, self._deadline(timeout))
         except TimeoutError as exc:
             self._pending.pop(request_id, None)
             raise RequestTimeoutError(f"{method} 超时") from exc
@@ -129,18 +137,16 @@ class ChatC1Client:
             item = await self._events.get()
             if item is None:
                 return
-            yield item
+            yield self._consume_event(item)
 
     async def next_event(self, *, timeout: float | None = None) -> JsonObject:
         try:
-            item = await asyncio.wait_for(self._events.get(), timeout or self._timeout)
+            item = await asyncio.wait_for(self._events.get(), self._deadline(timeout))
         except TimeoutError as exc:
             raise RequestTimeoutError("等待事件超时") from exc
         if item is None:
             raise DisconnectedError("连接已关闭")
-        if item.get("event") == "message.delta" and self.seq_gaps:
-            raise self.seq_gaps[-1]
-        return item
+        return self._consume_event(item)
 
     async def send_and_collect_terminal(
         self,
@@ -156,7 +162,7 @@ class ChatC1Client:
             timeout=timeout,
         )
         deltas: list[JsonObject] = []
-        deadline = timeout or self._timeout
+        deadline = self._deadline(timeout)
         while True:
             event = await self.next_event(timeout=deadline)
             name = event.get("event")
@@ -176,11 +182,21 @@ class ChatC1Client:
         if not isinstance(run_id, str) or not isinstance(seq, int):
             raise ProtocolError("message.delta 缺少 run_id 或 seq")
         expected = self._last_seq.get(run_id, 0) + 1
+        self._last_seq[run_id] = seq
         if seq != expected:
             gap = SeqGapError(run_id, expected, seq)
             self.seq_gaps.append(gap)
             raise gap
-        self._last_seq[run_id] = seq
+
+    def _consume_event(self, item: JsonObject) -> JsonObject:
+        if item.get("event") == "message.delta":
+            params = item.get("params")
+            if isinstance(params, dict):
+                self._observe_seq(cast(JsonObject, params))
+        return item
+
+    def _deadline(self, timeout: float | None) -> float:
+        return self._timeout if timeout is None else timeout
 
     async def _read_loop(self) -> None:
         ws = self._require_ws()
@@ -199,13 +215,6 @@ class ChatC1Client:
                         future.set_result(message)
                     continue
                 if "event" in message:
-                    params = message.get("params")
-                    if message.get("event") == "message.delta" and isinstance(params, dict):
-                        try:
-                            self._observe_seq(cast(JsonObject, params))
-                        except SeqGapError:
-                            await self._events.put(message)
-                            continue
                     await self._events.put(message)
                     continue
                 raise ProtocolError("无法关联的帧")

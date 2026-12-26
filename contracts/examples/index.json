@@ -98,7 +98,7 @@
     },
     "non-positive-seq.json": {
       "$ref": "#/$defs/MessageDeltaEvent",
-      "reason": "seq"
+      "reason": "minimum of 1"
     },
     "unknown-field.json": {
       "$ref": "#/$defs/MessageListRequest",

@@ -118,7 +118,7 @@ def test_invalid_examples_fail_with_reason() -> None:
             validator.validate(payload)
         except ValidationError as exc:
             rendered = _format_errors(exc)
-            assert reason in rendered or reason in json.dumps(payload), rendered
+            assert reason in rendered, rendered
         else:
             raise AssertionError(f"{name} 应当失败")
 
