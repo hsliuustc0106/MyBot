@@ -34,6 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "complete_but_not_durable",
             "late_chunks_after_cancel",
             "persist_fail",
+            "slow_reply",
         ),
         default="reply",
     )
@@ -42,6 +43,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--llm-base-url")
     parser.add_argument("--api-key", default="dummy-dsh-key")
+    parser.add_argument("--static-dir", type=Path)
     return parser.parse_args(argv)
 
 
@@ -64,6 +66,7 @@ async def run(args: argparse.Namespace) -> None:
             workspace=args.workspace,
             llm_base_url=args.llm_base_url,
             api_key=args.api_key,
+            static_dir=args.static_dir,
         )
     )
     url = await assembled.start()

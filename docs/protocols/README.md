@@ -10,3 +10,4 @@
 | [archgate.md](archgate.md) | AG-01…AG-09 与 `component.toml` 字段 |
 | [chat-c1.md](chat-c1.md) | CHAT-C1 v0 对话入口契约 |
 | [s4-harness-parity.md](s4-harness-parity.md) | S4 假 harness 与真实 DSH 的行为差异 |
+| [web-ui-testid.md](web-ui-testid.md) | Web UI 的 `data-testid` 约定 |

@@ -28,6 +28,7 @@ ScriptName = Literal[
     "complete_but_not_durable",
     "late_chunks_after_cancel",
     "persist_fail",
+    "slow_reply",
 ]
 
 SCRIPTS: tuple[ScriptName, ...] = (
@@ -39,6 +40,7 @@ SCRIPTS: tuple[ScriptName, ...] = (
     "complete_but_not_durable",
     "late_chunks_after_cancel",
     "persist_fail",
+    "slow_reply",
 )
 
 
@@ -140,6 +142,9 @@ class FakeHarness:
         if self.script == "reply":
             yield from self._emit_reply(run_id, cancel, complete=True)
             return
+        if self.script == "slow_reply":
+            yield from self._emit_reply(run_id, cancel, complete=True, delay_s=0.12)
+            return
         if self.script == "stall":
             yield TurnChunk(run_id=run_id, seq=1, delta="...")
             cancel.wait()
@@ -175,10 +180,13 @@ class FakeHarness:
         cancel: threading.Event,
         *,
         complete: bool,
+        delay_s: float = 0.0,
     ) -> Iterator[TurnEvent]:
         assembled = ""
         chunks = range(0, len(self.reply_text), self.chunk_size)
         for seq, index in enumerate(chunks, start=1):
+            if delay_s > 0:
+                cancel.wait(delay_s)
             if cancel.is_set():
                 yield TurnCancelled(run_id=run_id)
                 return
