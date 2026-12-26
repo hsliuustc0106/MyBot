@@ -1,0 +1,116 @@
+{
+  "valid": {
+    "session.open.request.json": {
+      "$ref": "#/$defs/SessionOpenRequest"
+    },
+    "session.open.response.json": {
+      "result": "#/$defs/SessionOpenResult"
+    },
+    "message.list.request.json": {
+      "$ref": "#/$defs/MessageListRequest"
+    },
+    "message.list.response.json": {
+      "result": "#/$defs/MessageListResult"
+    },
+    "message.send.request.json": {
+      "$ref": "#/$defs/MessageSendRequest"
+    },
+    "message.send.response.json": {
+      "result": "#/$defs/MessageSendResult"
+    },
+    "reply.stop.request.json": {
+      "$ref": "#/$defs/ReplyStopRequest"
+    },
+    "reply.stop.response.json": {
+      "result": "#/$defs/ReplyStopResult"
+    },
+    "operation.get.request.json": {
+      "$ref": "#/$defs/OperationGetRequest"
+    },
+    "operation.get.response.json": {
+      "result": "#/$defs/OperationGetResult"
+    },
+    "state.sync.request.json": {
+      "$ref": "#/$defs/StateSyncRequest"
+    },
+    "state.sync.response.json": {
+      "result": "#/$defs/StateSyncResult"
+    },
+    "history.clear.request.json": {
+      "$ref": "#/$defs/HistoryClearRequest"
+    },
+    "history.clear.response.json": {
+      "result": "#/$defs/HistoryClearResult"
+    },
+    "run.started.event.json": {
+      "$ref": "#/$defs/RunStartedEvent"
+    },
+    "message.delta.event.json": {
+      "$ref": "#/$defs/MessageDeltaEvent"
+    },
+    "reply.terminal.event.json": {
+      "$ref": "#/$defs/ReplyTerminalEvent"
+    },
+    "state.changed.event.json": {
+      "$ref": "#/$defs/StateChangedEvent"
+    },
+    "error.response.json": {
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    "assistant.cancelled.message.json": {
+      "$ref": "#/$defs/Message"
+    },
+    "assistant.failed.message.json": {
+      "$ref": "#/$defs/Message"
+    },
+    "assistant.unknown.message.json": {
+      "$ref": "#/$defs/Message"
+    }
+  },
+  "invalid": {
+    "missing-required-token.json": {
+      "$ref": "#/$defs/SessionOpenRequest",
+      "reason": "token"
+    },
+    "bad-protocol-enum.json": {
+      "$ref": "#/$defs/SessionOpenRequest",
+      "reason": "CHAT-C1/v0"
+    },
+    "cancelled-with-text.json": {
+      "$ref": "#/$defs/Message",
+      "reason": "text"
+    },
+    "failed-with-text.json": {
+      "$ref": "#/$defs/Message",
+      "reason": "text"
+    },
+    "unknown-with-text.json": {
+      "$ref": "#/$defs/Message",
+      "reason": "text"
+    },
+    "completed-missing-text.json": {
+      "$ref": "#/$defs/Message",
+      "reason": "text"
+    },
+    "bad-error-code.json": {
+      "$ref": "#/$defs/ErrorResponse",
+      "reason": "TIMEOUT"
+    },
+    "non-positive-seq.json": {
+      "$ref": "#/$defs/MessageDeltaEvent",
+      "reason": "seq"
+    },
+    "unknown-field.json": {
+      "$ref": "#/$defs/MessageListRequest",
+      "reason": "extra"
+    },
+    "missing-operation-id.json": {
+      "$ref": "#/$defs/MessageSendRequest",
+      "reason": "operation_id"
+    },
+    "missing-session-id.json": {
+      "$ref": "#/$defs/MessageListRequest",
+      "reason": "session_id"
+    }
+  }
+}

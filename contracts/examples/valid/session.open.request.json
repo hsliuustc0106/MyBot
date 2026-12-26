@@ -1,0 +1,9 @@
+{
+  "id": "req-open",
+  "method": "session.open",
+  "params": {
+    "protocol": "CHAT-C1/v0",
+    "token": "local-dev-token",
+    "features": []
+  }
+}

@@ -10,7 +10,7 @@
 
 用例注册表位于 [`testing/catalog/cases.yaml`](../../testing/catalog/cases.yaml)，schema 位于 [`testing/catalog/cases.schema.json`](../../testing/catalog/cases.schema.json)。校验器与 lane CLI 位于 `tools/ci/registry.py` 与 `tools/ci/lane.py`。
 
-仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不放在仓库根目录的 `tests/`。组件测试必须位于该组件 `tests.roots` 声明的路径下，见 [archgate.md](archgate.md)。
+仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不放在仓库根目录的 `tests/`。契约测试与无界面客户端测试放在 `testing/`。组件测试必须位于该组件 `tests.roots` 声明的路径下，见 [archgate.md](archgate.md)。
 
 ## 本机与 CI
 
@@ -65,7 +65,7 @@ uv run python -m tools.ci.lane validate
 
 ### 磁盘一致性
 
-已登记的测试根路径为 `tools/ci/tests/`、`tools/archgate/tests/`，以及各组件 `component.toml` 中声明的 `tests.roots`。这些根路径下的用例文件（`test_*.py`、`*_test.py`、`*.test.ts` / `*.spec.ts`、`*.test.js` / `*.spec.js`）必须有且仅有一条注册项。`conftest.py` 不是用例文件。注册项指向的文件必须存在。新增未注册用例文件必须失败。
+已登记的测试根路径为 `tools/ci/tests/`、`tools/archgate/tests/`、`testing/`，以及各组件 `component.toml` 中声明的 `tests.roots`。这些根路径下的用例文件（`test_*.py`、`*_test.py`、`*.test.ts` / `*.spec.ts`、`*.test.js` / `*.spec.js`）必须有且仅有一条注册项。`conftest.py` 不是用例文件。注册项指向的文件必须存在。新增未注册用例文件必须失败。
 
 ### `tools/ci/lane.py`
 

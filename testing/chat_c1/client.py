@@ -1,0 +1,236 @@
+"""Async headless WebSocket client for CHAT-C1/v0."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncIterator, Mapping
+from typing import cast
+
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
+from websockets.typing import Origin
+
+from testing.chat_c1.errors import (
+    DisconnectedError,
+    ProtocolError,
+    RequestTimeoutError,
+    RpcError,
+    SeqGapError,
+)
+
+JsonObject = dict[str, object]
+DEFAULT_ORIGIN = Origin("http://127.0.0.1")
+
+
+class ChatC1Client:
+    """Correlate requests by id, iterate events, and recover from seq gaps."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        origin: Origin | None = DEFAULT_ORIGIN,
+        timeout: float = 5.0,
+    ) -> None:
+        self._url = url
+        self._origin = origin
+        self._timeout = timeout
+        self._ws: ClientConnection | None = None
+        self._reader: asyncio.Task[None] | None = None
+        self._pending: dict[str, asyncio.Future[JsonObject]] = {}
+        self._events: asyncio.Queue[JsonObject | None] = asyncio.Queue()
+        self._next_id = 1
+        self._last_seq: dict[str, int] = {}
+        self.session_id: str | None = None
+        self.seq_gaps: list[SeqGapError] = []
+
+    async def connect(self) -> None:
+        self._ws = await connect(self._url, origin=self._origin)
+        self._reader = asyncio.create_task(self._read_loop())
+
+    async def close(self) -> None:
+        reader = self._reader
+        ws = self._ws
+        self._reader = None
+        self._ws = None
+        if reader is not None:
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+        if ws is not None:
+            await ws.close()
+        self._fail_pending(DisconnectedError("client closed"))
+        await self._events.put(None)
+
+    async def reconnect(self) -> None:
+        await self.close()
+        self._events = asyncio.Queue()
+        self._pending = {}
+        await self.connect()
+
+    async def open_session(
+        self,
+        token: str,
+        *,
+        features: list[str] | None = None,
+        session_id: str | None = None,
+    ) -> JsonObject:
+        params: JsonObject = {
+            "protocol": "CHAT-C1/v0",
+            "token": token,
+            "features": features or [],
+        }
+        if session_id is not None:
+            params["session_id"] = session_id
+        result = await self.request("session.open", params)
+        opened = result.get("session_id")
+        if not isinstance(opened, str) or opened == "":
+            raise ProtocolError("session.open 结果缺少 session_id")
+        self.session_id = opened
+        return result
+
+    async def request(
+        self,
+        method: str,
+        params: Mapping[str, object],
+        *,
+        timeout: float | None = None,
+    ) -> JsonObject:
+        ws = self._require_ws()
+        request_id = f"c{self._next_id}"
+        self._next_id += 1
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[JsonObject] = loop.create_future()
+        self._pending[request_id] = future
+        payload = {"id": request_id, "method": method, "params": dict(params)}
+        await ws.send(json.dumps(payload, ensure_ascii=False))
+        try:
+            message = await asyncio.wait_for(future, timeout or self._timeout)
+        except TimeoutError as exc:
+            self._pending.pop(request_id, None)
+            raise RequestTimeoutError(f"{method} 超时") from exc
+        error = message.get("error")
+        if isinstance(error, dict):
+            typed_error = cast(dict[str, object], error)
+            code = typed_error.get("code")
+            text = typed_error.get("message")
+            if isinstance(code, str) and isinstance(text, str):
+                raise RpcError(code, text)
+            raise ProtocolError("error 对象缺少 code 或 message")
+        result = message.get("result")
+        if not isinstance(result, dict):
+            raise ProtocolError("响应缺少 result 对象")
+        return cast(JsonObject, result)
+
+    async def events(self) -> AsyncIterator[JsonObject]:
+        while True:
+            item = await self._events.get()
+            if item is None:
+                return
+            yield item
+
+    async def next_event(self, *, timeout: float | None = None) -> JsonObject:
+        try:
+            item = await asyncio.wait_for(self._events.get(), timeout or self._timeout)
+        except TimeoutError as exc:
+            raise RequestTimeoutError("等待事件超时") from exc
+        if item is None:
+            raise DisconnectedError("连接已关闭")
+        if item.get("event") == "message.delta" and self.seq_gaps:
+            raise self.seq_gaps[-1]
+        return item
+
+    async def send_and_collect_terminal(
+        self,
+        text: str,
+        *,
+        operation_id: str,
+        timeout: float | None = None,
+    ) -> tuple[JsonObject, list[JsonObject], JsonObject]:
+        session_id = self._require_session()
+        result = await self.request(
+            "message.send",
+            {"session_id": session_id, "operation_id": operation_id, "text": text},
+            timeout=timeout,
+        )
+        deltas: list[JsonObject] = []
+        deadline = timeout or self._timeout
+        while True:
+            event = await self.next_event(timeout=deadline)
+            name = event.get("event")
+            params = event.get("params")
+            if name == "message.delta" and isinstance(params, dict):
+                deltas.append(event)
+                continue
+            if name == "reply.terminal":
+                return result, deltas, event
+            if name in {"run.started", "state.changed"}:
+                continue
+            raise ProtocolError(f"未预期的事件 {name!r}")
+
+    def _observe_seq(self, params: JsonObject) -> None:
+        run_id = params.get("run_id")
+        seq = params.get("seq")
+        if not isinstance(run_id, str) or not isinstance(seq, int):
+            raise ProtocolError("message.delta 缺少 run_id 或 seq")
+        expected = self._last_seq.get(run_id, 0) + 1
+        if seq != expected:
+            gap = SeqGapError(run_id, expected, seq)
+            self.seq_gaps.append(gap)
+            raise gap
+        self._last_seq[run_id] = seq
+
+    async def _read_loop(self) -> None:
+        ws = self._require_ws()
+        try:
+            async for raw in ws:
+                if not isinstance(raw, str):
+                    raise ProtocolError("只接受文本帧")
+                loaded = json.loads(raw)
+                if not isinstance(loaded, dict):
+                    raise ProtocolError("帧必须是 JSON 对象")
+                message = cast(JsonObject, loaded)
+                request_id = message.get("id")
+                if isinstance(request_id, str) and request_id in self._pending:
+                    future = self._pending.pop(request_id)
+                    if not future.done():
+                        future.set_result(message)
+                    continue
+                if "event" in message:
+                    params = message.get("params")
+                    if message.get("event") == "message.delta" and isinstance(params, dict):
+                        try:
+                            self._observe_seq(cast(JsonObject, params))
+                        except SeqGapError:
+                            await self._events.put(message)
+                            continue
+                    await self._events.put(message)
+                    continue
+                raise ProtocolError("无法关联的帧")
+        except ConnectionClosed:
+            self._fail_pending(DisconnectedError("websocket closed"))
+            await self._events.put(None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._fail_pending(exc)
+            await self._events.put(None)
+
+    def _fail_pending(self, error: BaseException) -> None:
+        pending = list(self._pending.items())
+        self._pending.clear()
+        for _, future in pending:
+            if not future.done():
+                future.set_exception(error)
+
+    def _require_ws(self) -> ClientConnection:
+        if self._ws is None:
+            raise DisconnectedError("尚未连接")
+        return self._ws
+
+    def _require_session(self) -> str:
+        if self.session_id is None:
+            raise ProtocolError("尚未 session.open")
+        return self.session_id

@@ -1,0 +1,7 @@
+{
+  "event": "state.changed",
+  "params": {
+    "session_id": "sess-1",
+    "state": "idle"
+  }
+}

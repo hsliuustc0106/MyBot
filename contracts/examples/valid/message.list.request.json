@@ -1,0 +1,7 @@
+{
+  "id": "req-list",
+  "method": "message.list",
+  "params": {
+    "session_id": "sess-1"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "msg-a3",
+  "role": "assistant",
+  "status": "failed",
+  "text": "partial",
+  "error": {
+    "code": "UNAVAILABLE",
+    "message": "harness exited"
+  }
+}

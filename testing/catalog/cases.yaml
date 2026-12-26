@@ -54,4 +54,98 @@ cases:
     status: active
     participants:
       real: []
+  - id: chat-c1-schema
+    path: testing/chat_c1/tests/test_schema.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["schema"]
+  - id: chat-c1-client
+    path: testing/chat_c1/tests/test_client.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
+  - id: chat-c1-send
+    path: testing/chat_c1/tests/test_contract_send.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-idempotent-resend
+    path: testing/chat_c1/tests/test_contract_idempotent_resend.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-conflict
+    path: testing/chat_c1/tests/test_contract_conflict.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-stop
+    path: testing/chat_c1/tests/test_contract_stop.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-reconnect
+    path: testing/chat_c1/tests/test_contract_reconnect.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-unknown
+    path: testing/chat_c1/tests/test_contract_unknown.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-busy
+    path: testing/chat_c1/tests/test_contract_busy.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
+  - id: chat-c1-history-clear
+    path: testing/chat_c1/tests/test_contract_history_clear.py
+    lane: L1
+    status: quarantined
+    participants:
+      real: []
+      fake: ["chat-c1"]
+    quarantine:
+      issue: "#1"
+      expires: "2027-01-31"
 

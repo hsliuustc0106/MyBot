@@ -1,0 +1,9 @@
+{
+  "id": "req-op",
+  "result": {
+    "session_id": "sess-1",
+    "operation_id": "op-1",
+    "status": "completed",
+    "run_id": "run-1"
+  }
+}

@@ -53,7 +53,7 @@ def check_ag05(context: RepoContext) -> list[Violation]:
             Violation(
                 rule_id="AG-05",
                 path=relative,
-                message="仓库级测试必须位于 tools/ci/tests/ 或 tools/archgate/tests/",
+                message=("仓库级测试必须位于 tools/ci/tests/、tools/archgate/tests/ 或 testing/"),
             )
         )
     return violations

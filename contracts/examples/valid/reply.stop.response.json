@@ -1,0 +1,8 @@
+{
+  "id": "req-stop",
+  "result": {
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "status": "cancelled"
+  }
+}

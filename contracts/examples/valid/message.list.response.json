@@ -1,0 +1,20 @@
+{
+  "id": "req-list",
+  "result": {
+    "session_id": "sess-1",
+    "messages": [
+      {
+        "id": "msg-u1",
+        "role": "user",
+        "status": "delivered",
+        "text": "hello"
+      },
+      {
+        "id": "msg-a1",
+        "role": "assistant",
+        "status": "completed",
+        "text": "hi"
+      }
+    ]
+  }
+}

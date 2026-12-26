@@ -1,0 +1,5 @@
+{
+  "id": "req-list",
+  "method": "message.list",
+  "params": {}
+}

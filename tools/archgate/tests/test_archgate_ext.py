@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from tools.archgate.engine import check_repo
@@ -161,6 +162,49 @@ def test_ag09_downgrade_warns_without_failing_exit(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "WARNING AG-09" in completed.stdout
     assert "AG-09 warning-only" in completed.stdout
+
+
+def test_ag05_testing_root_is_allowed(tmp_path: Path) -> None:
+    tests = tmp_path / "testing" / "chat_c1" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "test_ok.py").write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    result = check_repo(tmp_path)
+    assert not any(item.rule_id == "AG-05" for item in result.violations)
+
+
+def test_ag05_repo_root_tests_still_rejected(tmp_path: Path) -> None:
+    (tmp_path / "test_loose.py").write_text(
+        "def test_loose() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    result = check_repo(tmp_path)
+    assert any(item.rule_id == "AG-05" for item in result.violations)
+
+
+def test_ag06_allows_contract_generated_python(tmp_path: Path) -> None:
+    generated = tmp_path / "contracts" / "generated" / "python"
+    generated.mkdir(parents=True)
+    (generated / "chat_c1.py").write_text("PROTOCOL = 'CHAT-C1/v0'\n", encoding="utf-8")
+    result = check_repo(tmp_path)
+    assert not any(
+        item.rule_id == "AG-06" and "generated" in item.path for item in result.violations
+    )
+
+
+def test_ag08_schema_mutation_without_regen_fails(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "contracts", repo / "contracts")
+    schema = repo / "contracts" / "schemas" / "chat-c1.v0.schema.json"
+    schema.write_text(
+        schema.read_text(encoding="utf-8").replace('"BUSY"', '"BUSY2"', 1),
+        encoding="utf-8",
+    )
+    result = check_repo(repo)
+    assert not result.ok
+    assert any(item.rule_id == "AG-08" for item in result.violations)
+    completed = run_archgate(repo)
+    assert completed.returncode == 1
+    assert "AG-08" in completed.stdout
 
 
 def test_ag09_quarantine_without_expiry_warns(tmp_path: Path) -> None:
