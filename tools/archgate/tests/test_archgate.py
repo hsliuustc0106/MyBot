@@ -9,7 +9,7 @@ import pytest
 
 from tools.archgate.engine import check_repo
 from tools.archgate.paths import MAX_FILE_BYTES
-from tools.archgate.tests.conftest import FIXTURES, REPO_ROOT, run_archgate
+from tools.archgate.tests.conftest import FIXTURES, REPO_ROOT, run_archgate, run_archgate_cli
 
 POSITIVE_FIXTURES: tuple[str, ...] = (
     "empty_repo",
@@ -365,7 +365,7 @@ NEGATIVE_FIXTURES: tuple[tuple[str, str], ...] = (
 def test_live_repo_without_components_passes() -> None:
     result = check_repo(REPO_ROOT)
     assert result.ok, [violation.format() for violation in result.violations]
-    completed = run_archgate(REPO_ROOT)
+    completed = run_archgate_cli(REPO_ROOT)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "AG-01..AG-06 passed" in completed.stdout
 
@@ -447,7 +447,7 @@ def test_each_rule_has_negative_fixture() -> None:
 
 def test_missing_root_fails(tmp_path: Path) -> None:
     missing = tmp_path / "does-not-exist"
-    completed = run_archgate(missing)
+    completed = run_archgate_cli(missing)
     assert completed.returncode != 0
     assert "does not exist" in completed.stdout or "does not exist" in completed.stderr
 
