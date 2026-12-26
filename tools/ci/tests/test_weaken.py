@@ -2072,6 +2072,27 @@ def test_unwired_comment_ban_gate_fails(tmp_path: Path) -> None:
     assert any(finding.rule == "comment-ban-unwired" for finding in report.findings)
 
 
+def test_removed_md_guard_gate_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "tools/ci/md_guard.py", "VALUE = 1\n")
+    _write(base, "tools/ci/check.py", "python -m tools.ci.md_guard\n")
+    _write(head, "tools/ci/check.py", "python -m tools.ci.md_guard\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "md-guard-removed" for finding in report.findings)
+
+
+def test_unwired_md_guard_gate_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "tools/ci/md_guard.py", "VALUE = 1\n")
+    _write(head, "tools/ci/md_guard.py", "VALUE = 1\n")
+    _write(base, "tools/ci/check.py", "python -m tools.ci.md_guard\n")
+    _write(head, "tools/ci/check.py", "print('gate removed')\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "md-guard-unwired" for finding in report.findings)
+
+
 def test_toml_list_addopts_quote_differential_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     _write(

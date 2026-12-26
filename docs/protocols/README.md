@@ -5,7 +5,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [working-rules.md](working-rules.md) | 切片、评审、禁止入库、合入方式 |
-| [testing.md](testing.md) | 测试分层与本机/CI 检查 |
+| [testing.md](testing.md) | 测试分层、本机/CI 检查、注释门禁与 Markdown 门禁 |
 | [persistence-and-harness.md](persistence-and-harness.md) | `control_store`、草稿/Final、DSH 接入与补丁 |
 | [archgate.md](archgate.md) | AG-01…AG-09 与 `component.toml` 字段 |
 | [chat-c1.md](chat-c1.md) | CHAT-C1 v0 对话入口契约 |
