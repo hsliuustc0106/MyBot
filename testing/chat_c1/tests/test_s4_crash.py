@@ -39,7 +39,8 @@ def test_server_killed_between_end_turn_and_commit_is_unknown(llm_mock: LlmMock)
                 dsh_home=root / "dsh-home",
                 workspace=root / "workspace",
                 llm_base_url=llm_mock.base_url,
-                extra_env={"MYBOT_TEST_HOLD_BEFORE_COMMIT": str(hold)},
+                module="testing.chat_c1.s4_server",
+                extra_args=["--hold-before-commit", str(hold)],
                 ready_timeout_s=20.0,
             )
             client = await opened_client(url, timeout=15.0)
@@ -133,7 +134,8 @@ def test_dsh_killed_mid_turn_is_unknown_and_not_replayed(llm_mock: LlmMock) -> N
                 dsh_home=root / "dsh-home",
                 workspace=root / "workspace",
                 llm_base_url=llm_mock.base_url,
-                extra_env={"MYBOT_TEST_DSH_PID_FILE": str(pid_file)},
+                module="testing.chat_c1.s4_server",
+                extra_args=["--pid-file", str(pid_file)],
                 ready_timeout_s=20.0,
             )
             client = await opened_client(url, timeout=15.0)

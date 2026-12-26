@@ -6,7 +6,7 @@
 
 - 正常一轮：流式草稿，Final 后进入可见历史。
 - 同一 `operation_id` 重发返回第一次结果。同一键不同文本返回 `CONFLICT`。
-- 进行中再次发送返回 `BUSY`。阶段一按会话互斥，不同会话可以同时各有一个 Run。
+- 进行中再次发送返回 `BUSY`。`control_store` 与 Session Manager 按会话互斥。`FakeHarness` 按 `session_id` 隔离进行中的 Run。阶段一的 `DshHarness` 仍用单实例字段 `_active_run`、`_chunks`、`_prompt_done`，同一 DSH 进程同时只跑一轮。
 - Stop 之后部分回复不展示，终态 `cancelled`。
 - 断线后 `state.sync` 能读到会话状态。
 - 服务端 `SIGKILL` 后重启，进行中的 Run 为 `unknown`，同一 `operation_id` 不自动重放。

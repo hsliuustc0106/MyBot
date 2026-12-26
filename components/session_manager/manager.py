@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from control_store.api import (
     AcceptSendResult,
     ControlStore,
+    ControlStoreBusy,
+    ControlStoreConflict,
     ControlStoreError,
     ControlStoreNotFound,
     HistoryClearResult,
@@ -24,6 +24,7 @@ from control_store.api import (
 )
 from harness.api import (
     HarnessError,
+    HarnessNotFound,
     HarnessPort,
     TurnCancelled,
     TurnChunk,
@@ -75,10 +76,12 @@ class SessionManager:
         harness: HarnessPort,
         *,
         default_session_id: str = DEFAULT_SESSION_ID,
+        before_commit: Callable[[object], None] | None = None,
     ) -> None:
         self._store = store
         self._harness = harness
         self._default_session_id = default_session_id
+        self._before_commit = before_commit
         self._lock = threading.Lock()
         self._listeners: list[EventListener] = []
         self._active: dict[str, _ActiveTurn] = {}
@@ -92,8 +95,12 @@ class SessionManager:
     def store(self) -> ControlStore:
         return self._store
 
-    def start(self) -> RecoverResult:
-        recovered = self._store.startup_recover()
+    def start(self, *, recover: bool = True) -> RecoverResult:
+        recovered = (
+            self._store.startup_recover()
+            if recover
+            else RecoverResult(unknown_run_ids=(), resumed_clears=())
+        )
         self._ensure_harness_session(self._default_session_id)
         return recovered
 
@@ -107,10 +114,12 @@ class SessionManager:
                 self._harness.cancel_turn(active.session_id, active.run_id)
             if active.thread is not None:
                 active.thread.join(timeout=2)
-        for session_id in list(self._opened_sessions):
+        with self._lock:
+            opened = list(self._opened_sessions)
+            self._opened_sessions.clear()
+        for session_id in opened:
             with contextlib.suppress(HarnessError):
                 self._harness.close_session(session_id)
-        self._opened_sessions.clear()
 
     def subscribe(self, listener: EventListener) -> None:
         with self._lock:
@@ -197,12 +206,26 @@ class SessionManager:
         session_id: str,
         operation_id: str | None = None,
     ) -> HistoryClearResult:
-        result = self._store.history_clear(session_id, operation_id)
-        with contextlib.suppress(HarnessError):
+        if self._store.has_active_run(session_id):
+            raise ControlStoreBusy()
+        if operation_id is not None:
+            existing = self._store.reconcile_operation(operation_id)
+            if existing is not None:
+                if existing.kind != "history.clear" or existing.session_id != session_id:
+                    raise ControlStoreConflict()
+                if existing.status == "completed":
+                    return HistoryClearResult(
+                        session_id=session_id,
+                        operation_id=operation_id,
+                        cleared=True,
+                    )
+        with contextlib.suppress(HarnessNotFound):
             self._harness.close_session(session_id)
-        with contextlib.suppress(HarnessError):
+        with contextlib.suppress(HarnessNotFound):
             self._harness.delete_session(session_id)
-        self._opened_sessions.discard(session_id)
+        result = self._store.history_clear(session_id, operation_id)
+        with self._lock:
+            self._opened_sessions.discard(session_id)
         self._ensure_harness_session(session_id)
         return result
 
@@ -231,8 +254,9 @@ class SessionManager:
                     return session_id not in self._active
 
     def _ensure_harness_session(self, session_id: str) -> None:
-        if session_id in self._opened_sessions:
-            return
+        with self._lock:
+            if session_id in self._opened_sessions:
+                return
         binding = self._store.get_harness_binding(session_id)
         if binding is not None and binding.binding_id:
             try:
@@ -245,7 +269,8 @@ class SessionManager:
                     durable=self._harness.binding_is_durable(session_id),
                 )
             else:
-                self._opened_sessions.add(session_id)
+                with self._lock:
+                    self._opened_sessions.add(session_id)
                 return
         else:
             binding_id = self._harness.open_session(session_id)
@@ -254,7 +279,8 @@ class SessionManager:
                 binding_id,
                 durable=self._harness.binding_is_durable(session_id),
             )
-        self._opened_sessions.add(session_id)
+        with self._lock:
+            self._opened_sessions.add(session_id)
 
     def _prompt_text(self, session_id: str, text: str) -> str:
         last = self._store.last_terminal_run(session_id)
@@ -302,7 +328,8 @@ class SessionManager:
                 saw_terminal = True
             if not saw_terminal:
                 outcome = TerminalOutcome(status="unknown", draft_text=turn.draft_text)
-            self._hold_before_commit(turn)
+            if self._before_commit is not None:
+                self._before_commit(turn)
             self._commit_if_still_active(turn, outcome)
         except Exception:
             with contextlib.suppress(Exception):
@@ -317,16 +344,6 @@ class SessionManager:
                 if current is turn:
                     del self._active[turn.session_id]
             self._emit("state.changed", {"session_id": turn.session_id, "state": "idle"})
-
-    def _hold_before_commit(self, turn: _ActiveTurn) -> None:
-        hold = os.environ.get("MYBOT_TEST_HOLD_BEFORE_COMMIT")
-        if not hold:
-            return
-        path = Path(hold)
-        path.write_text(turn.run_id, encoding="utf-8")
-        deadline = time.monotonic() + 30
-        while path.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
 
     def _handle_turn_event(self, turn: _ActiveTurn, event: TurnEvent) -> TerminalOutcome | None:
         if isinstance(event, TurnChunk):

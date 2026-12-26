@@ -7,7 +7,7 @@ from pathlib import Path
 
 from testing.fakes.harness_fake import FakeHarness
 
-from control_store.api import ControlStore
+from control_store.api import ControlStore, RecoverResult
 from runtime.api import RuntimeConfig, assemble
 
 
@@ -41,16 +41,40 @@ def test_startup_recovers_unknown_before_gateway_opens(tmp_path: Path) -> None:
             harness="fake",
         )
     )
+    order: list[str] = []
+    original_recover = assembled.store.startup_recover
+    original_gateway_start = assembled.gateway.start
+    harness = assembled.harness
+    assert isinstance(harness, FakeHarness)
+    original_start = harness.start
+
+    def _recover() -> RecoverResult:
+        order.append("startup_recover")
+        return original_recover()
+
+    def _harness_start() -> None:
+        order.append("harness_ready")
+        original_start()
+
+    async def _gateway_start(*, recover: bool = True) -> str:
+        order.append("gateway_start")
+        return await original_gateway_start(recover=recover)
+
+    assembled.store.startup_recover = _recover
+    harness.start = _harness_start
+    assembled.gateway.start = _gateway_start
 
     async def body() -> None:
         try:
             url = await assembled.start()
             assert url.startswith("ws://127.0.0.1:")
+            assert order == ["startup_recover", "harness_ready", "gateway_start"]
             assert assembled.recovered is not None
             assert accepted.run_id in assembled.recovered.unknown_run_ids
             run = assembled.store.get_run(accepted.run_id)
             assert run.status == "unknown"
         finally:
-            await assembled.stop()
+            await assembled.gateway.stop()
+            assembled.store.close()
 
     asyncio.run(body())

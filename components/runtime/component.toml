@@ -17,7 +17,6 @@ allowed = [
     "harness",
     "provider_dsh",
     "session_manager",
-    "pytest",
     "testing",
 ]
 

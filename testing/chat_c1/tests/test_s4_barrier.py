@@ -27,12 +27,24 @@ def _make_tree_readonly(path: Path) -> None:
     path.chmod(stat.S_IRUSR | stat.S_IXUSR)
 
 
+def _restore_tree_writable(path: Path) -> None:
+    if not path.exists():
+        return
+    path.chmod(stat.S_IRWXU)
+    for root, dirs, files in os.walk(path):
+        for name in dirs:
+            Path(root, name).chmod(stat.S_IRWXU)
+        for name in files:
+            Path(root, name).chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
 def test_barrier_failure_after_stream_is_unknown_and_not_replayed(llm_mock: LlmMock) -> None:
     async def body() -> None:
         llm_mock.enqueue("slow_success", delay_s=0.8, text="streamed-before-flush")
         async with contract_target("reply", harness="dsh", llm_mock=llm_mock) as (url, gateway):
             assert gateway is not None
             client = await opened_client(url, timeout=15.0)
+            target: Path | None = None
             try:
                 sent = await client.request(
                     "message.send",
@@ -95,6 +107,11 @@ def test_barrier_failure_after_stream_is_unknown_and_not_replayed(llm_mock: LlmM
                 assert isinstance(messages, list)
                 assert messages[-1]["status"] == "unknown"
             finally:
+                if target is not None:
+                    _restore_tree_writable(target)
+                    home = getattr(gateway.manager.harness, "dsh_home", None)
+                    if isinstance(home, Path):
+                        _restore_tree_writable(home)
                 await client.close()
 
     asyncio.run(body())

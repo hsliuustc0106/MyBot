@@ -16,7 +16,7 @@ from typing import Literal
 
 from control_store.api import ControlStore
 from gateway_local.api import GatewayLocal
-from runtime.api import RuntimeConfig, assemble, start_harness
+from runtime.api import RuntimeConfig, assemble
 from session_manager.api import SessionManager
 from testing.chat_c1.client import ChatC1Client
 from testing.fakes.harness_fake import ScriptName
@@ -59,17 +59,11 @@ async def contract_target(
                 llm_base_url=mock.base_url,
             )
         )
-        assembled.store.startup_recover()
-        start_harness(assembled.harness)
-        url = await assembled.gateway.start()
+        url = await assembled.start()
         try:
             yield url, assembled.gateway
         finally:
-            await assembled.gateway.stop()
-            stop = getattr(assembled.harness, "stop", None)
-            if callable(stop):
-                stop()
-            assembled.store.close()
+            await assembled.stop()
             if owns_mock:
                 mock.stop()
             tmp.cleanup()
@@ -151,13 +145,14 @@ def spawn_gateway(
     dsh_home: Path | None = None,
     workspace: Path | None = None,
     llm_base_url: str | None = None,
-    extra_env: dict[str, str] | None = None,
+    extra_args: list[str] | None = None,
+    module: str = "runtime",
     ready_timeout_s: float = 5.0,
 ) -> tuple[subprocess.Popen[str], str]:
     command = [
         sys.executable,
         "-m",
-        "gateway_local",
+        module,
         "--db",
         str(db_path),
         "--token",
@@ -182,9 +177,9 @@ def spawn_gateway(
                 llm_base_url,
             ]
         )
+    if extra_args:
+        command.extend(extra_args)
     env = _child_env()
-    if extra_env:
-        env.update(extra_env)
     proc = subprocess.Popen(
         command,
         cwd=str(REPO_ROOT),

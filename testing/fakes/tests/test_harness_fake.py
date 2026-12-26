@@ -115,6 +115,14 @@ def test_late_chunks_after_cancel_still_cancels() -> None:
     assert collected[-1] == TurnCancelled(run_id="run-1")
 
 
+def test_cancel_before_start_turn_is_preserved() -> None:
+    fake = FakeHarness("stall")
+    fake.open_session("sess-1")
+    fake.cancel_turn("sess-1", "run-early")
+    events = list(fake.start_turn("sess-1", "run-early", "hello"))
+    assert events[-1] == TurnCancelled(run_id="run-early")
+
+
 def test_fake_satisfies_harness_port() -> None:
     fake = FakeHarness("reply")
     port = as_port(fake)

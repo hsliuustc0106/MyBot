@@ -1,10 +1,11 @@
-"""CLI entry: python -m gateway_local --db PATH --token TOKEN [--harness dsh|fake]."""
+"""Test-only runtime entry that injects hold-before-commit and pid-file hooks."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 
@@ -17,10 +18,9 @@ def _ensure_import_path() -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="MyBot local CHAT-C1 gateway")
-    parser.add_argument("--db", type=Path, required=True, help="SQLite 控制库路径")
-    parser.add_argument("--token", required=True, help="session.open 握手令牌")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser = argparse.ArgumentParser(description="S4 hooked runtime")
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--token", required=True)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--harness", choices=("dsh", "fake"), default="dsh")
     parser.add_argument(
@@ -37,36 +37,46 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
         default="reply",
     )
-    parser.add_argument("--reply-text", default="hello from fake")
     parser.add_argument("--dsh-home", type=Path)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--llm-base-url")
-    parser.add_argument("--api-key", default="dummy-dsh-key")
+    parser.add_argument("--hold-before-commit", type=Path)
+    parser.add_argument("--pid-file", type=Path)
     return parser.parse_args(argv)
 
 
 async def run(args: argparse.Namespace) -> None:
-    from gateway_local.api import LOOPBACK_HOST
     from runtime.api import RuntimeConfig, assemble
 
-    if args.host != LOOPBACK_HOST:
-        raise SystemExit("gateway_local 只能绑定 127.0.0.1")
+    hold = args.hold_before_commit
+
+    def _hold(turn: object) -> None:
+        if hold is None:
+            return
+        run_id = getattr(turn, "run_id", "")
+        hold.write_text(str(run_id), encoding="utf-8")
+        deadline = time.monotonic() + 30
+        while hold.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
     assembled = assemble(
         RuntimeConfig(
             db_path=args.db,
             token=args.token,
-            host=args.host,
             port=args.port,
             harness=args.harness,
             fake_script=args.script,
-            fake_reply_text=args.reply_text,
             dsh_home=args.dsh_home,
             workspace=args.workspace,
             llm_base_url=args.llm_base_url,
-            api_key=args.api_key,
-        )
+        ),
+        before_commit=_hold if hold is not None else None,
     )
     url = await assembled.start()
+    if args.pid_file is not None:
+        pid = getattr(assembled.harness, "pid", None)
+        if isinstance(pid, int):
+            args.pid_file.write_text(str(pid), encoding="utf-8")
     print(f"READY {url}", flush=True)
     try:
         await asyncio.Future()

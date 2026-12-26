@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -52,8 +52,8 @@ class Runtime:
 
     async def start(self) -> str:
         self.recovered = self.store.startup_recover()
-        start_harness(self.harness)
-        return await self.gateway.start()
+        start_harness(self.harness, harness_name=self.config.harness)
+        return await self.gateway.start(recover=False)
 
     async def stop(self) -> None:
         await self.gateway.stop()
@@ -63,12 +63,16 @@ class Runtime:
         self.store.close()
 
 
-def assemble(config: RuntimeConfig) -> Runtime:
+def assemble(
+    config: RuntimeConfig,
+    *,
+    before_commit: Callable[[object], None] | None = None,
+) -> Runtime:
     if config.host != LOOPBACK_HOST:
         raise HarnessUnavailable("gateway_local 只能绑定 127.0.0.1")
     store = ControlStore(config.db_path)
     harness = _build_harness(config)
-    manager = SessionManager(store, harness)
+    manager = SessionManager(store, harness, before_commit=before_commit)
     gateway = GatewayLocal(manager, token=config.token, host=config.host, port=config.port)
     return Runtime(
         config=config,
@@ -79,14 +83,14 @@ def assemble(config: RuntimeConfig) -> Runtime:
     )
 
 
-def start_harness(harness: HarnessPort) -> None:
+def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -> None:
+    if harness_name == "dsh":
+        from provider_dsh.api import ensure_runtime
+
+        ensure_runtime()
     start = getattr(harness, "start", None)
     if callable(start):
         start()
-    pid_file = os.environ.get("MYBOT_TEST_DSH_PID_FILE")
-    pid = getattr(harness, "pid", None)
-    if pid_file and isinstance(pid, int):
-        Path(pid_file).write_text(str(pid), encoding="utf-8")
 
 
 def _build_harness(config: RuntimeConfig) -> HarnessPort:
@@ -96,9 +100,8 @@ def _build_harness(config: RuntimeConfig) -> HarnessPort:
         return FakeHarness(config.fake_script, reply_text=config.fake_reply_text)
     if config.dsh_home is None or config.workspace is None or not config.llm_base_url:
         raise HarnessUnavailable("dsh harness requires dsh_home, workspace, and llm_base_url")
-    from provider_dsh.api import DshHarness, ensure_runtime
+    from provider_dsh.api import DshHarness
 
-    ensure_runtime()
     return DshHarness(
         dsh_home=config.dsh_home,
         workspace=config.workspace,

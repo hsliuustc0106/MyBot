@@ -21,3 +21,18 @@ def test_last_terminal_run_tracks_cancelled(store: ControlStore) -> None:
     assert last is not None
     assert last.status == "cancelled"
     assert last.id == accepted.run_id
+
+
+def test_last_terminal_run_ignores_runs_before_history_clear(store: ControlStore) -> None:
+    accepted = store.accept_send("sess-1", "op-old", "hello")
+    store.mark_running(accepted.run_id)
+    store.commit_terminal(accepted.run_id, TerminalOutcome(status="cancelled"))
+    store.history_clear("sess-1", "op-clear")
+    assert store.last_terminal_run("sess-1") is None
+    nxt = store.accept_send("sess-1", "op-new", "again")
+    store.mark_running(nxt.run_id)
+    store.commit_terminal(nxt.run_id, TerminalOutcome(status="completed", text="ok"))
+    last = store.last_terminal_run("sess-1")
+    assert last is not None
+    assert last.id == nxt.run_id
+    assert last.status == "completed"

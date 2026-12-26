@@ -59,9 +59,9 @@ class GatewayLocal:
     def manager(self) -> SessionManager:
         return self._manager
 
-    async def start(self) -> str:
+    async def start(self, *, recover: bool = True) -> str:
         self._loop = asyncio.get_running_loop()
-        self._manager.start()
+        self._manager.start(recover=recover)
         self._server = await serve(
             self._on_client,
             self._host,

@@ -246,8 +246,9 @@ class DshHarness:
             result = self._prompt_result or {}
             text = "".join(self._chunks)
             session_id = self._active_session
+            has_chunks = bool(self._chunks)
         if prompt_error is not None:
-            if self._chunks:
+            if has_chunks:
                 return TurnInterrupted(run_id=run_id, reason="prompt failed after stream")
             return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
         stop = result.get("stopReason")

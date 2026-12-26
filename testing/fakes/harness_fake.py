@@ -62,8 +62,8 @@ class FakeHarness:
         self._bindings: dict[str, str] = {}
         self._closed: set[str] = set()
         self._durable: dict[str, bool] = {}
-        self._cancel = threading.Event()
-        self._active_run: str | None = None
+        self._cancels: dict[str, threading.Event] = {}
+        self._active_runs: dict[str, str] = {}
         self._lock = threading.Lock()
         self.prompts: list[str] = []
         self.started = False
@@ -109,39 +109,45 @@ class FakeHarness:
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         if session_id not in self._bindings or session_id in self._closed:
             raise HarnessNotFound()
-        self.prompts.append(text)
         with self._lock:
-            self._cancel.clear()
-            self._active_run = run_id
+            self.prompts.append(text)
+            cancel = self._cancels.setdefault(run_id, threading.Event())
+            self._active_runs[session_id] = run_id
         try:
-            yield from self._run_script(session_id, run_id)
+            yield from self._run_script(session_id, run_id, cancel)
         finally:
             with self._lock:
-                if self._active_run == run_id:
-                    self._active_run = None
+                if self._active_runs.get(session_id) == run_id:
+                    del self._active_runs[session_id]
 
     def cancel_turn(self, session_id: str, run_id: str) -> None:
-        del session_id
         with self._lock:
-            if self._active_run != run_id:
+            active = self._active_runs.get(session_id)
+            if active is not None and active != run_id:
                 return
-            self._cancel.set()
+            cancel = self._cancels.setdefault(run_id, threading.Event())
+            cancel.set()
 
     def binding_is_durable(self, session_id: str) -> bool:
         return self._durable.get(session_id, False)
 
-    def _run_script(self, session_id: str, run_id: str) -> Iterator[TurnEvent]:
+    def _run_script(
+        self,
+        session_id: str,
+        run_id: str,
+        cancel: threading.Event,
+    ) -> Iterator[TurnEvent]:
         if self.script == "reply":
-            yield from self._emit_reply(run_id, complete=True)
+            yield from self._emit_reply(run_id, cancel, complete=True)
             return
         if self.script == "stall":
             yield TurnChunk(run_id=run_id, seq=1, delta="...")
-            self._cancel.wait()
+            cancel.wait()
             yield TurnCancelled(run_id=run_id)
             return
         if self.script == "cancel_latency":
             yield TurnChunk(run_id=run_id, seq=1, delta="working")
-            self._cancel.wait()
+            cancel.wait()
             time.sleep(self.cancel_delay_s)
             yield TurnCancelled(run_id=run_id)
             return
@@ -154,20 +160,26 @@ class FakeHarness:
             yield TurnInterrupted(run_id=run_id, reason="crash_mid_turn")
             return
         if self.script == "complete_but_not_durable":
-            yield from self._emit_reply(run_id, complete=True)
+            yield from self._emit_reply(run_id, cancel, complete=True)
             self._durable[session_id] = False
             return
         if self.script == "persist_fail":
             yield TurnChunk(run_id=run_id, seq=1, delta="partial")
             yield TurnInterrupted(run_id=run_id, reason="persist_fail")
             return
-        yield from self._late_chunks(run_id)
+        yield from self._late_chunks(run_id, cancel)
 
-    def _emit_reply(self, run_id: str, *, complete: bool) -> Iterator[TurnEvent]:
+    def _emit_reply(
+        self,
+        run_id: str,
+        cancel: threading.Event,
+        *,
+        complete: bool,
+    ) -> Iterator[TurnEvent]:
         assembled = ""
         chunks = range(0, len(self.reply_text), self.chunk_size)
         for seq, index in enumerate(chunks, start=1):
-            if self._cancel.is_set():
+            if cancel.is_set():
                 yield TurnCancelled(run_id=run_id)
                 return
             delta = self.reply_text[index : index + self.chunk_size]
@@ -176,9 +188,9 @@ class FakeHarness:
         if complete:
             yield TurnCompleted(run_id=run_id, text=assembled)
 
-    def _late_chunks(self, run_id: str) -> Iterator[TurnEvent]:
+    def _late_chunks(self, run_id: str, cancel: threading.Event) -> Iterator[TurnEvent]:
         yield TurnChunk(run_id=run_id, seq=1, delta="vis")
-        self._cancel.wait()
+        cancel.wait()
         yield TurnChunk(run_id=run_id, seq=2, delta="ible-late")
         yield TurnCancelled(run_id=run_id)
 

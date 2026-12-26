@@ -283,19 +283,54 @@ class ControlStore:
 
     def last_terminal_run(self, session_id: str) -> RunRecord | None:
         def _get(conn: sqlite3.Connection) -> RunRecord | None:
-            row = conn.execute(
+            clear_row = conn.execute(
                 """
-                SELECT id, session_id, operation_id, status, stop_requested
-                FROM runs
-                WHERE session_id = ? AND status IN ('completed', 'cancelled', 'failed', 'unknown')
-                ORDER BY COALESCE(terminal_at, created_at) DESC, id DESC
+                SELECT id FROM events
+                WHERE session_id = ? AND kind = 'history.clear.phase3'
+                ORDER BY id DESC
                 LIMIT 1
                 """,
                 (session_id,),
             ).fetchone()
+            if clear_row is None:
+                row = conn.execute(
+                    """
+                    SELECT id, session_id, operation_id, status, stop_requested
+                    FROM runs
+                    WHERE session_id = ?
+                      AND status IN ('completed', 'cancelled', 'failed', 'unknown')
+                    ORDER BY rowid DESC
+                    LIMIT 1
+                    """,
+                    (session_id,),
+                ).fetchone()
+            else:
+                clear_at = conn.execute(
+                    "SELECT created_at FROM events WHERE id = ?",
+                    (int(clear_row["id"]),),
+                ).fetchone()
+                boundary = "" if clear_at is None else str(clear_at["created_at"])
+                row = conn.execute(
+                    """
+                    SELECT id, session_id, operation_id, status, stop_requested
+                    FROM runs
+                    WHERE session_id = ?
+                      AND status IN ('completed', 'cancelled', 'failed', 'unknown')
+                      AND COALESCE(terminal_at, created_at) > ?
+                    ORDER BY rowid DESC
+                    LIMIT 1
+                    """,
+                    (session_id, boundary),
+                ).fetchone()
             if row is None:
                 return None
             return _run_from_row(row)
+
+        return self._read(_get)
+
+    def has_active_run(self, session_id: str) -> bool:
+        def _get(conn: sqlite3.Connection) -> bool:
+            return self._active_run(conn, session_id) is not None
 
         return self._read(_get)
 
