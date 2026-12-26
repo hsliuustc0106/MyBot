@@ -49,12 +49,17 @@ REQUIRED_FILES: tuple[str, ...] = (
     "tools/archgate/cli.py",
     "tools/archgate/engine.py",
     "tools/archgate/schemas/component.schema.json",
+    "tools/ci/registry.py",
+    "tools/ci/lane.py",
+    "tools/ci/tests/test_registry.py",
+    "tools/ci/tests/test_lane.py",
+    "testing/catalog/cases.yaml",
+    "testing/catalog/cases.schema.json",
 )
 
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "components/",
     "contracts/",
-    "testing/catalog/",
 )
 
 

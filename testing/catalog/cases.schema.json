@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mybot.local/schemas/cases.schema.json",
+  "title": "testing/catalog/cases.yaml",
+  "description": "用例注册表。未知字段失败。quarantined 必须带关联 issue 与到期日。L2/L3 的 participants.real 必须非空。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "cases"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "注册表 schema 版本，当前为 1。"
+    },
+    "cases": {
+      "type": "array",
+      "description": "已登记用例。每个磁盘用例文件必须有且仅有一条注册项。",
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issueRef": {
+      "type": "string",
+      "pattern": "^#[1-9][0-9]*$",
+      "description": "关联 GitHub issue，格式为 #<编号>。"
+    },
+    "isoDate": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "到期日，ISO 8601 日历日期 YYYY-MM-DD。"
+    },
+    "participants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["real"],
+      "properties": {
+        "real": {
+          "type": "array",
+          "description": "真实参与者。L2/L3 必须非空。",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "uniqueItems": true
+        },
+        "fake": {
+          "type": "array",
+          "description": "假参与者或替身。",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "quarantine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue", "expires"],
+      "properties": {
+        "issue": { "$ref": "#/$defs/issueRef" },
+        "expires": { "$ref": "#/$defs/isoDate" }
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "lane", "status", "participants"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "用例唯一标识。"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "相对仓库根的 POSIX 用例文件路径。"
+        },
+        "lane": {
+          "type": "string",
+          "enum": ["L0", "L1", "L2", "L3"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "quarantined"]
+        },
+        "participants": { "$ref": "#/$defs/participants" },
+        "quarantine": { "$ref": "#/$defs/quarantine" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "quarantined" } },
+            "required": ["status"]
+          },
+          "then": { "required": ["quarantine"] }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "active" } },
+            "required": ["status"]
+          },
+          "then": { "not": { "required": ["quarantine"] } }
+        },
+        {
+          "if": {
+            "properties": { "lane": { "enum": ["L2", "L3"] } },
+            "required": ["lane"]
+          },
+          "then": {
+            "properties": {
+              "participants": {
+                "properties": {
+                  "real": { "minItems": 1 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
