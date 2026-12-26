@@ -94,8 +94,6 @@ def _sql_files(context: RepoContext) -> tuple[Path, ...]:
         if components_dir.is_dir() and is_under(path, components_dir):
             matched.append(path)
             continue
-        # Fixture roots are scanned in full so AG-04 can be verified before
-        # real components exist. The live repository only scans components/.
         if not context.skip_fixture_tree:
             matched.append(path)
     return tuple(matched)

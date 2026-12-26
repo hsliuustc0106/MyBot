@@ -1,0 +1,2 @@
+// plain prose is forbidden
+export const value = 1;

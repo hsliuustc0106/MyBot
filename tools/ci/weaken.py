@@ -226,6 +226,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_required_jobs(base_root, head_root))
     findings.extend(_check_shadow_required_checks(base_root, head_root))
     findings.extend(_check_pytest_testpaths(base_root, head_root))
+    findings.extend(_check_comment_ban_gate(base_root, head_root))
     return WeakenReport(
         touched_protected_paths=touched,
         findings=tuple(findings),
@@ -3245,7 +3246,6 @@ def _ruff_tables_in_file(ruff: dict[str, object]) -> tuple[dict[str, object], ..
 
 
 def _ruff_first_value(tables: tuple[dict[str, object], ...], key: str) -> object:
-    # Within one file, [lint] / [format] override top-level keys.
     for table in tables[1:]:
         if key in table:
             return table.get(key)
@@ -3366,9 +3366,6 @@ def _python_comment_tokens(text: str) -> list[tuple[int, str]] | None:
 
 
 def _own_line_pyright_downgrades(text: str) -> frozenset[str]:
-    # Pyright recognizes a file-level `# pyright:` directive on its own line
-    # anywhere in the file, not only in the first few lines.
-    # Only real COMMENT tokens count; the same text inside a string is ignored.
     signals: set[str] = set()
     lines = text.splitlines()
     comments = _python_comment_tokens(text)
@@ -3651,8 +3648,6 @@ def _classify_short_addopts_token(token: str, next_token: str | None) -> tuple[s
     cluster = token[1:]
     if not cluster:
         return token, False, False
-    # pytest short-option clusters are scanned left to right. The first
-    # value-taking option consumes the rest of the cluster as its value.
     index = 0
     while index < len(cluster):
         char = cluster[index]
@@ -3737,3 +3732,30 @@ def _conftest_hooks(repo_root: Path) -> Counter[tuple[str, str]]:
             ):
                 counts[(relative, node.target.id)] += 1
     return counts
+
+
+def _check_comment_ban_gate(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_gate = base / "tools" / "ci" / "comment_ban.py"
+    head_gate = head / "tools" / "ci" / "comment_ban.py"
+    if base_gate.is_file() and not head_gate.is_file():
+        findings.append(
+            Finding(
+                rule="comment-ban-removed",
+                detail="删除了 tools/ci/comment_ban.py",
+            )
+        )
+    base_check, _base_error = _try_read_text(base / "tools" / "ci" / "check.py")
+    head_check, _head_error = _try_read_text(head / "tools" / "ci" / "check.py")
+    if (
+        base_check is not None
+        and "tools.ci.comment_ban" in base_check
+        and (head_check is None or "tools.ci.comment_ban" not in head_check)
+    ):
+        findings.append(
+            Finding(
+                rule="comment-ban-unwired",
+                detail="tools/ci/check.py 不再调用 tools.ci.comment_ban",
+            )
+        )
+    return findings

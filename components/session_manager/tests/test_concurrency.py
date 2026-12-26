@@ -16,8 +16,7 @@ class _BoomHarness(FakeHarness):
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         del session_id, run_id, text
         raise RuntimeError("boom")
-        if False:  # pragma: no cover
-            yield TurnCompleted(run_id="x", text="x")
+        yield TurnCompleted(run_id="x", text="x")
 
 
 def test_two_sessions_can_run_at_once(store: ControlStore) -> None:

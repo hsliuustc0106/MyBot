@@ -18,6 +18,7 @@ def test_l0_steps_default_include_full_gate() -> None:
         "ruff check",
         "ruff format",
         "pyright",
+        "comment ban",
         "archgate",
         "lane validate",
         "lane run L0",

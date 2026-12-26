@@ -170,7 +170,6 @@ async function waitForHealth(httpUrl: string): Promise<void> {
         return;
       }
     } catch {
-      // retry until the gateway accepts HTTP
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

@@ -25,9 +25,6 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 '''
-HEADER_TS = """\
-// Generated from contracts/schemas/chat-c1.v0.schema.json. Do not edit.
-"""
 
 
 def repo_root_from_here() -> Path:
@@ -251,7 +248,7 @@ def _render_ts(schema: dict[str, object], defs: dict[str, dict[str, object]]) ->
     protocol = schema.get("protocol")
     if protocol != "CHAT-C1/v0":
         raise ValueError("schema protocol 必须是 CHAT-C1/v0")
-    lines = [HEADER_TS, 'export const PROTOCOL = "CHAT-C1/v0" as const;', ""]
+    lines = ['export const PROTOCOL = "CHAT-C1/v0" as const;', ""]
     for name, definition in defs.items():
         lines.append(_ts_def(name, definition, defs))
         lines.append("")

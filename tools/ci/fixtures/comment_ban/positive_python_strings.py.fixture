@@ -1,0 +1,3 @@
+HASH = "not a comment # still a string"
+URL = "https://example.com/path"
+VALUE = HASH + URL
