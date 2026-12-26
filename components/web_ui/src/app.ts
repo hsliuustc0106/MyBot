@@ -75,7 +75,7 @@ function renderThread(session: ChatSession): HTMLElement {
     thread.append(separator);
   }
   items.forEach((message, index) => {
-    thread.append(renderMessage(message, index, lastUserText(items, index)));
+    thread.append(renderMessage(session, message, index, lastUserText(items, index)));
   });
   if (session.view.draft !== null) {
     thread.append(renderDraft(session.view.draft.text, items.length));
@@ -83,7 +83,12 @@ function renderThread(session: ChatSession): HTMLElement {
   return thread;
 }
 
-function renderMessage(message: Message, index: number, userText: string | null): HTMLElement {
+function renderMessage(
+  session: ChatSession,
+  message: Message,
+  index: number,
+  userText: string | null,
+): HTMLElement {
   const row = document.createElement("article");
   row.className = message.role === "user" ? "row user" : "row assistant";
   row.dataset.testid = `message-${message.role}-${index}`;
@@ -115,6 +120,7 @@ function renderMessage(message: Message, index: number, userText: string | null)
       resend.dataset.testid = "message-resend";
       resend.textContent = strings.resend;
       resend.dataset.resendText = userText;
+      resend.disabled = session.view.busy || session.view.connection !== "connected";
       bubble.append(resend);
     }
   }
@@ -188,26 +194,31 @@ function bind(
   const stop = root.querySelector("[data-testid=composer-stop]");
   const clear = root.querySelector("[data-testid=history-clear]");
   const retry = root.querySelector("[data-action=retry]");
-  const resend = root.querySelector("[data-testid=message-resend]");
+  const resendButtons = root.querySelectorAll("[data-testid=message-resend]");
   if (input instanceof HTMLTextAreaElement) {
     input.addEventListener("input", () => {
       onInput(input.value);
+      session.clearSendError();
     });
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        void session.send(input.value).then(() => {
-          if (session.view.sendError === null) {
-            onSent();
-          }
-        });
+      if (event.key !== "Enter" || event.shiftKey) {
+        return;
       }
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      void session.send(input.value).then((submitted) => {
+        if (submitted) {
+          onSent();
+        }
+      });
     });
   }
   if (send instanceof HTMLButtonElement && input instanceof HTMLTextAreaElement) {
     send.addEventListener("click", () => {
-      void session.send(input.value).then(() => {
-        if (session.view.sendError === null) {
+      void session.send(input.value).then((submitted) => {
+        if (submitted) {
           onSent();
         }
       });
@@ -225,14 +236,17 @@ function bind(
   }
   if (retry instanceof HTMLButtonElement) {
     retry.addEventListener("click", () => {
-      void session.retrySend().then(() => {
-        if (session.view.sendError === null) {
+      void session.retrySend().then((submitted) => {
+        if (submitted) {
           onSent();
         }
       });
     });
   }
-  if (resend instanceof HTMLButtonElement) {
+  for (const resend of resendButtons) {
+    if (!(resend instanceof HTMLButtonElement)) {
+      continue;
+    }
     resend.addEventListener("click", () => {
       const text = resend.dataset.resendText;
       if (text !== undefined) {

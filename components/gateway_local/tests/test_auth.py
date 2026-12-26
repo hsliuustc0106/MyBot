@@ -10,6 +10,7 @@ from testing.chat_c1.errors import RpcError
 from websockets.exceptions import InvalidStatus
 from websockets.typing import Origin
 
+from gateway_local.api import origin_is_allowed
 from gateway_local.tests.conftest import TOKEN, running_gateway
 
 
@@ -105,6 +106,32 @@ def test_non_loopback_origin_with_port_is_rejected(tmp_path: Path) -> None:
                 raise AssertionError("expected non-loopback Origin to fail")
             finally:
                 await stranger.close()
+
+    asyncio.run(body())
+
+
+def test_loopback_origin_rejects_invalid_ports() -> None:
+    assert origin_is_allowed("http://127.0.0.1:0") is False
+    assert origin_is_allowed("http://localhost:0") is False
+    assert origin_is_allowed("http://127.0.0.1:99999") is False
+    assert origin_is_allowed("http://localhost:99999") is False
+    assert origin_is_allowed("http://127.0.0.1:1") is True
+    assert origin_is_allowed("http://127.0.0.1:65535") is True
+
+
+def test_loopback_origin_invalid_ports_are_rejected_by_gateway(tmp_path: Path) -> None:
+    async def body() -> None:
+        async with running_gateway(tmp_path) as (gateway, _client):
+            for origin in ("http://127.0.0.1:0", "http://localhost:99999"):
+                stranger = ChatC1Client(gateway.url, origin=Origin(origin), timeout=2.0)
+                try:
+                    await stranger.connect()
+                except InvalidStatus:
+                    continue
+                else:
+                    raise AssertionError(f"expected Origin {origin} to fail")
+                finally:
+                    await stranger.close()
 
     asyncio.run(body())
 

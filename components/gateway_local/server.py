@@ -29,7 +29,10 @@ from control_store.api import (
 from session_manager.api import SessionEvent, SessionManager
 
 JsonObject = dict[str, object]
-LOOPBACK_ORIGIN_PATTERN = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?")
+LOOPBACK_ORIGIN_PATTERN = re.compile(
+    r"http://(?:127\.0\.0\.1|localhost)"
+    r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+)
 ALLOWED_ORIGINS: tuple[Origin | re.Pattern[str], ...] = (
     Origin("http://127.0.0.1"),
     Origin("http://localhost"),
@@ -364,7 +367,10 @@ def origin_is_allowed(origin: str | None) -> bool:
     host = parsed.hostname
     if host not in {"127.0.0.1", "localhost"}:
         return False
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
     return port is None or 1 <= port <= 65535
 
 

@@ -34,6 +34,7 @@ export class ChatSession {
   private reconnectTimer: number | null = null;
   private closed = false;
   private opening: Promise<void> | null = null;
+  private reconciling: Promise<void> | null = null;
 
   constructor(
     private readonly wsUrl: string,
@@ -56,10 +57,18 @@ export class ChatSession {
     this.client = null;
   }
 
-  async send(text: string): Promise<void> {
+  clearSendError(): void {
+    if (this.view.sendError === null) {
+      return;
+    }
+    this.view.sendError = null;
+    this.emit();
+  }
+
+  async send(text: string): Promise<boolean> {
     const trimmed = text.trim();
     if (trimmed === "" || this.view.busy || this.view.connection !== "connected") {
-      return;
+      return false;
     }
     this.view.sendError = null;
     this.view.pendingText = trimmed;
@@ -69,17 +78,19 @@ export class ChatSession {
       await this.requireClient().sendMessage(crypto.randomUUID(), trimmed);
       this.view.pendingText = null;
       await this.refreshHistory();
+      return true;
     } catch (error) {
       this.view.busy = false;
       this.view.sendError = error instanceof RpcFailure ? error.message : "send failed";
       this.emit();
+      return false;
     }
   }
 
-  async retrySend(): Promise<void> {
+  async retrySend(): Promise<boolean> {
     const text = this.view.pendingText;
-    if (text === null) {
-      return;
+    if (text === null || this.view.busy || this.view.connection !== "connected") {
+      return false;
     }
     this.view.sendError = null;
     this.view.busy = true;
@@ -88,10 +99,12 @@ export class ChatSession {
       await this.requireClient().sendMessage(crypto.randomUUID(), text);
       this.view.pendingText = null;
       await this.refreshHistory();
+      return true;
     } catch (error) {
       this.view.busy = false;
       this.view.sendError = error instanceof RpcFailure ? error.message : "send failed";
       this.emit();
+      return false;
     }
   }
 
@@ -110,8 +123,8 @@ export class ChatSession {
     this.emit();
   }
 
-  async resendUnknown(text: string): Promise<void> {
-    await this.send(text);
+  async resendUnknown(text: string): Promise<boolean> {
+    return this.send(text);
   }
 
   private async connectAndOpen(): Promise<void> {
@@ -200,14 +213,25 @@ export class ChatSession {
   }
 
   private async applyDelta(runId: string, seq: number, delta: string): Promise<void> {
+    if (this.reconciling !== null) {
+      await this.reconciling;
+      return;
+    }
     const draft = this.view.draft;
-    if (draft === null || draft.runId !== runId) {
+    if (draft !== null && draft.runId === runId && seq <= draft.lastSeq) {
+      return;
+    }
+    if (draft === null) {
+      if (seq !== 1) {
+        await this.reconcile();
+        return;
+      }
       this.view.draft = { runId, lastSeq: seq, text: delta };
       this.view.busy = true;
       this.emit();
       return;
     }
-    if (seq !== draft.lastSeq + 1) {
+    if (draft.runId !== runId || seq !== draft.lastSeq + 1) {
       this.view.draft = null;
       await this.reconcile();
       return;
@@ -218,6 +242,19 @@ export class ChatSession {
   }
 
   private async reconcile(): Promise<void> {
+    if (this.reconciling !== null) {
+      await this.reconciling;
+      return;
+    }
+    this.reconciling = this.doReconcile();
+    try {
+      await this.reconciling;
+    } finally {
+      this.reconciling = null;
+    }
+  }
+
+  private async doReconcile(): Promise<void> {
     const client = this.requireClient();
     const snapshot = await client.syncState();
     this.applySnapshot(snapshot);
