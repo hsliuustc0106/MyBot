@@ -381,4 +381,81 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: web-ui-greeting
+    path: testing/web_ui/greeting.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
+  - id: web-ui-time-qa
+    path: testing/web_ui/time-qa.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
+  - id: web-ui-streaming
+    path: testing/web_ui/streaming.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-history-clear
+    path: testing/web_ui/history-clear.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-failure-history
+    path: testing/web_ui/failure-history.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-stop
+    path: testing/web_ui/stop.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-reconnect
+    path: testing/web_ui/reconnect.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-seq-gap
+    path: testing/web_ui/seq-gap.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-unknown
+    path: testing/web_ui/unknown.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-launch-url
+    path: testing/web_ui/launch-url.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-send-retry
+    path: testing/web_ui/send-retry.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
 

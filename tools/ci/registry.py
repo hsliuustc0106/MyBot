@@ -31,6 +31,7 @@ SKIP_DIR_NAMES: frozenset[str] = frozenset(
         ".cache",
         "htmlcov",
         "__pycache__",
+        "node_modules",
     }
 )
 _LANES = frozenset({"L0", "L1", "L2", "L3"})

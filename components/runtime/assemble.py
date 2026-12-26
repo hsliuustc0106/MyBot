@@ -23,6 +23,7 @@ FakeScript = Literal[
     "complete_but_not_durable",
     "late_chunks_after_cancel",
     "persist_fail",
+    "slow_reply",
 ]
 
 
@@ -39,6 +40,7 @@ class RuntimeConfig:
     workspace: Path | None = None
     llm_base_url: str | None = None
     api_key: str = "dummy-dsh-key"
+    static_dir: Path | None = None
 
 
 @dataclass
@@ -73,7 +75,13 @@ def assemble(
     store = ControlStore(config.db_path)
     harness = _build_harness(config)
     manager = SessionManager(store, harness, before_commit=before_commit)
-    gateway = GatewayLocal(manager, token=config.token, host=config.host, port=config.port)
+    gateway = GatewayLocal(
+        manager,
+        token=config.token,
+        host=config.host,
+        port=config.port,
+        static_dir=config.static_dir,
+    )
     return Runtime(
         config=config,
         store=store,

@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
+import os
+import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import cast
+from urllib.parse import unquote, urlparse
 
 from contracts.generated.python.chat_c1 import PROTOCOL
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -24,11 +29,29 @@ from control_store.api import (
 from session_manager.api import SessionEvent, SessionManager
 
 JsonObject = dict[str, object]
-ALLOWED_ORIGINS: tuple[Origin, ...] = (
+LOOPBACK_ORIGIN_PATTERN = re.compile(
+    r"http://(?:127\.0\.0\.1|localhost)"
+    r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+)
+ALLOWED_ORIGINS: tuple[Origin | re.Pattern[str], ...] = (
     Origin("http://127.0.0.1"),
     Origin("http://localhost"),
+    LOOPBACK_ORIGIN_PATTERN,
 )
 LOOPBACK_HOST = "127.0.0.1"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_STATIC_DIR = _REPO_ROOT / "tmp" / "web-ui"
+_STATIC_MIME = {
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
+}
 
 
 class GatewayLocal:
@@ -41,6 +64,7 @@ class GatewayLocal:
         token: str,
         host: str = LOOPBACK_HOST,
         port: int = 0,
+        static_dir: Path | None = None,
     ) -> None:
         if host != LOOPBACK_HOST:
             raise ValueError("gateway_local 只能绑定 127.0.0.1")
@@ -48,6 +72,7 @@ class GatewayLocal:
         self._token = token
         self._host = host
         self._port = port
+        self._static_dir = _resolve_static_dir(static_dir)
         self._server: Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: dict[ServerConnection, str | None] = {}
@@ -87,7 +112,8 @@ class GatewayLocal:
 
     def _process_request(self, connection: ServerConnection, request: Request) -> Response | None:
         del connection
-        if request.path.split("?", maxsplit=1)[0] == "/health":
+        path = request.path.split("?", maxsplit=1)[0]
+        if path == "/health":
             body = b'{"status":"ok"}'
             headers = Headers(
                 [
@@ -96,7 +122,10 @@ class GatewayLocal:
                 ]
             )
             return Response(200, "OK", headers, body)
-        return None
+        upgrade = request.headers.get("Upgrade", "")
+        if upgrade.lower() == "websocket":
+            return None
+        return _static_response(self._static_dir, path)
 
     async def _on_client(self, websocket: ServerConnection) -> None:
         self._clients[websocket] = None
@@ -325,6 +354,71 @@ class GatewayLocal:
 
     async def _send_json(self, websocket: ServerConnection, payload: JsonObject) -> None:
         await websocket.send(json.dumps(payload, ensure_ascii=False))
+
+
+def origin_is_allowed(origin: str | None) -> bool:
+    if origin is None:
+        return False
+    parsed = urlparse(origin)
+    if parsed.scheme != "http" or parsed.username or parsed.password:
+        return False
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return False
+    host = parsed.hostname
+    if host not in {"127.0.0.1", "localhost"}:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port is None or 1 <= port <= 65535
+
+
+def _resolve_static_dir(static_dir: Path | None) -> Path | None:
+    if static_dir is not None:
+        return static_dir
+    env_dir = os.environ.get("MYBOT_WEB_UI_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if _DEFAULT_STATIC_DIR.is_dir():
+        return _DEFAULT_STATIC_DIR
+    return None
+
+
+def _static_response(static_dir: Path | None, path: str) -> Response:
+    if static_dir is None or not static_dir.is_dir():
+        return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+    relative = "index.html" if path in {"", "/"} else unquote(path.lstrip("/"))
+    candidate = (static_dir / relative).resolve()
+    try:
+        candidate.relative_to(static_dir.resolve())
+    except ValueError:
+        return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+    if candidate.is_dir():
+        candidate = candidate / "index.html"
+    if not candidate.is_file():
+        index = static_dir / "index.html"
+        if "." not in Path(relative).name and index.is_file():
+            candidate = index
+        else:
+            return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+    body = candidate.read_bytes()
+    mime = _STATIC_MIME.get(candidate.suffix.lower())
+    if mime is None:
+        guessed, _encoding = mimetypes.guess_type(candidate.name)
+        mime = guessed or "application/octet-stream"
+    return _http_response(200, "OK", body, mime)
+
+
+def _http_response(status: int, reason: str, body: bytes, content_type: str) -> Response:
+    headers = Headers(
+        [
+            ("Content-Type", content_type),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+        ]
+    )
+    return Response(status, reason, headers, body)
 
 
 def _message_payload(record: MessageRecord) -> JsonObject:

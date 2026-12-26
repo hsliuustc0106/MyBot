@@ -1,0 +1,151 @@
+:root {
+  color-scheme: dark;
+  --bg: #18181a;
+  --assistant: #1f1f21;
+  --composer: #323232;
+  --text: #ececee;
+  --muted: #9a9aa0;
+  --user: #2a2a2e;
+  --line: #2a2a2c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "PingFang SC", "Noto Sans SC", sans-serif;
+}
+
+.shell {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.status {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.clear {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.thread {
+  overflow: auto;
+  padding: 18px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.time-separator {
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+}
+
+.row.assistant {
+  justify-content: flex-start;
+}
+
+.row.user {
+  justify-content: flex-end;
+}
+
+.bubble {
+  max-width: min(72%, 560px);
+  padding: 10px 12px;
+  border-radius: 16px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.row.assistant .bubble {
+  background: var(--assistant);
+}
+
+.row.user .bubble {
+  background: var(--user);
+}
+
+.state {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.composer-wrap {
+  padding: 12px 16px 18px;
+}
+
+.send-error {
+  color: #e8b4b4;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  background: var(--composer);
+  border-radius: 22px;
+  padding: 10px 12px;
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  min-height: 24px;
+}
+
+.composer button,
+.send-error button,
+.bubble button {
+  border: 0;
+  border-radius: 14px;
+  padding: 6px 12px;
+  background: #4a4a50;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.composer button:disabled,
+.clear:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

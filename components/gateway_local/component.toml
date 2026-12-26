@@ -2,7 +2,7 @@ name = "gateway_local"
 kind = "service"
 language = "python"
 owner = "mybot"
-summary = "本机 CHAT-C1 WebSocket 与 HTTP 入口，仅绑定 127.0.0.1。"
+summary = "本机 CHAT-C1 WebSocket、健康检查与 Web UI 静态托管，仅绑定 127.0.0.1。"
 
 [interfaces]
 public = ["api"]

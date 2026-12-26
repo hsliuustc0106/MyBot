@@ -1,0 +1,17 @@
+name = "web_ui"
+kind = "ui"
+language = "typescript"
+owner = "mybot"
+summary = "本机浏览器单栏对话入口，使用 S1 生成的 CHAT-C1 TypeScript 类型。"
+
+[interfaces]
+public = []
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = ["typescript", "vite"]
+
+[tests]
+roots = ["tests"]
