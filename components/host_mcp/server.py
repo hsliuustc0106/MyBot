@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from urllib.parse import urlparse
 
-from control_store.api import ControlStore
+from control_store.api import ControlStore, ControlStoreConflict, ControlStoreError
 from host_api.api import HostApi
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -66,6 +66,7 @@ class HostMcpServer:
         self._invocations: dict[str, Invocation] = {}
         self._session_order: dict[str, list[str]] = {}
         self._listeners: list[ApprovalListener] = []
+        self._resolve_lock = threading.Lock()
         self._port = port
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -197,55 +198,73 @@ class HostMcpServer:
             },
             sort_keys=True,
         )
-        existing = self._store.find_approval_by_operation(operation_id)
-        if existing is not None:
-            if existing.resolve_payload != payload:
-                raise ApprovalConflict()
-            loaded = json.loads(existing.resolve_result or "{}")
-            if isinstance(loaded, dict):
-                return cast(dict[str, object], loaded)
-            return {"status": existing.status}
-        row = self._store.get_approval(invocation_id)
-        if row is None or row.session_id != session_id:
-            raise ApprovalNotFound()
-        if row.status != "pending_approval":
-            raise ApprovalRejected("approval is no longer pending")
-        item = self.invocation(invocation_id)
-        if item is not None and item.status != "pending_approval":
-            raise ApprovalRejected("approval is no longer pending")
-        if decision not in {"approve", "deny"}:
-            raise ApprovalRejected("decision must be approve or deny")
-        if decision == "deny":
-            result_text = "denied"
-            terminal = "denied"
-        else:
-            arguments = json.loads(row.arguments)
-            typed_args = _as_object_dict(arguments)
-            result_text = self._api.execute(
-                row.tool,
-                typed_args,
-                test_tools=self._test_tools,
+        with self._resolve_lock:
+            existing = self._store.find_approval_by_operation(operation_id)
+            if existing is not None:
+                if existing.resolve_payload != payload:
+                    raise ApprovalConflict()
+                loaded = json.loads(existing.resolve_result or "{}")
+                if isinstance(loaded, dict):
+                    return cast(dict[str, object], loaded)
+                return {"status": existing.status}
+            row = self._store.get_approval(invocation_id)
+            if row is None or row.session_id != session_id:
+                raise ApprovalNotFound()
+            if row.status != "pending_approval":
+                raise ApprovalRejected("approval is no longer pending")
+            item = self.invocation(invocation_id)
+            if item is not None and item.status != "pending_approval":
+                raise ApprovalRejected("approval is no longer pending")
+            if decision not in {"approve", "deny"}:
+                raise ApprovalRejected("decision must be approve or deny")
+            try:
+                claimed = self._store.claim_approval_resolution(
+                    invocation_id, operation_id, payload
+                )
+            except ControlStoreConflict as exc:
+                raise ApprovalConflict() from exc
+            except ControlStoreError as exc:
+                raise ApprovalRejected(str(exc)) from exc
+            if claimed.resolve_result:
+                loaded = json.loads(claimed.resolve_result)
+                if isinstance(loaded, dict):
+                    return cast(dict[str, object], loaded)
+            if decision == "deny":
+                result_text = "denied"
+                terminal = "denied"
+            else:
+                arguments = json.loads(row.arguments)
+                typed_args = _as_object_dict(arguments)
+                result_text = self._api.execute(
+                    row.tool,
+                    typed_args,
+                    test_tools=self._test_tools,
+                )
+                terminal = "completed"
+            result: dict[str, object] = {
+                "session_id": session_id,
+                "invocation_id": invocation_id,
+                "decision": decision,
+                "status": terminal,
+                "result_text": result_text,
+            }
+            self._store.mark_approval_terminal(
+                invocation_id,
+                terminal,
+                result_text=result_text,
+                resolve_operation_id=operation_id,
+                resolve_payload=payload,
+                resolve_result=json.dumps(result, sort_keys=True),
             )
-            terminal = "completed"
-        result: dict[str, object] = {
-            "session_id": session_id,
-            "invocation_id": invocation_id,
-            "decision": decision,
-            "status": terminal,
-            "result_text": result_text,
-        }
-        self._store.mark_approval_terminal(
-            invocation_id,
-            terminal,
-            result_text=result_text,
-            resolve_operation_id=operation_id,
-            resolve_payload=payload,
-            resolve_result=json.dumps(result, sort_keys=True),
+            if item is not None:
+                item.status = terminal
+                item.result_text = result_text
+            return result
+
+    def store_resolve_result(self, invocation_id: str, result: dict[str, object]) -> None:
+        self._store.update_approval_resolve_result(
+            invocation_id, json.dumps(result, sort_keys=True)
         )
-        if item is not None:
-            item.status = terminal
-            item.result_text = result_text
-        return result
 
     def handle_rpc(
         self,
@@ -518,7 +537,11 @@ def _make_handler(server: HostMcpServer) -> type[BaseHTTPRequestHandler]:
             if session_id is None:
                 self._send(404, b"")
                 return
-            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send(400, b"")
+                return
             raw = self.rfile.read(length)
             try:
                 loaded = json.loads(raw.decode("utf-8"))

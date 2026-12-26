@@ -219,6 +219,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: session-manager-approval
+    path: components/session_manager/tests/test_approval.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: gateway-local-bind-and-health
     path: components/gateway_local/tests/test_bind_and_health.py
     lane: L1
@@ -483,4 +490,11 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: chat-c1-approval-feature
+    path: testing/chat_c1/tests/test_approval_feature.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
 

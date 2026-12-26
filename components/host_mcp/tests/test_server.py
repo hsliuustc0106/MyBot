@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from typing import cast
 
-from host_mcp.api import HostMcpServer
+from control_store.api import ControlStore
+from host_mcp.api import ApprovalConflict, ApprovalRejected, HostMcpServer
 
 JsonDict = dict[str, object]
 
@@ -142,3 +144,48 @@ def test_revoked_token_returns_404_and_legal_retry_runs_once(mcp: HostMcpServer)
     assert status == 200
     assert body is not None
     assert mcp.api.execution_count("current_datetime") == 1
+
+
+def test_invalid_content_length_returns_400(mcp: HostMcpServer) -> None:
+    token = mcp.issue_token("sess-1")
+    request = urllib.request.Request(
+        mcp.url,
+        data=b"{}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Content-Length": "nope",
+        },
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(request, timeout=5)
+        raise AssertionError("expected HTTP 400")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 400
+
+
+def test_concurrent_resolve_executes_tool_once(mcp: HostMcpServer, store: ControlStore) -> None:
+    mcp.issue_token("sess-1")
+    store.insert_approval("inv-race", "sess-1", "needs_approval", '{"note":"race"}')
+    results: list[object] = []
+    errors: list[BaseException] = []
+
+    def _resolve(operation_id: str) -> None:
+        try:
+            results.append(mcp.resolve_approval("sess-1", "inv-race", "approve", operation_id))
+        except BaseException as exc:
+            errors.append(exc)
+
+    workers = [
+        threading.Thread(target=_resolve, args=("op-a",)),
+        threading.Thread(target=_resolve, args=("op-b",)),
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+    assert mcp.api.needs_approval_runs() == 1
+    assert len(results) == 1
+    assert len(errors) == 1
+    assert isinstance(errors[0], (ApprovalConflict, ApprovalRejected))

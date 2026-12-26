@@ -369,6 +369,10 @@ class GatewayLocal:
                 continue
             if event.params.get("session_id") not in {None, session_id}:
                 continue
+            if event.event == "approval.requested":
+                features = self._features.get(websocket, frozenset())
+                if "host.approval" not in features:
+                    continue
             try:
                 await self._send_json(websocket, frame)
             except Exception:

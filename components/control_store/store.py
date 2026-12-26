@@ -397,6 +397,25 @@ class ControlStore:
 
         return self._read(_get)
 
+    def claim_approval_resolution(
+        self,
+        invocation_id: str,
+        operation_id: str,
+        payload: str,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._claim_approval_resolution(invocation_id, operation_id, payload)
+        )
+
+    def update_approval_resolve_result(
+        self,
+        invocation_id: str,
+        resolve_result: str,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._update_approval_resolve_result(invocation_id, resolve_result)
+        )
+
     def mark_approval_terminal(
         self,
         invocation_id: str,
@@ -944,6 +963,75 @@ class ControlStore:
         if row is None:
             return None
         return _approval_from_row(row)
+
+    def _claim_approval_resolution(
+        self,
+        invocation_id: str,
+        operation_id: str,
+        payload: str,
+    ) -> ApprovalRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = self._approval(conn, invocation_id)
+            if current is None:
+                raise ControlStoreNotFound("unknown approval")
+            if current.resolve_operation_id is not None:
+                if (
+                    current.resolve_operation_id == operation_id
+                    and current.resolve_payload == payload
+                ):
+                    conn.execute("COMMIT")
+                    return current
+                raise ControlStoreConflict()
+            if current.status != APPROVAL_PENDING:
+                raise ControlStoreError("INVALID", "approval is no longer pending")
+            updated = conn.execute(
+                """
+                UPDATE approvals
+                SET resolve_operation_id = ?, resolve_payload = ?, updated_at = ?
+                WHERE invocation_id = ?
+                  AND status = ?
+                  AND resolve_operation_id IS NULL
+                """,
+                (operation_id, payload, _now(), invocation_id, APPROVAL_PENDING),
+            )
+            if updated.rowcount != 1:
+                raise ControlStoreConflict()
+            conn.execute("COMMIT")
+            claimed = self._approval(conn, invocation_id)
+            assert claimed is not None
+            return claimed
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _update_approval_resolve_result(
+        self,
+        invocation_id: str,
+        resolve_result: str,
+    ) -> ApprovalRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = self._approval(conn, invocation_id)
+            if current is None:
+                raise ControlStoreNotFound("unknown approval")
+            conn.execute(
+                """
+                UPDATE approvals
+                SET resolve_result = ?, updated_at = ?
+                WHERE invocation_id = ?
+                """,
+                (resolve_result, _now(), invocation_id),
+            )
+            conn.execute("COMMIT")
+            updated = self._approval(conn, invocation_id)
+            assert updated is not None
+            return updated
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     def _mark_approval_terminal(
         self,

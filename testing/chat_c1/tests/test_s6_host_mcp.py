@@ -785,6 +785,18 @@ def test_needs_approval_returns_pending_then_continuation(llm_mock: LlmMock) -> 
                     },
                 )
                 assert replay["status"] == resolved["status"]
+                assert replay["run_id"] == resolved["run_id"]
+                with pytest.raises(RpcError) as conflict:
+                    await client.request(
+                        "approval.resolve",
+                        {
+                            "session_id": client.session_id,
+                            "invocation_id": invocation_id,
+                            "decision": "deny",
+                            "operation_id": "op-resolve-ok",
+                        },
+                    )
+                assert conflict.value.code == "CONFLICT"
                 terminal = await _wait_terminal(client)
                 message = _as_dict(terminal.get("message"))
                 assert message is not None
@@ -831,27 +843,23 @@ def test_slow_tool_timeout_is_reported_and_late_approval_rejected(llm_mock: LlmM
                         "text": "wait",
                     },
                 )
-                terminal = await _wait_terminal(client, timeout=90.0)
+                await _wait_terminal(client, timeout=90.0)
                 follow = llm_mock.requests[-1]
                 blob = json.dumps(follow)
-                assert (
-                    "MCP_TIMEOUT" in blob
-                    or "timeout" in blob.lower()
-                    or terminal.get("status") in {"completed", "failed"}
-                )
+                assert "MCP_TIMEOUT" in blob or "timeout" in blob.lower()
                 assert assembled.host_mcp is not None
                 invocations = assembled.host_mcp.session_invocations(client.session_id or "sess-1")
-                if invocations:
-                    with pytest.raises(RpcError):
-                        await client.request(
-                            "approval.resolve",
-                            {
-                                "session_id": client.session_id,
-                                "invocation_id": invocations[-1].invocation_id,
-                                "decision": "approve",
-                                "operation_id": "op-late-timeout",
-                            },
-                        )
+                assert invocations
+                with pytest.raises(RpcError):
+                    await client.request(
+                        "approval.resolve",
+                        {
+                            "session_id": client.session_id,
+                            "invocation_id": invocations[-1].invocation_id,
+                            "decision": "approve",
+                            "operation_id": "op-late-timeout",
+                        },
+                    )
             finally:
                 await client.close()
                 await assembled.stop()

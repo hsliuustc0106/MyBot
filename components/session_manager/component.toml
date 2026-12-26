@@ -11,7 +11,7 @@ public = ["api"]
 sole_writer = []
 
 [dependencies]
-allowed = ["control_store", "harness", "host_mcp", "pytest", "testing"]
+allowed = ["control_store", "harness", "host_api", "host_mcp", "pytest", "testing"]
 
 [tests]
 roots = ["tests"]

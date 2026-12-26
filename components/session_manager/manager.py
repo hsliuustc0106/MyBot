@@ -96,6 +96,7 @@ class SessionManager:
         self._listeners: list[EventListener] = []
         self._active: dict[str, _ActiveTurn] = {}
         self._opened_sessions: set[str] = set()
+        self._session_locks: dict[str, threading.Lock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
 
@@ -132,9 +133,10 @@ class SessionManager:
             opened = list(self._opened_sessions)
             self._opened_sessions.clear()
         for session_id in opened:
-            with contextlib.suppress(HarnessError):
-                self._harness.close_session(session_id)
-            self._converge_session_tools(session_id, "cancelled")
+            with self._session_lock(session_id):
+                with contextlib.suppress(HarnessError):
+                    self._harness.close_session(session_id)
+                self._converge_session_tools(session_id, "cancelled")
 
     def subscribe(self, listener: EventListener) -> None:
         with self._lock:
@@ -172,6 +174,10 @@ class SessionManager:
         return accepted
 
     def stop(self, session_id: str, run_id: str | None = None) -> RequestStopResult:
+        with self._session_lock(session_id):
+            return self._stop_locked(session_id, run_id)
+
+    def _stop_locked(self, session_id: str, run_id: str | None = None) -> RequestStopResult:
         stopped = self._store.request_stop(session_id, run_id)
         if stopped.status == "idle" or stopped.run_id is None:
             return stopped
@@ -219,6 +225,14 @@ class SessionManager:
             )
 
     def clear_history(
+        self,
+        session_id: str,
+        operation_id: str | None = None,
+    ) -> HistoryClearResult:
+        with self._session_lock(session_id):
+            return self._clear_history_locked(session_id, operation_id)
+
+    def _clear_history_locked(
         self,
         session_id: str,
         operation_id: str | None = None,
@@ -275,54 +289,63 @@ class SessionManager:
     ) -> dict[str, object]:
         if self._host_mcp is None:
             raise ControlStoreNotFound("approval is unavailable")
-        existing = self._store.find_approval_by_operation(operation_id)
-        if existing is not None:
-            return self._host_mcp.resolve_approval(
-                session_id, invocation_id, decision, operation_id
+        with self._session_lock(session_id):
+            try:
+                existing = self._store.find_approval_by_operation(operation_id)
+                if existing is not None:
+                    replayed = self._host_mcp.resolve_approval(
+                        session_id, invocation_id, decision, operation_id
+                    )
+                    return self._approval_result_with_run_id(replayed, operation_id)
+                if self._store.has_active_run(session_id):
+                    raise ControlStoreBusy()
+                with self._lock:
+                    if session_id in self._active:
+                        raise ControlStoreBusy()
+                resolved = self._host_mcp.resolve_approval(
+                    session_id, invocation_id, decision, operation_id
+                )
+            except ApprovalConflict as exc:
+                raise ControlStoreConflict() from exc
+            except ApprovalNotFound as exc:
+                raise ControlStoreNotFound("unknown approval") from exc
+            except ApprovalRejected as exc:
+                raise ControlStoreError("INVALID", str(exc)) from exc
+            result_text = resolved.get("result_text")
+            text = result_text if isinstance(result_text, str) else ""
+            resolved_invocation = resolved.get("invocation_id")
+            prompt_id = (
+                resolved_invocation if isinstance(resolved_invocation, str) else invocation_id
             )
-        if self._store.has_active_run(session_id):
-            raise ControlStoreBusy()
-        with self._lock:
-            if session_id in self._active:
-                raise ControlStoreBusy()
-        try:
-            resolved = self._host_mcp.resolve_approval(
-                session_id, invocation_id, decision, operation_id
-            )
-        except ApprovalConflict as exc:
-            raise ControlStoreConflict() from exc
-        except ApprovalNotFound as exc:
-            raise ControlStoreNotFound("unknown approval") from exc
-        except ApprovalRejected as exc:
-            raise ControlStoreError("INVALID", str(exc)) from exc
-        result_text = resolved.get("result_text")
-        text = result_text if isinstance(result_text, str) else ""
-        if decision == "deny":
-            prompt = f"Host 拒绝了工具调用 {invocation_id}。说明：{text}"
-        else:
-            prompt = f"Host 已执行工具调用 {invocation_id}。结果：{text}"
-        continuation_id = f"cont-{operation_id}"
-        accepted = self._store.accept_continuation(session_id, continuation_id, prompt)
-        if not accepted.replayed:
-            self._ensure_harness_session(session_id)
-            turn = _ActiveTurn(
-                session_id=session_id,
-                run_id=accepted.run_id,
-                operation_id=continuation_id,
-                text=prompt,
-            )
-            worker = threading.Thread(
-                target=self._run_turn,
-                args=(turn,),
-                name=f"session-turn-{accepted.run_id}",
-                daemon=True,
-            )
-            turn.thread = worker
-            with self._lock:
-                self._active[session_id] = turn
-            worker.start()
-        resolved["run_id"] = accepted.run_id
-        return resolved
+            resolved_decision = resolved.get("decision")
+            prompt_decision = resolved_decision if isinstance(resolved_decision, str) else decision
+            if prompt_decision == "deny":
+                prompt = f"Host 拒绝了工具调用 {prompt_id}。说明：{text}"
+            else:
+                prompt = f"Host 已执行工具调用 {prompt_id}。结果：{text}"
+            continuation_id = f"cont-{operation_id}"
+            accepted = self._store.accept_continuation(session_id, continuation_id, prompt)
+            if not accepted.replayed:
+                self._ensure_harness_session(session_id)
+                turn = _ActiveTurn(
+                    session_id=session_id,
+                    run_id=accepted.run_id,
+                    operation_id=continuation_id,
+                    text=prompt,
+                )
+                worker = threading.Thread(
+                    target=self._run_turn,
+                    args=(turn,),
+                    name=f"session-turn-{accepted.run_id}",
+                    daemon=True,
+                )
+                turn.thread = worker
+                with self._lock:
+                    self._active[session_id] = turn
+                worker.start()
+            resolved["run_id"] = accepted.run_id
+            self._host_mcp.store_resolve_result(prompt_id, resolved)
+            return resolved
 
     def wait_until_idle(self, timeout: float = 2.0, session_id: str | None = None) -> bool:
         deadline = time.monotonic() + timeout
@@ -347,6 +370,30 @@ class SessionManager:
                     if session_id is None:
                         return not self._active
                     return session_id not in self._active
+
+    def _session_lock(self, session_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+            return lock
+
+    def _approval_result_with_run_id(
+        self,
+        resolved: dict[str, object],
+        operation_id: str,
+    ) -> dict[str, object]:
+        if isinstance(resolved.get("run_id"), str) and resolved.get("run_id"):
+            return resolved
+        continuation = self._store.reconcile_operation(f"cont-{operation_id}")
+        if continuation is not None and continuation.run_id:
+            resolved = dict(resolved)
+            resolved["run_id"] = continuation.run_id
+        return resolved
+
+    def publish_approval_requested(self, request: ApprovalRequest) -> None:
+        self._on_approval_requested(request)
 
     def _on_approval_requested(self, request: ApprovalRequest) -> None:
         arguments = dict(request.arguments)
