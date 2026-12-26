@@ -1,4 +1,4 @@
-"""archgate: enforce component boundaries and repository hygiene."""
+"""archgate: enforce component boundaries, secret scanning, and repository hygiene."""
 
 from tools.archgate.engine import CheckResult, Violation, check_repo
 

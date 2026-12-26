@@ -17,12 +17,10 @@ uv sync --frozen --group dev
 3. 本机执行：
 
 ```bash
-uv run ruff check
-uv run pyright
-uv run pytest
-uv run python -m tools.archgate
-uv run python -m tools.ci.lane validate
+uv run python -m tools.ci.check
 ```
+
+分步命令见 [`docs/protocols/testing.md`](docs/protocols/testing.md)。
 
 4. 打开指向 `main` 的拉取请求，说明做了什么、如何验证、有何偏离与未决问题。
 5. 等待该 PR 最新 head 上的闸门全部满足后再合并，规则见 [ADR-0007](docs/adr/0007-automated-merge-policy.md)。在 `repo-guard` 进入 `main` 之前，触及保护路径的 PR 由所有者手动合并。fork 拉取请求上 `repo-guard` 失败关闭，交所有者处理。
