@@ -4,7 +4,7 @@
 
 | 层 | 含义 | 何时出现 |
 | --- | --- | --- |
-| L0 | 仓库门禁：格式与静态检查、archgate、注册表、密钥扫描、体积 | S0 逐步补齐；目前为 ruff、pyright、pytest、archgate AG-01…AG-06、注册表校验 |
+| L0 | 仓库门禁：格式与静态检查、archgate、注册表、密钥扫描、体积 | S0：ruff、pyright、pytest、archgate AG-01…AG-09、注册表校验 |
 | L1 | 无界面契约与组件测试 | S1 起 |
 | L2 / L3 | 需要真实参与者的集成与端到端（含 Playwright、真实 DSH） | S3 起；`participants.real` 必须非空 |
 
@@ -16,6 +16,14 @@
 
 ```bash
 uv sync --frozen --group dev
+uv run python -m tools.ci.check
+```
+
+`uv run python -m tools.ci.check` 依次执行 `ruff check .`、`ruff format --check .`、`pyright`、`python -m tools.archgate`、`python -m tools.ci.lane validate` 与 `python -m tools.ci.lane run --lane L0`。默认失败即停。`--keep-going` 跑完剩余步骤后仍以非零状态退出。`--skip-pytest` 跳过 L0 用例，只做静态检查与注册表校验。
+
+分步命令仍然可用：
+
+```bash
 uv run ruff check
 uv run ruff format --check
 uv run pyright
@@ -24,7 +32,7 @@ uv run python -m tools.archgate
 uv run python -m tools.ci.lane validate
 ```
 
-`.github/workflows/pr.yml` 在拉取请求上跑 ruff、ruff format、pyright、pytest 与 archgate。注册表校验由 pytest 中的仓库级测试执行。archgate 负例夹具若不能以 `.py` 直接入库，测试从夹具目录中已提交的 `*.fixture` 文件物化后再跑门禁，见 [archgate.md](archgate.md)。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：`trusted/` 检出当前 `main`（`base.ref`），从该树取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集测试 node id 时只对 `base` 与 `head` 树做静态 AST 解析，不 import、不执行其中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。`@pytest.mark.parametrize` 仅静态展开可解析的用例；fixture 装饰的 `test_*` 不计入。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置，以及逃出仓库树的符号链接，一律失败关闭。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
+`.github/workflows/pr.yml` 在拉取请求上跑 ruff、ruff format、pyright、pytest、archgate 与 `lane validate`。必过作业显示名保持 `ruff, pyright, pytest`。`.github/workflows/main.yml` 在 `main` 的 push 与 `workflow_dispatch` 上运行 `uv run python -m tools.ci.check`。注册表校验也由 pytest 中的仓库级测试执行。archgate 负例夹具若不能以 `.py` 直接入库，测试从夹具目录中已提交的 `*.fixture` 文件物化后再跑门禁，见 [archgate.md](archgate.md)。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：`trusted/` 检出当前 `main`（`base.ref`），从该树取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集测试 node id 时只对 `base` 与 `head` 树做静态 AST 解析，不 import、不执行其中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。`@pytest.mark.parametrize` 仅静态展开可解析的用例；fixture 装饰的 `test_*` 不计入。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置，以及逃出仓库树的符号链接，一律失败关闭。权限只读、无密钥、无缓存。fork PR 失败关闭。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
 
 ## repo-guard 覆盖的工具配置
 

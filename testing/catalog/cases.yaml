@@ -42,3 +42,16 @@ cases:
     status: active
     participants:
       real: []
+  - id: archgate-ext
+    path: tools/archgate/tests/test_archgate_ext.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-check
+    path: tools/ci/tests/test_check.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+

@@ -42,3 +42,6 @@ jobs:
 
       - name: Ruff format
         run: uv run ruff format --check
+
+      - name: Lane validate
+        run: uv run python -m tools.ci.lane validate

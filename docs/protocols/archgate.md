@@ -1,6 +1,6 @@
 # archgate 规则与 `component.toml`
 
-archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。
+archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败。在没有任何组件的仓库上，全部规则应通过。AG-09 只打印 `WARNING`，不改变退出码。
 
 本机与 PR 检查：
 
@@ -8,7 +8,7 @@ archgate 在 CI 强制组件边界。除 AG-09 外，规则失败均为硬失败
 uv run python -m tools.archgate
 ```
 
-可用 `--root` 指向夹具目录。`--root` 指向不存在的路径时必须失败。默认扫描真实仓库时，AG-01…AG-05 跳过 `tools/archgate/fixtures/` 中故意违规的夹具内容；AG-06 仍扫描该目录，但只跳过 `fixtures/` 的直接子目录中已知的 `ag06_negative` 负例夹具，不按前缀跳过，也不跳过更深层的同名目录。
+可用 `--root` 指向夹具目录。`--root` 指向不存在的路径时必须失败。默认扫描真实仓库时，AG-01…AG-05 跳过 `tools/archgate/fixtures/` 中故意违规的夹具内容；AG-06 仍扫描该目录，但只跳过 `fixtures/` 的直接子目录中已知的 `ag06_negative` 负例夹具，不按前缀跳过，也不跳过更深层的同名目录。AG-07 扫描仓库内全部文本文件，包括夹具目录。AG-08 只检查扫描根下的 `contracts/`。
 
 部分负例与正例的源码不能以 `.py` / `pyproject.toml` 直接入库（语法错误、star import、lambda 赋值等会触发 ruff）。这些夹具把真实源码提交为同路径加 `.fixture` 后缀的非 Python 数据，例如 `api.py.fixture`、`pyproject.toml.fixture`。测试先复制夹具目录，再把每个 `*.fixture` 写成去掉该后缀的目标文件后运行 archgate。不得用 `VALUE = 1` 之类占位源码代替违规内容。`agXX_negative_*` 在物化之后必须被对应规则拒绝。
 
@@ -26,7 +26,7 @@ uv run python -m tools.archgate
 | AG-08 | 硬失败 | 契约一致性：由契约生成的类型与实现必须与当前契约 schema 一致（S0 只建骨架，具体契约内容属 S1）。 |
 | AG-09 | 警告 | 降级检测：见下一节。当前为警告级，不阻断合并。 |
 
-## AG-01…AG-06 的实现约定
+## AG-01…AG-09 的实现约定
 
 JSON Schema 位于 [`tools/archgate/schemas/component.schema.json`](../../tools/archgate/schemas/component.schema.json)。实现位于 `tools/archgate/`。正例与负例夹具位于 `tools/archgate/fixtures/`。
 
@@ -37,13 +37,17 @@ JSON Schema 位于 [`tools/archgate/schemas/component.schema.json`](../../tools/
 - **AG-05**：`test_*.py`、`*_test.py`、`conftest.py` 以及 `*.test.ts` / `*.spec.ts` 等视为测试文件。位于某组件目录内的测试必须落在该组件 `tests.roots` 下。`tests.roots` 必须是组件目录内的相对路径，拒绝 `.`、`..`、绝对路径以及逃出组件目录的路径。组件外的测试只能放在 `tools/ci/tests/` 或 `tools/archgate/tests/`。
 - **AG-06**：单文件上限 **1 MiB**（1,048,576 字节）。禁止出现 `DSH_HOME/`、`.dsh/`、`dsh-home/`、`logs/`、`log/`、`*.log`、`node_modules/`、`__pycache__/`、`dist/`、`build/` 以及 `*.pyc`。禁止目录名按大小写不敏感匹配，例如 `dsh_home/`、`Logs/`。
 
-夹具命名：`agXX_positive_*` 必须通过全部规则；`agXX_negative_*` 在按上面的 `.fixture` 规则物化之后，必须至少被对应规则拒绝。
+夹具命名：`agXX_positive_*` 必须通过全部规则；`agXX_negative_*` 在按上面的 `.fixture` 规则物化之后，必须至少被对应规则拒绝。AG-07 的负例不得把完整假密钥写入仓库，只在测试运行时于临时目录拼出。
+
+- **AG-07**：扫描仓库文本文件。命中私钥头、GitHub 令牌、AWS 访问密钥、`sk-` / `sk-ant-` 模型密钥、Slack `xox[baprs]-` 令牌，或个人主目录下的 `DSH_HOME` / 日志路径，即为硬失败。报告只写规则与路径，不回显疑似密钥。正例假密钥必须在测试运行时拼出。
+- **AG-08**：`contracts/` 不存在、为空、或只有 `README.md` / `.gitkeep` 时通过。一旦出现 JSON 或 YAML 契约文件，必须能解析，并且由 `contracts/manifest.yaml`、`manifest.yml` 或 `manifest.json` 登记。manifest 的 `schema_version` 必须为 `1`，`contracts` 为数组，每项含 `id` 与相对 `path`。磁盘上的契约文件与 manifest 必须一一对应。未知字段、缺文件、未登记文件或逃出 `contracts/` 的路径均为硬失败。S0 不规定具体契约 schema 内容。
+- **AG-09**：警告级。当前检查：`tools/archgate/rules/__init__.py` 的 `RULES` 是否仍注册 AG-01…AG-08；`pr.yml` 是否仍运行 archgate 或 `tools.ci.check`；`cases.yaml` 中 `quarantined` 是否缺少 issue 或到期日；相对 `origin/main` 或 `main` 是否删除了基线测试文件。警告不导致非零退出。定义收紧前，评审仍按本节清单人工核对。
 
 ## AG-09 降级检测（草案，开放问题）
 
 **草案定义：** 若一次变更削弱了既有保护，但没有同步更新对应的 ADR 或协议，则发出警告。削弱包括：把门禁从硬失败改为警告或跳过；从必过集合移除基线用例；扩大隔离（`quarantined`）却不附带 issue 与到期日；把契约一致性或密钥扫描改为可选；缩小 archgate 的扫描范围。
 
-该定义仍是开放问题：何谓「既有保护」、如何区分合法的规则演进与静默降级、以及何时升为硬失败，需要在实现 AG-09 之前收紧。在此之前按警告处理，并在 PR 中人工核对。
+该定义仍是开放问题：何谓「既有保护」、如何区分合法的规则演进与静默降级、以及何时升为硬失败。在此之前 AG-09 按警告处理，不阻断合并，并在 PR 中人工核对。
 
 ## `component.toml` 字段
 
@@ -65,4 +69,4 @@ TOML 中上述嵌套字段写作 `[interfaces] public = [...]`、`[state] sole_w
 
 根目录不设 `tests/`。仓库骨架、门禁与 CI 辅助代码的测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不受任何组件的 `tests.roots` 约束。组件测试在组件出现后必须落在该组件声明的 `tests.roots` 下。
 
-`components/*` 由 S1–S3 随各自首个调用者创建。AG-07、AG-08 与完整 CI 仍属 S0 后续 PR。
+`components/*` 由 S1–S3 随各自首个调用者创建。具体契约内容属 S1。

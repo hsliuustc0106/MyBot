@@ -16,8 +16,8 @@
 ## 门禁
 
 - 门禁必须硬失败。目前仅 AG-09（降级检测）为警告级。
-- 本机至少跑：`uv run ruff check`、`uv run pyright`、`uv run pytest`、`uv run python -m tools.archgate`。
-- AG-01…AG-06 已由 archgate 硬失败执行。用例注册表、AG-07…AG-09 与完整 CI 由后续切片补齐后，那些检查同样必须通过。
+- 本机至少跑：`uv run python -m tools.ci.check`。分步命令见 `docs/protocols/testing.md`。
+- AG-01…AG-08 由 archgate 硬失败执行。AG-09 为警告级。注册表校验与 L0 用例必须通过。
 - 故意违规的样例必须被拒绝；不得为了让检查变绿而削弱规则。
 
 ## 禁止入库
