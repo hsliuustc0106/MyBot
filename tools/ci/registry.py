@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, cast
 
 import yaml
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 CATALOG_RELATIVE = Path("testing/catalog/cases.yaml")
 SCHEMA_RELATIVE = Path("testing/catalog/cases.schema.json")
@@ -80,8 +82,6 @@ def catalog_path(root: Path) -> Path:
 
 
 def load_schema(root: Path) -> dict[str, object]:
-    from jsonschema.exceptions import SchemaError
-
     path = schema_path(root)
     if not path.is_file():
         raise SchemaError(f"缺少注册表 schema：{SCHEMA_RELATIVE.as_posix()}")
@@ -92,8 +92,6 @@ def load_schema(root: Path) -> dict[str, object]:
 
 
 def schema_validator(root: Path) -> Any:
-    from jsonschema import Draft202012Validator
-
     schema = load_schema(root)
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema)

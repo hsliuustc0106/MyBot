@@ -1,3 +1,3 @@
-from ..beta.api import ping
+from beta.api import ping
 
 _ = ping

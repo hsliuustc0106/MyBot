@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from provider_dsh.setup_dsh import main as setup_main
 
 
 def main() -> int:
-    components = Path(__file__).resolve().parents[1]
-    if str(components) not in sys.path:
-        sys.path.insert(0, str(components))
-    from provider_dsh.setup_dsh import main as setup_main
-
     return setup_main()
 
 

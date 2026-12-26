@@ -40,7 +40,10 @@ line-length = 100
 src = ["tools", "testing", "contracts", "components", "mybot"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "TID252", "PLC0415"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
 
 [tool.pytest.ini_options]
 testpaths = ["tools/ci/tests", "tools/archgate/tests", "testing", "components"]

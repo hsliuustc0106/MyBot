@@ -19,7 +19,7 @@ from gateway_local.api import GatewayLocal
 from runtime.api import RuntimeConfig, assemble
 from session_manager.api import SessionManager
 from testing.chat_c1.client import ChatC1Client
-from testing.fakes.harness_fake import ScriptName
+from testing.fakes.harness_fake import FakeHarness, ScriptName
 from testing.fakes.llm_mock import LlmMock
 
 TOKEN = "local-dev-token"
@@ -70,8 +70,6 @@ async def contract_target(
             tmp.cleanup()
         return
     store = ControlStore(root / "control.sqlite")
-    from testing.fakes.harness_fake import FakeHarness
-
     manager = SessionManager(store, FakeHarness(script, reply_text="hello from fake"))
     gateway = GatewayLocal(manager, token=TOKEN)
     url = await gateway.start()

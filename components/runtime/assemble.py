@@ -9,9 +9,10 @@ from typing import Literal
 
 from control_store.api import ControlStore, RecoverResult
 from gateway_local.api import LOOPBACK_HOST, GatewayLocal
-from harness.api import HarnessPort, HarnessUnavailable
+from harness.api import FakeHarness, HarnessPort, HarnessUnavailable
 from host_api.api import HostApi
 from host_mcp.api import HostMcpServer
+from provider_dsh.api import DshHarness, ensure_runtime
 from session_manager.api import SessionManager
 
 HarnessName = Literal["dsh", "fake"]
@@ -106,8 +107,6 @@ def assemble(
 
 def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -> None:
     if harness_name == "dsh":
-        from provider_dsh.api import ensure_runtime
-
         ensure_runtime()
     start = getattr(harness, "start", None)
     if callable(start):
@@ -116,13 +115,9 @@ def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -
 
 def _build_harness(config: RuntimeConfig, host_mcp: HostMcpServer | None) -> HarnessPort:
     if config.harness == "fake":
-        from testing.fakes.harness_fake import FakeHarness
-
         return FakeHarness(config.fake_script, reply_text=config.fake_reply_text)
     if config.dsh_home is None or config.workspace is None or not config.llm_base_url:
         raise HarnessUnavailable("dsh harness requires dsh_home, workspace, and llm_base_url")
-    from provider_dsh.api import DshHarness
-
     mcp_servers_for = None if host_mcp is None else host_mcp.mcp_servers_for
     on_session_end = None if host_mcp is None else host_mcp.revoke_session
     return DshHarness(

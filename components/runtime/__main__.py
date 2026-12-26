@@ -4,16 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import sys
 from pathlib import Path
 
-
-def _ensure_import_path() -> None:
-    root = Path(__file__).resolve().parents[2]
-    components = root / "components"
-    for entry in (str(root), str(components)):
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
+from gateway_local.api import LOOPBACK_HOST
+from runtime.api import RuntimeConfig, assemble
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -50,9 +44,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def run(args: argparse.Namespace) -> None:
-    from gateway_local.api import LOOPBACK_HOST
-    from runtime.api import RuntimeConfig, assemble
-
     if args.host != LOOPBACK_HOST:
         raise SystemExit("gateway_local 只能绑定 127.0.0.1")
     assembled = assemble(
@@ -82,7 +73,6 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    _ensure_import_path()
     args = parse_args(argv)
     try:
         asyncio.run(run(args))

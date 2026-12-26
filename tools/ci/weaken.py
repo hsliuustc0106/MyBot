@@ -228,6 +228,7 @@ def compare_trees(base: Path, head: Path) -> WeakenReport:
     findings.extend(_check_pytest_testpaths(base_root, head_root))
     findings.extend(_check_comment_ban_gate(base_root, head_root))
     findings.extend(_check_md_guard_gate(base_root, head_root))
+    findings.extend(_check_import_guard_gate(base_root, head_root))
     return WeakenReport(
         touched_protected_paths=touched,
         findings=tuple(findings),
@@ -3784,6 +3785,33 @@ def _check_md_guard_gate(base: Path, head: Path) -> list[Finding]:
             Finding(
                 rule="md-guard-unwired",
                 detail="tools/ci/check.py 不再调用 tools.ci.md_guard",
+            )
+        )
+    return findings
+
+
+def _check_import_guard_gate(base: Path, head: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    base_gate = base / "tools" / "ci" / "import_guard.py"
+    head_gate = head / "tools" / "ci" / "import_guard.py"
+    if base_gate.is_file() and not head_gate.is_file():
+        findings.append(
+            Finding(
+                rule="import-guard-removed",
+                detail="删除了 tools/ci/import_guard.py",
+            )
+        )
+    base_check, _base_error = _try_read_text(base / "tools" / "ci" / "check.py")
+    head_check, _head_error = _try_read_text(head / "tools" / "ci" / "check.py")
+    if (
+        base_check is not None
+        and "tools.ci.import_guard" in base_check
+        and (head_check is None or "tools.ci.import_guard" not in head_check)
+    ):
+        findings.append(
+            Finding(
+                rule="import-guard-unwired",
+                detail="tools/ci/check.py 不再调用 tools.ci.import_guard",
             )
         )
     return findings

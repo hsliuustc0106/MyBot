@@ -1,3 +1,3 @@
-from ..beta.internal import SECRET
+from beta.internal import SECRET
 
 _ = SECRET

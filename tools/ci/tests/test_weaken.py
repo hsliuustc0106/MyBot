@@ -2093,6 +2093,61 @@ def test_unwired_md_guard_gate_fails(tmp_path: Path) -> None:
     assert any(finding.rule == "md-guard-unwired" for finding in report.findings)
 
 
+def test_removed_import_guard_gate_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "tools/ci/import_guard.py", "VALUE = 1\n")
+    _write(base, "tools/ci/check.py", "python -m tools.ci.import_guard\n")
+    _write(head, "tools/ci/check.py", "python -m tools.ci.import_guard\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "import-guard-removed" for finding in report.findings)
+
+
+def test_unwired_import_guard_gate_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "tools/ci/import_guard.py", "VALUE = 1\n")
+    _write(head, "tools/ci/import_guard.py", "VALUE = 1\n")
+    _write(base, "tools/ci/check.py", "python -m tools.ci.import_guard\n")
+    _write(head, "tools/ci/check.py", "print('gate removed')\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "import-guard-unwired" for finding in report.findings)
+
+
+def test_removed_ruff_tid252_and_plc0415_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    selected = """
+[tool.ruff.lint]
+select = ["E", "F", "I", "TID252", "PLC0415"]
+
+[tool.pytest.ini_options]
+testpaths = ["tools/ci/tests"]
+addopts = ["-q"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+""".lstrip()
+    dropped = """
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tools/ci/tests"]
+addopts = ["-q"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+""".lstrip()
+    _write(base, "pyproject.toml", selected)
+    _write(head, "pyproject.toml", dropped)
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "ruff-rules" for finding in report.findings)
+    details = " ".join(finding.detail for finding in report.findings)
+    assert "TID252" in details
+    assert "PLC0415" in details
+
+
 def test_toml_list_addopts_quote_differential_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     _write(

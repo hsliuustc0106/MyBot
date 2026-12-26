@@ -14,6 +14,7 @@ import yaml
 
 from tools.archgate.models import RepoContext, Violation
 from tools.archgate.paths import posix_relative
+from tools.contracts.generate import check_generated
 
 _CONTRACTS_DIR = "contracts"
 _MANIFEST_NAMES = ("manifest.yaml", "manifest.yml", "manifest.json")
@@ -126,16 +127,6 @@ def _check_generated_consistency(root: Path) -> list[Violation]:
     generated_dir = root / "contracts" / "generated"
     if not schema_path.is_file() and not generated_dir.exists():
         return []
-    try:
-        from tools.contracts.generate import check_generated
-    except ImportError as exc:
-        return [
-            Violation(
-                rule_id="AG-08",
-                path="tools/contracts/generate.py",
-                message=f"无法加载契约类型生成器: {exc}",
-            )
-        ]
     errors = check_generated(root)
     return [
         Violation(rule_id="AG-08", path="contracts/generated", message=error) for error in errors
