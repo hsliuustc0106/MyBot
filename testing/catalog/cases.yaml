@@ -219,6 +219,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: session-manager-approval
+    path: components/session_manager/tests/test_approval.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: gateway-local-bind-and-health
     path: components/gateway_local/tests/test_bind_and_health.py
     lane: L1
@@ -457,5 +464,37 @@ cases:
     status: active
     participants:
       real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: host-api-clock
+    path: components/host_api/tests/test_clock.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: host-mcp-server
+    path: components/host_mcp/tests/test_server.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-approvals
+    path: components/control_store/tests/test_approvals.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: chat-c1-s6-host-mcp
+    path: testing/chat_c1/tests/test_s6_host_mcp.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: chat-c1-approval-feature
+    path: testing/chat_c1/tests/test_approval_feature.py
+    lane: L1
+    status: active
+    participants:
+      real: []
       fake: ["harness_fake"]
 

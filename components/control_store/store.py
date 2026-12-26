@@ -14,7 +14,11 @@ from pathlib import Path
 from queue import Queue
 from typing import Literal, TypeVar, cast
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+APPROVAL_TERMINAL_STATUSES = frozenset(
+    {"approved", "denied", "cancelled", "timed_out", "unknown", "completed"}
+)
+APPROVAL_PENDING = "pending_approval"
 DRAFT_RETENTION = timedelta(hours=24)
 TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed", "unknown"})
 ACTIVE_STATUSES = frozenset({"accepted", "running"})
@@ -131,6 +135,19 @@ class OperationRecord:
     run_id: str | None
     user_message_id: str | None
     assistant_message_id: str | None
+
+
+@dataclass(frozen=True)
+class ApprovalRecord:
+    invocation_id: str
+    session_id: str
+    tool: str
+    arguments: str
+    status: str
+    result_text: str | None
+    resolve_operation_id: str | None
+    resolve_payload: str | None
+    resolve_result: str | None
 
 
 class _WriteExecutor:
@@ -334,6 +351,109 @@ class ControlStore:
 
         return self._read(_get)
 
+    def insert_approval(
+        self,
+        invocation_id: str,
+        session_id: str,
+        tool: str,
+        arguments: str,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._insert_approval(invocation_id, session_id, tool, arguments)
+        )
+
+    def get_approval(self, invocation_id: str) -> ApprovalRecord | None:
+        return self._read(lambda conn: self._approval(conn, invocation_id))
+
+    def list_pending_approvals(self, session_id: str) -> tuple[ApprovalRecord, ...]:
+        def _list(conn: sqlite3.Connection) -> tuple[ApprovalRecord, ...]:
+            rows = conn.execute(
+                """
+                SELECT invocation_id, session_id, tool, arguments, status, result_text,
+                       resolve_operation_id, resolve_payload, resolve_result
+                FROM approvals
+                WHERE session_id = ? AND status = ?
+                ORDER BY created_at, invocation_id
+                """,
+                (session_id, APPROVAL_PENDING),
+            ).fetchall()
+            return tuple(_approval_from_row(row) for row in rows)
+
+        return self._read(_list)
+
+    def find_approval_by_operation(self, operation_id: str) -> ApprovalRecord | None:
+        def _get(conn: sqlite3.Connection) -> ApprovalRecord | None:
+            row = conn.execute(
+                """
+                SELECT invocation_id, session_id, tool, arguments, status, result_text,
+                       resolve_operation_id, resolve_payload, resolve_result
+                FROM approvals WHERE resolve_operation_id = ?
+                """,
+                (operation_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return _approval_from_row(row)
+
+        return self._read(_get)
+
+    def claim_approval_resolution(
+        self,
+        invocation_id: str,
+        operation_id: str,
+        payload: str,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._claim_approval_resolution(invocation_id, operation_id, payload)
+        )
+
+    def update_approval_resolve_result(
+        self,
+        invocation_id: str,
+        resolve_result: str,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._update_approval_resolve_result(invocation_id, resolve_result)
+        )
+
+    def mark_approval_terminal(
+        self,
+        invocation_id: str,
+        status: str,
+        *,
+        result_text: str | None = None,
+        resolve_operation_id: str | None = None,
+        resolve_payload: str | None = None,
+        resolve_result: str | None = None,
+    ) -> ApprovalRecord:
+        return self._writer.submit(
+            lambda: self._mark_approval_terminal(
+                invocation_id,
+                status,
+                result_text=result_text,
+                resolve_operation_id=resolve_operation_id,
+                resolve_payload=resolve_payload,
+                resolve_result=resolve_result,
+            )
+        )
+
+    def converge_pending_approvals(
+        self,
+        session_id: str | None,
+        status: str,
+    ) -> tuple[str, ...]:
+        return self._writer.submit(lambda: self._converge_pending_approvals(session_id, status))
+
+    def accept_continuation(
+        self,
+        session_id: str,
+        operation_id: str,
+        prompt: str,
+    ) -> AcceptSendResult:
+        return self._writer.submit(
+            lambda: self._accept_continuation(session_id, operation_id, prompt)
+        )
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
         conn.row_factory = sqlite3.Row
@@ -356,7 +476,11 @@ class ControlStore:
             return
         if current < 1:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-            conn.execute("PRAGMA user_version = 1")
+            conn.execute("PRAGMA user_version = 2")
+            return
+        if current < 2:
+            _migrate_to_v2(conn)
+            conn.execute("PRAGMA user_version = 2")
 
     def _accept_send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
         conn = self._write_conn
@@ -615,6 +739,7 @@ class ControlStore:
             operation_id = None if row["operation_id"] is None else str(row["operation_id"])
             self._history_clear(session_id, operation_id)
             resumed.append(session_id)
+        self._converge_pending_approvals(None, "unknown")
         self._purge_expired_drafts()
         return RecoverResult(unknown_run_ids=tuple(unknown_ids), resumed_clears=tuple(resumed))
 
@@ -652,6 +777,7 @@ class ControlStore:
             conn.execute("ROLLBACK")
             raise
 
+        self._converge_pending_approvals(session_id, "cancelled")
         if phase == 0:
             self._clear_phase_1(session_id, operation_id)
             self._maybe_crash(1)
@@ -797,6 +923,266 @@ class ControlStore:
             (session_id, _now()),
         )
 
+    def _insert_approval(
+        self,
+        invocation_id: str,
+        session_id: str,
+        tool: str,
+        arguments: str,
+    ) -> ApprovalRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_session(conn, session_id)
+            now = _now()
+            conn.execute(
+                """
+                INSERT INTO approvals (
+                    invocation_id, session_id, tool, arguments, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (invocation_id, session_id, tool, arguments, APPROVAL_PENDING, now, now),
+            )
+            conn.execute("COMMIT")
+            record = self._approval(conn, invocation_id)
+            assert record is not None
+            return record
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _approval(self, conn: sqlite3.Connection, invocation_id: str) -> ApprovalRecord | None:
+        row = conn.execute(
+            """
+            SELECT invocation_id, session_id, tool, arguments, status, result_text,
+                   resolve_operation_id, resolve_payload, resolve_result
+            FROM approvals WHERE invocation_id = ?
+            """,
+            (invocation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _approval_from_row(row)
+
+    def _claim_approval_resolution(
+        self,
+        invocation_id: str,
+        operation_id: str,
+        payload: str,
+    ) -> ApprovalRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = self._approval(conn, invocation_id)
+            if current is None:
+                raise ControlStoreNotFound("unknown approval")
+            if current.resolve_operation_id is not None:
+                if (
+                    current.resolve_operation_id == operation_id
+                    and current.resolve_payload == payload
+                ):
+                    conn.execute("COMMIT")
+                    return current
+                raise ControlStoreConflict()
+            if current.status != APPROVAL_PENDING:
+                raise ControlStoreError("INVALID", "approval is no longer pending")
+            updated = conn.execute(
+                """
+                UPDATE approvals
+                SET resolve_operation_id = ?, resolve_payload = ?, updated_at = ?
+                WHERE invocation_id = ?
+                  AND status = ?
+                  AND resolve_operation_id IS NULL
+                """,
+                (operation_id, payload, _now(), invocation_id, APPROVAL_PENDING),
+            )
+            if updated.rowcount != 1:
+                raise ControlStoreConflict()
+            conn.execute("COMMIT")
+            claimed = self._approval(conn, invocation_id)
+            assert claimed is not None
+            return claimed
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _update_approval_resolve_result(
+        self,
+        invocation_id: str,
+        resolve_result: str,
+    ) -> ApprovalRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = self._approval(conn, invocation_id)
+            if current is None:
+                raise ControlStoreNotFound("unknown approval")
+            conn.execute(
+                """
+                UPDATE approvals
+                SET resolve_result = ?, updated_at = ?
+                WHERE invocation_id = ?
+                """,
+                (resolve_result, _now(), invocation_id),
+            )
+            conn.execute("COMMIT")
+            updated = self._approval(conn, invocation_id)
+            assert updated is not None
+            return updated
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _mark_approval_terminal(
+        self,
+        invocation_id: str,
+        status: str,
+        *,
+        result_text: str | None,
+        resolve_operation_id: str | None,
+        resolve_payload: str | None,
+        resolve_result: str | None,
+    ) -> ApprovalRecord:
+        if status not in APPROVAL_TERMINAL_STATUSES:
+            raise ControlStoreError("INVALID", "approval terminal status is invalid")
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            current = self._approval(conn, invocation_id)
+            if current is None:
+                raise ControlStoreNotFound("unknown approval")
+            if current.status != APPROVAL_PENDING:
+                conn.execute("COMMIT")
+                return current
+            conn.execute(
+                """
+                UPDATE approvals
+                SET status = ?, result_text = ?, resolve_operation_id = ?,
+                    resolve_payload = ?, resolve_result = ?, updated_at = ?
+                WHERE invocation_id = ? AND status = ?
+                """,
+                (
+                    status,
+                    result_text,
+                    resolve_operation_id,
+                    resolve_payload,
+                    resolve_result,
+                    _now(),
+                    invocation_id,
+                    APPROVAL_PENDING,
+                ),
+            )
+            conn.execute("COMMIT")
+            updated = self._approval(conn, invocation_id)
+            assert updated is not None
+            return updated
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _converge_pending_approvals(self, session_id: str | None, status: str) -> tuple[str, ...]:
+        if status not in APPROVAL_TERMINAL_STATUSES:
+            raise ControlStoreError("INVALID", "approval converge status is invalid")
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if session_id is None:
+                rows = conn.execute(
+                    "SELECT invocation_id FROM approvals WHERE status = ?",
+                    (APPROVAL_PENDING,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT invocation_id FROM approvals
+                    WHERE session_id = ? AND status = ?
+                    """,
+                    (session_id, APPROVAL_PENDING),
+                ).fetchall()
+            ids = tuple(str(row["invocation_id"]) for row in rows)
+            now = _now()
+            for invocation_id in ids:
+                conn.execute(
+                    """
+                    UPDATE approvals
+                    SET status = ?, updated_at = ?
+                    WHERE invocation_id = ? AND status = ?
+                    """,
+                    (status, now, invocation_id, APPROVAL_PENDING),
+                )
+            conn.execute("COMMIT")
+            return ids
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _accept_continuation(
+        self,
+        session_id: str,
+        operation_id: str,
+        prompt: str,
+    ) -> AcceptSendResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is not None:
+                if (
+                    existing.kind != "approval.continuation"
+                    or existing.payload_text != prompt
+                    or existing.session_id != session_id
+                ):
+                    raise ControlStoreConflict()
+                if existing.run_id is None:
+                    raise ControlStoreError("INVALID", "stored continuation is incomplete")
+                conn.execute("COMMIT")
+                return AcceptSendResult(
+                    session_id=existing.session_id,
+                    operation_id=existing.id,
+                    user_message_id=existing.user_message_id or "",
+                    run_id=existing.run_id,
+                    replayed=True,
+                )
+            self._ensure_session(conn, session_id)
+            if self._active_run(conn, session_id) is not None:
+                raise ControlStoreBusy()
+            now = _now()
+            run_id = f"run-{operation_id}"
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, run_id, created_at
+                ) VALUES (?, ?, 'approval.continuation', ?, 'accepted', ?, ?)
+                """,
+                (operation_id, session_id, prompt, run_id, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO runs (
+                    id, session_id, operation_id, status, stop_requested, created_at
+                ) VALUES (?, ?, ?, 'accepted', 0, ?)
+                """,
+                (run_id, session_id, operation_id, now),
+            )
+            self._append_event(
+                conn,
+                session_id,
+                run_id,
+                "approval.continuation",
+                {"operation_id": operation_id},
+            )
+            conn.execute("COMMIT")
+            return AcceptSendResult(
+                session_id=session_id,
+                operation_id=operation_id,
+                user_message_id="",
+                run_id=run_id,
+                replayed=False,
+            )
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
     def _active_run(self, conn: sqlite3.Connection, session_id: str) -> RunRecord | None:
         row = conn.execute(
             """
@@ -865,6 +1251,169 @@ class ControlStore:
         )
 
 
+_SCHEMA_V1 = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    clear_phase INTEGER NOT NULL DEFAULT 0 CHECK (clear_phase BETWEEN 0 AND 3),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operations (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    kind TEXT NOT NULL CHECK (kind IN ('message.send', 'history.clear', 'reply.stop')),
+    payload_text TEXT,
+    status TEXT NOT NULL CHECK (
+        status IN ('accepted', 'running', 'completed', 'cancelled', 'failed', 'unknown')
+    ),
+    run_id TEXT,
+    user_message_id TEXT,
+    assistant_message_id TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    run_id TEXT,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    status TEXT NOT NULL,
+    text TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    visible INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
+    created_at TEXT NOT NULL,
+    CHECK (
+        (role = 'user' AND status = 'delivered' AND text IS NOT NULL)
+        OR (role = 'assistant' AND status = 'completed' AND text IS NOT NULL)
+        OR (
+            role = 'assistant'
+            AND status IN ('cancelled', 'unknown')
+            AND text IS NULL
+        )
+        OR (
+            role = 'assistant'
+            AND status = 'failed'
+            AND text IS NULL
+            AND error_code IS NOT NULL
+            AND error_message IS NOT NULL
+        )
+    )
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(id),
+    status TEXT NOT NULL CHECK (
+        status IN ('accepted', 'running', 'completed', 'cancelled', 'failed', 'unknown')
+    ),
+    stop_requested INTEGER NOT NULL DEFAULT 0 CHECK (stop_requested IN (0, 1)),
+    created_at TEXT NOT NULL,
+    terminal_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS run_drafts (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    draft_text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    run_id TEXT,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tombstones (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    operation_id TEXT,
+    phase INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 3),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS harness_bindings (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    binding_id TEXT,
+    durable INTEGER NOT NULL DEFAULT 1 CHECK (durable IN (0, 1)),
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_session_status ON runs(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_messages_session_visible ON messages(session_id, visible);
+"""
+
+
+def _migrate_to_v2(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript(
+        """
+        CREATE TABLE operations_v2 (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            kind TEXT NOT NULL CHECK (
+                kind IN (
+                    'message.send',
+                    'history.clear',
+                    'reply.stop',
+                    'approval.continuation'
+                )
+            ),
+            payload_text TEXT,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'accepted', 'running', 'completed', 'cancelled', 'failed', 'unknown'
+                )
+            ),
+            run_id TEXT,
+            user_message_id TEXT,
+            assistant_message_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO operations_v2 SELECT * FROM operations;
+        DROP TABLE operations;
+        ALTER TABLE operations_v2 RENAME TO operations;
+        CREATE TABLE IF NOT EXISTS approvals (
+            invocation_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            tool TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'pending_approval',
+                    'approved',
+                    'denied',
+                    'cancelled',
+                    'timed_out',
+                    'unknown',
+                    'completed'
+                )
+            ),
+            result_text TEXT,
+            resolve_operation_id TEXT UNIQUE,
+            resolve_payload TEXT,
+            resolve_result TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_approvals_session_status
+            ON approvals(session_id, status);
+        """
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def apply_migrations_for_test(path: Path, target_version: int) -> None:
     """Open a database and migrate up to ``target_version`` without going backwards."""
     conn = sqlite3.connect(path, isolation_level=None)
@@ -874,8 +1423,12 @@ def apply_migrations_for_test(path: Path, target_version: int) -> None:
         if target_version < current:
             raise ControlStoreError("INVALID", "migrations are forward-only")
         if current < 1 <= target_version:
-            conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            conn.executescript(_SCHEMA_V1)
             conn.execute("PRAGMA user_version = 1")
+            current = 1
+        if current < 2 <= target_version:
+            _migrate_to_v2(conn)
+            conn.execute("PRAGMA user_version = 2")
     finally:
         conn.close()
 
@@ -893,6 +1446,22 @@ def _message_from_row(row: sqlite3.Row) -> MessageRecord:
         text=None if row["text"] is None else str(row["text"]),
         error_code=None if row["error_code"] is None else str(row["error_code"]),
         error_message=None if row["error_message"] is None else str(row["error_message"]),
+    )
+
+
+def _approval_from_row(row: sqlite3.Row) -> ApprovalRecord:
+    return ApprovalRecord(
+        invocation_id=str(row["invocation_id"]),
+        session_id=str(row["session_id"]),
+        tool=str(row["tool"]),
+        arguments=str(row["arguments"]),
+        status=str(row["status"]),
+        result_text=None if row["result_text"] is None else str(row["result_text"]),
+        resolve_operation_id=(
+            None if row["resolve_operation_id"] is None else str(row["resolve_operation_id"])
+        ),
+        resolve_payload=None if row["resolve_payload"] is None else str(row["resolve_payload"]),
+        resolve_result=None if row["resolve_result"] is None else str(row["resolve_result"]),
     )
 
 

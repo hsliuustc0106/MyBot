@@ -9,7 +9,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id),
-    kind TEXT NOT NULL CHECK (kind IN ('message.send', 'history.clear', 'reply.stop')),
+    kind TEXT NOT NULL CHECK (
+        kind IN ('message.send', 'history.clear', 'reply.stop', 'approval.continuation')
+    ),
     payload_text TEXT,
     status TEXT NOT NULL CHECK (
         status IN ('accepted', 'running', 'completed', 'cancelled', 'failed', 'unknown')
@@ -94,5 +96,30 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS approvals (
+    invocation_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    tool TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN (
+            'pending_approval',
+            'approved',
+            'denied',
+            'cancelled',
+            'timed_out',
+            'unknown',
+            'completed'
+        )
+    ),
+    result_text TEXT,
+    resolve_operation_id TEXT UNIQUE,
+    resolve_payload TEXT,
+    resolve_result TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_session_status ON runs(session_id, status);
 CREATE INDEX IF NOT EXISTS idx_messages_session_visible ON messages(session_id, visible);
+CREATE INDEX IF NOT EXISTS idx_approvals_session_status ON approvals(session_id, status);

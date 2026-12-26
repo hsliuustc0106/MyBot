@@ -77,17 +77,29 @@ class AcpClient:
             },
         )
 
-    def new_session(self, cwd: Path) -> str:
-        result = self.request("session/new", {"cwd": str(cwd), "mcpServers": []})
+    def new_session(self, cwd: Path, mcp_servers: list[JsonDict] | None = None) -> str:
+        result = self.request(
+            "session/new",
+            {"cwd": str(cwd), "mcpServers": [] if mcp_servers is None else mcp_servers},
+        )
         session_id = result.get("sessionId")
         if not isinstance(session_id, str) or session_id == "":
             raise HarnessUnavailable("dsh session create failed")
         return session_id
 
-    def resume_session(self, session_id: str, cwd: Path) -> None:
+    def resume_session(
+        self,
+        session_id: str,
+        cwd: Path,
+        mcp_servers: list[JsonDict] | None = None,
+    ) -> None:
         self.request(
             "session/resume",
-            {"sessionId": session_id, "cwd": str(cwd), "mcpServers": []},
+            {
+                "sessionId": session_id,
+                "cwd": str(cwd),
+                "mcpServers": [] if mcp_servers is None else mcp_servers,
+            },
         )
 
     def close_session(self, session_id: str) -> None:

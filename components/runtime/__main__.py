@@ -44,6 +44,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--llm-base-url")
     parser.add_argument("--api-key", default="dummy-dsh-key")
     parser.add_argument("--static-dir", type=Path)
+    parser.add_argument("--test-tools", action="store_true")
+    parser.add_argument("--disable-host-mcp", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -67,6 +69,8 @@ async def run(args: argparse.Namespace) -> None:
             llm_base_url=args.llm_base_url,
             api_key=args.api_key,
             static_dir=args.static_dir,
+            test_tools=args.test_tools,
+            enable_host_mcp=not args.disable_host_mcp,
         )
     )
     url = await assembled.start()

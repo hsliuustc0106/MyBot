@@ -172,7 +172,7 @@ class ChatC1Client:
                 continue
             if name == "reply.terminal":
                 return result, deltas, event
-            if name in {"run.started", "state.changed"}:
+            if name in {"run.started", "state.changed", "approval.requested"}:
                 continue
             raise ProtocolError(f"未预期的事件 {name!r}")
 

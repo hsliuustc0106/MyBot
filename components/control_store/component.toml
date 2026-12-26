@@ -17,6 +17,7 @@ sole_writer = [
     "events",
     "tombstones",
     "harness_bindings",
+    "approvals",
 ]
 
 [dependencies]

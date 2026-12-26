@@ -1,0 +1,17 @@
+name = "host_api"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "Host 工具的公开实现，包括 current_datetime 与仅测试配置启用的工具。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = ["pytest"]
+
+[tests]
+roots = ["tests"]

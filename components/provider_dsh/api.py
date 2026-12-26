@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from harness.api import (
@@ -19,9 +19,9 @@ from harness.api import (
     TurnFailed,
     TurnInterrupted,
 )
-from provider_dsh.acp import AcpClient, JsonDict
+from provider_dsh.acp import AcpClient
 from provider_dsh.home import delete_closed_session, find_session_dir, prepare_dsh_home
-from provider_dsh.jsonutil import as_json_dict
+from provider_dsh.jsonutil import JsonDict, as_json_dict
 from provider_dsh.profile import write_profile_patch
 from provider_dsh.setup_dsh import ensure_runtime, resolve_node
 from provider_dsh.verify import require_patched_runtime
@@ -43,11 +43,15 @@ class DshHarness:
         workspace: Path,
         llm_base_url: str,
         api_key: str = "dummy-dsh-key",
+        mcp_servers_for: Callable[[str], list[JsonDict]] | None = None,
+        on_session_end: Callable[[str], None] | None = None,
     ) -> None:
         self.dsh_home = dsh_home
         self.workspace = workspace
         self.llm_base_url = llm_base_url
         self.api_key = api_key
+        self._mcp_servers_for = mcp_servers_for
+        self._on_session_end = on_session_end
         self._client: AcpClient | None = None
         self._bindings: dict[str, str] = {}
         self._cwds: dict[str, Path] = {}
@@ -114,7 +118,7 @@ class DshHarness:
 
     def open_session(self, session_id: str) -> str:
         client = self._require_client()
-        binding_id = client.new_session(self.workspace)
+        binding_id = client.new_session(self.workspace, self._mcp_servers(session_id))
         self._bindings[session_id] = binding_id
         self._cwds[session_id] = self.workspace
         self._closed.discard(session_id)
@@ -124,7 +128,7 @@ class DshHarness:
     def resume_session(self, session_id: str, binding_id: str) -> None:
         client = self._require_client()
         cwd = self._cwds.get(session_id, self.workspace)
-        client.resume_session(binding_id, cwd)
+        client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
         self._bindings[session_id] = binding_id
         self._cwds[session_id] = cwd
         self._closed.discard(session_id)
@@ -137,6 +141,8 @@ class DshHarness:
         client = self._require_client()
         client.close_session(binding_id)
         self._closed.add(session_id)
+        if self._on_session_end is not None:
+            self._on_session_end(session_id)
 
     def list_bindings(self) -> list[str]:
         return self._require_client().list_sessions()
@@ -150,6 +156,8 @@ class DshHarness:
         delete_closed_session(self.dsh_home, binding_id)
         self._bindings.pop(session_id, None)
         self._durable.pop(session_id, None)
+        if self._on_session_end is not None:
+            self._on_session_end(session_id)
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         binding_id = self._bindings.get(session_id)
@@ -281,6 +289,11 @@ class DshHarness:
         self._disconnected.set()
         self._update_event.set()
         self._prompt_done.set()
+
+    def _mcp_servers(self, session_id: str) -> list[JsonDict] | None:
+        if self._mcp_servers_for is None:
+            return None
+        return self._mcp_servers_for(session_id)
 
     def _require_client(self) -> AcpClient:
         if self._client is None:

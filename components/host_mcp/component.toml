@@ -1,0 +1,17 @@
+name = "host_mcp"
+kind = "service"
+language = "python"
+owner = "mybot"
+summary = "本机 Streamable HTTP MCP 服务器，是模型工具的唯一授权点。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = ["control_store", "host_api", "pytest"]
+
+[tests]
+roots = ["tests"]

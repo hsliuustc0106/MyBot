@@ -249,7 +249,7 @@ export interface HistoryClearRequest {
   params: HistoryClearParams;
 }
 
-export type Request = SessionOpenRequest | MessageListRequest | MessageSendRequest | ReplyStopRequest | OperationGetRequest | StateSyncRequest | HistoryClearRequest;
+export type Request = SessionOpenRequest | MessageListRequest | MessageSendRequest | ReplyStopRequest | OperationGetRequest | StateSyncRequest | HistoryClearRequest | ApprovalListRequest | ApprovalResolveRequest;
 
 export interface SuccessResponse {
   id: RequestId;
@@ -281,7 +281,67 @@ export interface StateChangedEvent {
   params: StateChangedParams;
 }
 
-export type Event = RunStartedEvent | MessageDeltaEvent | ReplyTerminalEvent | StateChangedEvent;
+export type Event = RunStartedEvent | MessageDeltaEvent | ReplyTerminalEvent | StateChangedEvent | ApprovalRequestedEvent;
 
-export type MethodName = "session.open" | "message.list" | "message.send" | "reply.stop" | "operation.get" | "state.sync" | "history.clear";
-export type EventName = "run.started" | "message.delta" | "reply.terminal" | "state.changed";
+export type InvocationId = NonEmptyString;
+
+export type ApprovalDecision = "approve" | "deny";
+
+export interface ApprovalListParams {
+  session_id: SessionId;
+}
+
+export interface PendingApproval {
+  session_id: SessionId;
+  invocation_id: InvocationId;
+  tool: NonEmptyString;
+  arguments: Record<string, unknown>;
+}
+
+export interface ApprovalListResult {
+  session_id: SessionId;
+  approvals: Array<PendingApproval>;
+}
+
+export interface ApprovalResolveParams {
+  session_id: SessionId;
+  invocation_id: InvocationId;
+  decision: ApprovalDecision;
+  operation_id: OperationId;
+}
+
+export interface ApprovalResolveResult {
+  session_id: SessionId;
+  invocation_id: InvocationId;
+  decision: ApprovalDecision;
+  status: NonEmptyString;
+  result_text: string;
+  run_id?: RunId;
+}
+
+export interface ApprovalRequestedParams {
+  session_id: SessionId;
+  invocation_id: InvocationId;
+  tool: NonEmptyString;
+  arguments: Record<string, unknown>;
+}
+
+export interface ApprovalListRequest {
+  id: RequestId;
+  method: "approval.list";
+  params: ApprovalListParams;
+}
+
+export interface ApprovalResolveRequest {
+  id: RequestId;
+  method: "approval.resolve";
+  params: ApprovalResolveParams;
+}
+
+export interface ApprovalRequestedEvent {
+  event: "approval.requested";
+  params: ApprovalRequestedParams;
+}
+
+export type MethodName = "session.open" | "message.list" | "message.send" | "reply.stop" | "operation.get" | "state.sync" | "history.clear" | "approval.list" | "approval.resolve";
+export type EventName = "run.started" | "message.delta" | "reply.terminal" | "state.changed" | "approval.requested";
