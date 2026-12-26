@@ -1,0 +1,17 @@
+name = "provider_dsh"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "HarnessPort 的 DSH 实现：ACP 客户端、固定版本补丁校验、DSH_HOME 与工具面锁定。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = ["dsh_home"]
+
+[dependencies]
+allowed = ["harness", "pytest", "testing"]
+
+[tests]
+roots = ["tests"]
