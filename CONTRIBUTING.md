@@ -43,7 +43,7 @@ uv run python -m tools.ci.lane validate
 
 评审关注：是否越出切片范围、是否削弱门禁、是否引入密钥或日志、文档是否与决策一致。触及门禁的 PR，评审必须按 AG-09 清单逐项核对；QA 必须用 `main` 上的测试检查 PR。门禁失败必须先修复，不能靠跳过检查合并。
 
-防篡改细节见 ADR-0007。`repo-guard` 由 `pull_request_target` 触发，`trusted/` 检出当前 `main`（`base.ref`）上的闸门脚本，权限只读且无密钥，并关闭缓存。同仓 PR 检出 head 时不保留凭据。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前用于核对仓库结构。削弱检测收集 PR 树的 pytest node id 时会 import PR 的 `conftest.py` 与测试模块，因此会执行 PR 代码。fork PR 不检出、不执行 fork 代码，检查失败关闭，交所有者处理。加强门禁的变更可按三项条件自动合并；被判定为削弱的变更不自动合并，交所有者处理。
+防篡改细节见 ADR-0007。`repo-guard` 由 `pull_request_target` 触发，`trusted/` 检出当前 `main`（`base.ref`）上的闸门脚本，权限只读且无密钥，并关闭缓存。同仓 PR 检出 head 时不保留凭据。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前用于核对仓库结构。削弱检测收集测试 node id 时只做静态 AST 解析，不执行 PR 的 `conftest.py` 或测试模块。fork PR 不检出、不执行 fork 代码，检查失败关闭，交所有者处理。加强门禁的变更可按三项条件自动合并；被判定为削弱的变更不自动合并，交所有者处理。
 
 ## 分支保护与仓库设置
 

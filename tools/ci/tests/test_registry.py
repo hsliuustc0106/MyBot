@@ -42,7 +42,7 @@ def test_schema_requires_documented_fields() -> None:
 
 
 def test_repo_registry_is_valid() -> None:
-    result = validate_registry(REPO_ROOT, today=TODAY)
+    result = validate_registry(REPO_ROOT)
     assert result.errors == ()
     assert result.ok
     assert result.registry is not None
@@ -281,6 +281,45 @@ def test_missing_catalog_fails(tmp_path: Path) -> None:
     result = validate_registry(root, today=TODAY)
     assert not result.ok
     assert any("缺少用例注册表" in error for error in result.errors)
+
+
+def test_whitespace_only_real_participant_fails(tmp_path: Path) -> None:
+    catalog = """\
+schema_version: 1
+cases:
+  - id: l2-blank-real
+    path: tools/ci/tests/test_ok.py
+    lane: L2
+    status: active
+    participants:
+      real: ["   "]
+"""
+    root = _mini_repo(tmp_path, catalog)
+    result = validate_registry(root, today=TODAY)
+    assert not result.ok
+    joined = "\n".join(result.errors)
+    assert "participants.real" in joined or "空白" in joined or "\\S" in joined
+
+
+def test_malformed_component_toml_fails(tmp_path: Path) -> None:
+    root = _mini_repo(tmp_path, _VALID_CASE)
+    component = root / "components" / "demo"
+    component.mkdir(parents=True)
+    (component / "component.toml").write_text("[[[not toml", encoding="utf-8")
+    result = validate_registry(root, today=TODAY)
+    assert not result.ok
+    assert any("component.toml" in error and "无法解析" in error for error in result.errors)
+
+
+def test_symlink_escaping_repo_root_fails(tmp_path: Path) -> None:
+    root = _mini_repo(tmp_path, _VALID_CASE)
+    outside = tmp_path / "outside_test.py"
+    outside.write_text("def test_outside() -> None:\n    assert True\n", encoding="utf-8")
+    link = root / "tools" / "ci" / "tests" / "test_escape.py"
+    link.symlink_to(outside)
+    result = validate_registry(root, today=TODAY)
+    assert not result.ok
+    assert any("逃出仓库根" in error for error in result.errors)
 
 
 def _mini_repo(tmp_path: Path, catalog: str, *, write_test: bool = True) -> Path:

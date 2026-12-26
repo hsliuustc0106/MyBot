@@ -94,10 +94,13 @@ def _format_case(case: Case) -> str:
 
 def _run_lane(root: Path, cases: tuple[Case, ...], lane: str) -> int:
     selected = tuple(case for case in cases if case.lane == lane and case.status == "active")
+    unsupported = tuple(case for case in selected if not case.path.endswith(".py"))
+    if unsupported:
+        print(f"lane: {lane} 含有不受支持的用例运行器，失败关闭", file=sys.stderr, flush=True)
+        for case in unsupported:
+            print(f"- {case.id}: {case.path}", file=sys.stderr, flush=True)
+        return 1
     python_cases = tuple(case for case in selected if case.path.endswith(".py"))
-    skipped = tuple(case for case in selected if not case.path.endswith(".py"))
-    for case in skipped:
-        print(f"lane: 跳过非 Python 用例 {case.id} ({case.path})", flush=True)
     if not python_cases:
         print(f"lane: {lane} 没有可运行的 active Python 用例", flush=True)
         return 0

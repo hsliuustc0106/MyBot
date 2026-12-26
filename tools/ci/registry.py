@@ -129,12 +129,15 @@ def validate_registry(root: Path, *, today: dt.date | None = None) -> Validation
     errors.extend(schema_errors)
 
     registry = _to_registry(raw) if not schema_errors else None
-    semantic_errors = _semantic_errors(
-        resolved,
-        raw,
-        registry,
-        today=today or dt.datetime.now(dt.UTC).date(),
-    )
+    try:
+        semantic_errors = _semantic_errors(
+            resolved,
+            raw,
+            registry,
+            today=today or dt.datetime.now(dt.UTC).date(),
+        )
+    except ValueError as exc:
+        return ValidationResult(None, (str(exc),))
     errors.extend(semantic_errors)
     if errors:
         return ValidationResult(None, tuple(errors))
@@ -143,31 +146,15 @@ def validate_registry(root: Path, *, today: dt.date | None = None) -> Validation
 
 
 def registered_case_roots(root: Path) -> tuple[Path, ...]:
-    resolved = root.resolve()
-    roots: list[Path] = []
-    for relative in REPO_CASE_ROOTS:
-        candidate = (resolved / relative).resolve()
-        if candidate.is_dir():
-            roots.append(candidate)
-    roots.extend(_component_case_roots(resolved))
-    unique: list[Path] = []
-    seen: set[Path] = set()
-    for item in roots:
-        if item not in seen:
-            unique.append(item)
-            seen.add(item)
-    return tuple(unique)
+    roots, _errors = _registered_case_roots(root)
+    return roots
 
 
 def discover_case_files(root: Path) -> tuple[str, ...]:
-    resolved = root.resolve()
-    found: list[str] = []
-    for case_root in registered_case_roots(resolved):
-        for path in _iter_files(case_root):
-            if is_case_file(path):
-                found.append(_posix_relative(resolved, path))
-    found.sort()
-    return tuple(found)
+    found, errors = _discover_case_files(root)
+    if errors:
+        raise ValueError(errors[0])
+    return found
 
 
 def is_case_file(path: Path) -> bool:
@@ -328,7 +315,7 @@ def _semantic_errors(
     seen_ids: dict[str, int] = {}
     seen_paths: dict[str, int] = {}
     registered_paths: set[str] = set()
-    case_roots = registered_case_roots(root)
+    case_roots, _root_errors = _registered_case_roots(root)
 
     for index, item in enumerate(cast(list[object], raw_cases)):
         prefix = f"cases[{index}]"
@@ -376,8 +363,9 @@ def _semantic_errors(
         errors.extend(_participant_errors(prefix, lane, data.get("participants")))
         errors.extend(_quarantine_errors(prefix, status, data, today=today))
 
-    disk_files = set(discover_case_files(root))
-    for relative in sorted(disk_files - registered_paths):
+    disk_files, discover_errors = _discover_case_files(root)
+    errors.extend(discover_errors)
+    for relative in sorted(set(disk_files) - registered_paths):
         errors.append(f"未注册的用例文件：{relative}")
     if registry is None and not errors:
         errors.append("注册表无法解析为内部模型")
@@ -414,8 +402,19 @@ def _participant_errors(prefix: str, lane: object, participants: object) -> list
     if not isinstance(real, list):
         errors.append(f"{prefix}: participants.real 必须是数组")
         return errors
-    if lane in {"L2", "L3"} and len(cast(list[object], real)) == 0:
+    typed_real = cast(list[object], real)
+    if lane in {"L2", "L3"} and len(typed_real) == 0:
         errors.append(f"{prefix}: L2/L3 的 participants.real 必须非空")
+    for item in typed_real:
+        if isinstance(item, str) and item.strip() == "":
+            errors.append(f"{prefix}: participants.real 不得包含空白字符串")
+            break
+    fake = typed.get("fake")
+    if isinstance(fake, list):
+        for item in cast(list[object], fake):
+            if isinstance(item, str) and item.strip() == "":
+                errors.append(f"{prefix}: participants.fake 不得包含空白字符串")
+                break
     return errors
 
 
@@ -463,41 +462,100 @@ def _parse_iso_date(value: str) -> dt.date | None:
     return parsed
 
 
-def _component_case_roots(root: Path) -> tuple[Path, ...]:
+def _registered_case_roots(root: Path) -> tuple[tuple[Path, ...], tuple[str, ...]]:
+    resolved = root.resolve()
+    roots: list[Path] = []
+    for relative in REPO_CASE_ROOTS:
+        candidate = (resolved / relative).resolve()
+        relative_root = _posix_relative(resolved, candidate)
+        if relative_root is None:
+            return (), (f"测试根路径逃出仓库根：{relative}",)
+        if candidate.is_dir():
+            roots.append(candidate)
+    component_roots, component_errors = _component_case_roots(resolved)
+    roots.extend(component_roots)
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for item in roots:
+        if item not in seen:
+            unique.append(item)
+            seen.add(item)
+    return tuple(unique), component_errors
+
+
+def _discover_case_files(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    resolved = root.resolve()
+    found: list[str] = []
+    errors: list[str] = []
+    case_roots, root_errors = _registered_case_roots(resolved)
+    errors.extend(root_errors)
+    for case_root in case_roots:
+        for path in _iter_files(case_root):
+            if not is_case_file(path):
+                continue
+            relative = _posix_relative(resolved, path)
+            if relative is None:
+                shown = _display_path(resolved, path)
+                errors.append(f"用例文件符号链接逃出仓库根：{shown}")
+                continue
+            found.append(relative)
+    found.sort()
+    return tuple(found), tuple(errors)
+
+
+def _component_case_roots(root: Path) -> tuple[tuple[Path, ...], tuple[str, ...]]:
     components = root / "components"
     if not components.is_dir():
-        return ()
+        return (), ()
     roots: list[Path] = []
+    errors: list[str] = []
     for child in sorted(components.iterdir()):
         if not child.is_dir():
             continue
         manifest = child / "component.toml"
+        relative_manifest = _display_path(root, manifest)
         if not manifest.is_file():
+            errors.append(f"缺少 component.toml：{relative_manifest}")
             continue
         try:
             loaded = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+        except OSError as exc:
+            errors.append(f"无法读取 {relative_manifest}：{exc}")
+            continue
+        except UnicodeDecodeError:
+            errors.append(f"{relative_manifest} 不是 UTF-8")
+            continue
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{relative_manifest} 无法解析：{exc}")
             continue
         tests = loaded.get("tests")
         if not isinstance(tests, dict):
+            errors.append(f"{relative_manifest} 缺少 tests.roots")
             continue
         declared = cast(dict[str, object], tests).get("roots")
         if not isinstance(declared, list):
+            errors.append(f"{relative_manifest} 的 tests.roots 必须是数组")
             continue
         for item in cast(list[object], declared):
             if not isinstance(item, str) or item == "":
+                errors.append(f"{relative_manifest} 的 tests.roots 含有无效路径")
                 continue
             candidate = Path(item)
             if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
+                errors.append(f"{relative_manifest} 的 tests.roots 路径无效：{item!r}")
                 continue
             resolved = (child / candidate).resolve()
             try:
                 resolved.relative_to(child.resolve())
             except ValueError:
+                errors.append(f"{relative_manifest} 的 tests.roots 超出组件目录：{item!r}")
+                continue
+            if _posix_relative(root, resolved) is None:
+                errors.append(f"{relative_manifest} 的 tests.roots 逃出仓库根：{item!r}")
                 continue
             if resolved.is_dir():
                 roots.append(resolved)
-    return tuple(roots)
+    return tuple(roots), tuple(errors)
 
 
 def _iter_files(root: Path) -> tuple[Path, ...]:
@@ -512,8 +570,21 @@ def _iter_files(root: Path) -> tuple[Path, ...]:
     return tuple(files)
 
 
-def _posix_relative(root: Path, path: Path) -> str:
-    return path.resolve().relative_to(root.resolve()).as_posix()
+def _posix_relative(root: Path, path: Path) -> str | None:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _display_path(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        relative = _posix_relative(root, path)
+        if relative is not None:
+            return relative
+        return path.as_posix()
 
 
 def _is_under_any(path: Path, parents: tuple[Path, ...]) -> bool:

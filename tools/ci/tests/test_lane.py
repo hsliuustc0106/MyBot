@@ -132,3 +132,35 @@ cases:
 def test_lane_missing_root_fails() -> None:
     missing = REPO_ROOT / "does-not-exist-lane-root"
     assert main(["--root", str(missing), "validate"]) == 1
+
+
+def test_lane_unsupported_runner_fails_closed(tmp_path: Path, capsys: CaptureFixture[str]) -> None:
+    root = tmp_path / "repo"
+    catalog_dir = root / "testing" / "catalog"
+    tests_dir = root / "tools" / "ci" / "tests"
+    catalog_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+    schema_src = REPO_ROOT / "testing" / "catalog" / "cases.schema.json"
+    (catalog_dir / "cases.schema.json").write_text(
+        schema_src.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (catalog_dir / "cases.yaml").write_text(
+        """\
+schema_version: 1
+cases:
+  - id: mini-ts
+    path: tools/ci/tests/widget.test.ts
+    lane: L0
+    status: active
+    participants:
+      real: []
+""",
+        encoding="utf-8",
+    )
+    (tests_dir / "widget.test.ts").write_text("export {};\n", encoding="utf-8")
+    code = main(["--root", str(root), "run", "--lane", "L0"])
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "不受支持的用例运行器" in captured.err
+    assert "widget.test.ts" in captured.err
