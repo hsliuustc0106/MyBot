@@ -27,6 +27,21 @@ from provider_dsh.paths import (
 
 _NODE_VERSION = "24.22.3"
 _NODE_DIST_ROOT = f"https://nodejs.org/dist/v{_NODE_VERSION}"
+# Digests from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt
+_NODE_SHA256: dict[str, str] = {
+    "node-v24.22.3-darwin-arm64.tar.gz": (
+        "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd"
+    ),
+    "node-v24.22.3-darwin-x64.tar.gz": (
+        "977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7"
+    ),
+    "node-v24.22.3-linux-x64.tar.xz": (
+        "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
+    ),
+    "node-v24.22.3-linux-arm64.tar.xz": (
+        "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
+    ),
+}
 _NODE_PLATFORMS: dict[tuple[str, str], str] = {
     ("darwin", "arm64"): "darwin-arm64",
     ("darwin", "aarch64"): "darwin-arm64",
@@ -50,6 +65,23 @@ def node_platform_id(system: str, machine: str) -> str:
 def node_archive_name(platform_id: str) -> str:
     suffix = "tar.gz" if platform_id.startswith("darwin-") else "tar.xz"
     return f"node-v{_NODE_VERSION}-{platform_id}.{suffix}"
+
+
+def pinned_node_sha256() -> dict[str, str]:
+    return dict(_NODE_SHA256)
+
+
+def _verify_node_archive(archive: Path, archive_name: str) -> None:
+    expected = _NODE_SHA256.get(archive_name)
+    if expected is None:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError(f"no pinned SHA-256 for Node archive {archive_name}")
+    actual = sha256_file(archive)
+    if actual != expected:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Node archive SHA-256 mismatch for {archive_name}: expected {expected}, got {actual}"
+        )
 
 
 def sha256_file(path: Path) -> str:
@@ -150,7 +182,7 @@ def node_version(node: str) -> tuple[int, int, int] | None:
     return _parse_version(completed.stdout)
 
 
-def _download_node(cache_dir: Path) -> Path:
+def download_node(cache_dir: Path) -> Path:
     platform_id = node_platform_id(platform.system(), platform.machine())
     archive_name = node_archive_name(platform_id)
     extracted_dir = f"node-v{_NODE_VERSION}-{platform_id}"
@@ -161,6 +193,7 @@ def _download_node(cache_dir: Path) -> Path:
     archive = cache_dir / archive_name
     if not archive.is_file():
         urllib.request.urlretrieve(f"{_NODE_DIST_ROOT}/{archive_name}", archive)
+    _verify_node_archive(archive, archive_name)
     mode = "r:gz" if archive_name.endswith(".tar.gz") else "r:xz"
     with tarfile.open(archive, mode) as tar:
         tar.extractall(cache_dir, filter="data")
@@ -183,7 +216,7 @@ def resolve_node() -> Path:
         version = node_version(str(candidate))
         if version is not None and version >= MIN_NODE_VERSION:
             return candidate
-    return _download_node(RUNTIME_DIR / ".cache")
+    return download_node(RUNTIME_DIR / ".cache")
 
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:

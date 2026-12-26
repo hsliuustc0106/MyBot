@@ -45,3 +45,55 @@ jobs:
 
       - name: Lane validate
         run: uv run python -m tools.ci.lane validate
+
+  fast-checks:
+    name: fast-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync
+        run: uv sync --frozen --group dev
+
+      - name: Ruff
+        run: uv run ruff check
+
+      - name: Ruff format
+        run: uv run ruff format --check
+
+      - name: Lane validate
+        run: uv run python -m tools.ci.lane validate
+
+      - name: Archgate
+        run: uv run python -m tools.archgate
+
+      - name: Pyright
+        run: uv run pyright
+
+  pytest-l2:
+    name: pytest-l2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync
+        run: uv sync --frozen --group dev
+
+      - name: Pytest L2
+        run: uv run python -m tools.ci.lane run --lane L2

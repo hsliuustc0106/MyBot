@@ -12,8 +12,8 @@ from provider_dsh.api import DshHarness
 from provider_dsh.setup_dsh import ensure_runtime
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _patched_runtime() -> None:
+@pytest.fixture(scope="session")
+def patched_runtime() -> None:
     ensure_runtime()
 
 
@@ -28,7 +28,7 @@ def llm_mock() -> Iterator[LlmMock]:
 
 
 @pytest.fixture
-def harness(tmp_path: Path, llm_mock: LlmMock) -> Iterator[DshHarness]:
+def harness(tmp_path: Path, llm_mock: LlmMock, patched_runtime: None) -> Iterator[DshHarness]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     runtime = DshHarness(
