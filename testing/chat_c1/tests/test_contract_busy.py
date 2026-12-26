@@ -10,7 +10,7 @@ from testing.chat_c1.errors import RpcError
 
 def test_contract_busy() -> None:
     async def body() -> None:
-        async with contract_target() as (url, _server):
+        async with contract_target("stall") as (url, _server):
             client = await opened_client(url)
             try:
                 await client.request(

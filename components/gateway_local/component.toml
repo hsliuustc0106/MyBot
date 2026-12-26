@@ -1,0 +1,25 @@
+name = "gateway_local"
+kind = "service"
+language = "python"
+owner = "mybot"
+summary = "本机 CHAT-C1 WebSocket 与 HTTP 入口，仅绑定 127.0.0.1。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = [
+    "session_manager",
+    "control_store",
+    "harness",
+    "websockets",
+    "pytest",
+    "contracts",
+    "testing",
+]
+
+[tests]
+roots = ["tests"]

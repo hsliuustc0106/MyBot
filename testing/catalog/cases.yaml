@@ -71,83 +71,59 @@ cases:
   - id: chat-c1-send
     path: testing/chat_c1/tests/test_contract_send.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-idempotent-resend
     path: testing/chat_c1/tests/test_contract_idempotent_resend.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-conflict
     path: testing/chat_c1/tests/test_contract_conflict.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-stop
     path: testing/chat_c1/tests/test_contract_stop.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-reconnect
     path: testing/chat_c1/tests/test_contract_reconnect.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-unknown
     path: testing/chat_c1/tests/test_contract_unknown.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-busy
     path: testing/chat_c1/tests/test_contract_busy.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: chat-c1-history-clear
     path: testing/chat_c1/tests/test_contract_history_clear.py
     lane: L1
-    status: quarantined
+    status: active
     participants:
       real: []
-      fake: ["chat-c1"]
-    quarantine:
-      issue: "#1"
-      expires: "2027-01-31"
+      fake: ["harness_fake"]
   - id: harness-port
     path: components/harness/tests/test_harness_port.py
     lane: L1
@@ -210,6 +186,55 @@ cases:
       real: []
   - id: harness-fake
     path: testing/fakes/tests/test_harness_fake.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: session-manager-send
+    path: components/session_manager/tests/test_send.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: session-manager-stop
+    path: components/session_manager/tests/test_stop.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: session-manager-recover
+    path: components/session_manager/tests/test_recover.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: session-manager-history
+    path: components/session_manager/tests/test_history.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: gateway-local-bind-and-health
+    path: components/gateway_local/tests/test_bind_and_health.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: gateway-local-auth
+    path: components/gateway_local/tests/test_auth.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: gateway-local-rpc
+    path: components/gateway_local/tests/test_rpc.py
     lane: L1
     status: active
     participants:

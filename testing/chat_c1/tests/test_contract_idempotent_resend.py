@@ -9,7 +9,7 @@ from testing.chat_c1.contract_support import contract_target, opened_client
 
 def test_contract_idempotent_resend() -> None:
     async def body() -> None:
-        async with contract_target() as (url, _server):
+        async with contract_target("reply") as (url, _server):
             client = await opened_client(url)
             try:
                 first, _deltas, _terminal = await client.send_and_collect_terminal(

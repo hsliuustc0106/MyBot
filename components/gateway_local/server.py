@@ -1,0 +1,361 @@
+"""Local CHAT-C1 WebSocket and HTTP server bound to 127.0.0.1."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Mapping
+from typing import cast
+
+from contracts.generated.python.chat_c1 import PROTOCOL
+from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.http11 import Request, Response
+from websockets.typing import Origin
+
+from control_store.api import (
+    ControlStoreBusy,
+    ControlStoreConflict,
+    ControlStoreError,
+    ControlStoreNotFound,
+    MessageRecord,
+    OperationRecord,
+)
+from session_manager.api import SessionEvent, SessionManager
+
+JsonObject = dict[str, object]
+ALLOWED_ORIGINS: tuple[Origin, ...] = (
+    Origin("http://127.0.0.1"),
+    Origin("http://localhost"),
+)
+LOOPBACK_HOST = "127.0.0.1"
+
+
+class GatewayLocal:
+    """Serve CHAT-C1 on loopback and fan session events out to opened clients."""
+
+    def __init__(
+        self,
+        manager: SessionManager,
+        *,
+        token: str,
+        host: str = LOOPBACK_HOST,
+        port: int = 0,
+    ) -> None:
+        if host != LOOPBACK_HOST:
+            raise ValueError("gateway_local 只能绑定 127.0.0.1")
+        self._manager = manager
+        self._token = token
+        self._host = host
+        self._port = port
+        self._server: Server | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._clients: dict[ServerConnection, str | None] = {}
+        self.url = ""
+        self.http_url = ""
+        manager.subscribe(self._on_session_event)
+
+    async def start(self) -> str:
+        self._loop = asyncio.get_running_loop()
+        self._manager.start()
+        self._server = await serve(
+            self._on_client,
+            self._host,
+            self._port,
+            origins=list(ALLOWED_ORIGINS),
+            process_request=self._process_request,
+        )
+        sockets = self._server.sockets
+        if not sockets:
+            raise RuntimeError("gateway_local 没有监听套接字")
+        bound = sockets[0].getsockname()
+        port = int(bound[1])
+        self.url = f"ws://{LOOPBACK_HOST}:{port}"
+        self.http_url = f"http://{LOOPBACK_HOST}:{port}"
+        return self.url
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        self._manager.close()
+
+    def _process_request(self, connection: ServerConnection, request: Request) -> Response | None:
+        del connection
+        if request.path.split("?", maxsplit=1)[0] == "/health":
+            body = b'{"status":"ok"}'
+            headers = Headers(
+                [
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", str(len(body))),
+                ]
+            )
+            return Response(200, "OK", headers, body)
+        return None
+
+    async def _on_client(self, websocket: ServerConnection) -> None:
+        self._clients[websocket] = None
+        try:
+            async for raw in websocket:
+                if not isinstance(raw, str):
+                    continue
+                await self._handle_frame(websocket, raw)
+        finally:
+            self._clients.pop(websocket, None)
+
+    async def _handle_frame(self, websocket: ServerConnection, raw: str) -> None:
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(loaded, dict):
+            return
+        request = cast(JsonObject, loaded)
+        request_id = request.get("id")
+        method = request.get("method")
+        params = request.get("params")
+        if not isinstance(request_id, str) or not isinstance(method, str):
+            return
+        if not isinstance(params, dict):
+            await self._send_error(websocket, request_id, "INVALID", "params must be object")
+            return
+        typed_params = cast(JsonObject, params)
+        opened = self._clients.get(websocket)
+        if method == "session.open":
+            await self._open_session(websocket, request_id, typed_params)
+            return
+        if opened is None:
+            await self._send_error(websocket, request_id, "UNAUTHORIZED", "session.open required")
+            return
+        await self._dispatch(websocket, request_id, method, typed_params, opened)
+
+    async def _open_session(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+    ) -> None:
+        token = params.get("token")
+        protocol = params.get("protocol")
+        if token != self._token:
+            await self._send_error(websocket, request_id, "UNAUTHORIZED", "bad token")
+            return
+        if protocol != PROTOCOL:
+            await self._send_error(websocket, request_id, "INVALID", "unsupported protocol")
+            return
+        requested = params.get("session_id")
+        session_id = requested if isinstance(requested, str) and requested else None
+        opened = self._manager.open_session(session_id)
+        self._clients[websocket] = opened
+        await self._send_json(
+            websocket,
+            {
+                "id": request_id,
+                "result": {
+                    "protocol": PROTOCOL,
+                    "session_id": opened,
+                    "features": [],
+                },
+            },
+        )
+
+    async def _dispatch(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        method: str,
+        params: JsonObject,
+        opened_session: str,
+    ) -> None:
+        session_id = params.get("session_id")
+        if session_id != opened_session:
+            await self._send_error(websocket, request_id, "NOT_FOUND", "unknown session")
+            return
+        try:
+            if method == "message.list":
+                messages = [
+                    _message_payload(item) for item in self._manager.list_messages(opened_session)
+                ]
+                await self._send_result(
+                    websocket,
+                    request_id,
+                    {"session_id": opened_session, "messages": messages},
+                )
+                return
+            if method == "message.send":
+                await self._send_message(websocket, request_id, params, opened_session)
+                return
+            if method == "reply.stop":
+                run_id = params.get("run_id")
+                stopped = self._manager.stop(
+                    opened_session,
+                    run_id if isinstance(run_id, str) else None,
+                )
+                await self._send_result(
+                    websocket,
+                    request_id,
+                    {
+                        "session_id": opened_session,
+                        "run_id": stopped.run_id,
+                        "status": stopped.status,
+                    },
+                )
+                return
+            if method == "operation.get":
+                operation_id = params.get("operation_id")
+                if not isinstance(operation_id, str) or operation_id == "":
+                    await self._send_error(websocket, request_id, "INVALID", "bad operation_id")
+                    return
+                record = self._manager.get_operation(opened_session, operation_id)
+                await self._send_result(websocket, request_id, _operation_payload(record))
+                return
+            if method == "state.sync":
+                snapshot = self._manager.sync_state(opened_session)
+                await self._send_result(
+                    websocket,
+                    request_id,
+                    {
+                        "session_id": snapshot.session_id,
+                        "state": snapshot.state,
+                        "active_run": snapshot.active_run,
+                        "last_message_id": snapshot.last_message_id,
+                    },
+                )
+                return
+            if method == "history.clear":
+                operation_id = params.get("operation_id")
+                self._manager.clear_history(
+                    opened_session,
+                    operation_id if isinstance(operation_id, str) else None,
+                )
+                await self._send_result(websocket, request_id, {"session_id": opened_session})
+                return
+        except ControlStoreBusy as exc:
+            await self._send_error(websocket, request_id, "BUSY", exc.message)
+            return
+        except ControlStoreConflict as exc:
+            await self._send_error(websocket, request_id, "CONFLICT", exc.message)
+            return
+        except ControlStoreNotFound as exc:
+            await self._send_error(websocket, request_id, "NOT_FOUND", exc.message)
+            return
+        except ControlStoreError as exc:
+            code = (
+                exc.code
+                if exc.code in {"BUSY", "CONFLICT", "NOT_FOUND", "INVALID"}
+                else "UNAVAILABLE"
+            )
+            await self._send_error(websocket, request_id, code, exc.message)
+            return
+        await self._send_error(websocket, request_id, "INVALID", "unknown method")
+
+    async def _send_message(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session_id: str,
+    ) -> None:
+        operation_id = params.get("operation_id")
+        text = params.get("text")
+        if not isinstance(operation_id, str) or operation_id == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad operation_id")
+            return
+        if not isinstance(text, str) or text == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad text")
+            return
+        accepted = self._manager.send(session_id, operation_id, text)
+        await self._send_result(
+            websocket,
+            request_id,
+            {
+                "session_id": accepted.session_id,
+                "operation_id": accepted.operation_id,
+                "user_message_id": accepted.user_message_id,
+                "run_id": accepted.run_id,
+            },
+        )
+
+    def _on_session_event(self, event: SessionEvent) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._broadcast(event), loop)
+
+    async def _broadcast(self, event: SessionEvent) -> None:
+        frame: JsonObject = {"event": event.event, "params": event.params}
+        stale: list[ServerConnection] = []
+        for websocket, session_id in list(self._clients.items()):
+            if session_id is None:
+                continue
+            if event.params.get("session_id") not in {None, session_id}:
+                continue
+            try:
+                await self._send_json(websocket, frame)
+            except Exception:
+                stale.append(websocket)
+        for websocket in stale:
+            self._clients.pop(websocket, None)
+
+    async def _send_result(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        result: Mapping[str, object],
+    ) -> None:
+        await self._send_json(websocket, {"id": request_id, "result": dict(result)})
+
+    async def _send_error(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        code: str,
+        message: str,
+    ) -> None:
+        await self._send_json(
+            websocket,
+            {"id": request_id, "error": {"code": code, "message": message}},
+        )
+
+    async def _send_json(self, websocket: ServerConnection, payload: JsonObject) -> None:
+        await websocket.send(json.dumps(payload, ensure_ascii=False))
+
+
+def _message_payload(record: MessageRecord) -> JsonObject:
+    if record.role == "user":
+        return {
+            "id": record.id,
+            "role": "user",
+            "status": "delivered",
+            "text": record.text or "",
+        }
+    if record.status == "completed":
+        return {
+            "id": record.id,
+            "role": "assistant",
+            "status": "completed",
+            "text": record.text or "",
+        }
+    if record.status == "failed":
+        return {
+            "id": record.id,
+            "role": "assistant",
+            "status": "failed",
+            "error": {
+                "code": record.error_code or "UNAVAILABLE",
+                "message": record.error_message or "harness failed",
+            },
+        }
+    return {"id": record.id, "role": "assistant", "status": record.status}
+
+
+def _operation_payload(record: OperationRecord) -> JsonObject:
+    payload: JsonObject = {
+        "session_id": record.session_id,
+        "operation_id": record.id,
+        "status": record.status,
+    }
+    if record.run_id is not None:
+        payload["run_id"] = record.run_id
+    return payload
