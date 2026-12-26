@@ -9,6 +9,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -114,8 +115,6 @@ def kill_mybot(proc: subprocess.Popen[str]) -> None:
 
 
 def parse_launch(url: str) -> tuple[str, str, str]:
-    from urllib.parse import parse_qs, urlparse
-
     parsed = urlparse(url)
     token = parse_qs(parsed.query).get("token", [""])[0]
     http_url = f"{parsed.scheme}://{parsed.netloc}"

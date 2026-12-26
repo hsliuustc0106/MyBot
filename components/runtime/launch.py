@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import signal
+import subprocess
 import sys
 import webbrowser
 from dataclasses import dataclass
@@ -219,8 +220,6 @@ def _build_web_ui() -> None:
     ui_dir = REPO_ROOT / "components" / "web_ui"
     if not (ui_dir / "package.json").is_file():
         return
-    import subprocess
-
     npm = "npm"
     if not (ui_dir / "node_modules").is_dir():
         subprocess.run([npm, "ci"], cwd=ui_dir, check=False)

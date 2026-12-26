@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterator
 from urllib.request import Request, urlopen
 
@@ -65,8 +66,6 @@ def test_stall_waits_until_released(mock: LlmMock) -> None:
 
     def _call() -> None:
         result.append(_post(mock, {"messages": []}))
-
-    import threading
 
     worker = threading.Thread(target=_call)
     worker.start()

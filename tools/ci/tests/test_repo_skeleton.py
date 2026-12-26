@@ -41,6 +41,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "tools/ci/weaken.py",
     "tools/ci/comment_ban.py",
     "tools/ci/md_guard.py",
+    "tools/ci/import_guard.py",
     "tools/ci/yaml_load.py",
     "tools/ci/repo_guard.py",
     "tools/ci/tests/test_repo_skeleton.py",

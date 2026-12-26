@@ -66,6 +66,12 @@ cases:
     status: active
     participants:
       real: []
+  - id: ci-import-guard
+    path: tools/ci/tests/test_import_guard.py
+    lane: L0
+    status: active
+    participants:
+      real: []
   - id: chat-c1-schema
     path: testing/chat_c1/tests/test_schema.py
     lane: L1

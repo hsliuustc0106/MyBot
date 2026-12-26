@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m tools.ci.check",
         description=(
             "一条命令跑完本机 L0：ruff、pyright、comment-ban、"
-            "md-guard、archgate、注册表与 L0 用例。"
+            "md-guard、import-guard、archgate、注册表与 L0 用例。"
         ),
     )
     parser.add_argument(
@@ -47,6 +47,7 @@ def l0_steps(*, skip_pytest: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
         ("pyright", ("pyright",)),
         ("comment ban", (sys.executable, "-m", "tools.ci.comment_ban")),
         ("md guard", (sys.executable, "-m", "tools.ci.md_guard")),
+        ("import guard", (sys.executable, "-m", "tools.ci.import_guard")),
         ("archgate", (sys.executable, "-m", "tools.archgate")),
         ("lane validate", (sys.executable, "-m", "tools.ci.lane", "validate")),
     ]

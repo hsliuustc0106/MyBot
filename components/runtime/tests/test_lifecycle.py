@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+from testing.s7.support import spawn_mybot, terminate_mybot, wait_launch_url, write_static_ui
+
 from runtime.children import (
     identity_for_pid,
     load_recorded,
@@ -111,8 +113,6 @@ def test_reap_kills_matching_child_and_skips_pid_reuse(tmp_path: Path) -> None:
 
 
 def test_start_reaps_stub_child_that_ignores_stdin_eof(tmp_path: Path) -> None:
-    from testing.s7.support import spawn_mybot, terminate_mybot, wait_launch_url, write_static_ui
-
     data_dir = tmp_path / "data"
     static_dir = write_static_ui(tmp_path / "ui")
     stub = subprocess.Popen(

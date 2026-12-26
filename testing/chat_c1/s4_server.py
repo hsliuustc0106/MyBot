@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+from runtime.api import RuntimeConfig, assemble
+
 
 def _ensure_import_path() -> None:
     root = Path(__file__).resolve().parents[2]
@@ -48,8 +50,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 async def run(args: argparse.Namespace) -> None:
-    from runtime.api import RuntimeConfig, assemble
-
     hold = args.hold_before_commit
 
     def _hold(turn: object) -> None:

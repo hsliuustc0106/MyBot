@@ -8,7 +8,7 @@ from testing.fakes.harness_fake import FakeHarness
 
 from control_store.api import ControlStore
 from harness.api import TurnCompleted, TurnEvent
-from session_manager.api import CANCEL_NOTICE
+from session_manager.api import CANCEL_NOTICE, SessionManager
 from session_manager.tests.conftest import start_manager
 
 
@@ -53,8 +53,6 @@ def test_cancel_notice_is_prepended_on_fake_harness(store: ControlStore) -> None
 
 def test_unexpected_exception_commits_unknown(store: ControlStore) -> None:
     harness = _BoomHarness("reply")
-    from session_manager.api import SessionManager
-
     manager = SessionManager(store, harness)
     manager.start()
     try:
