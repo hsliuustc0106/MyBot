@@ -17,6 +17,8 @@ allowed = [
     "harness",
     "provider_dsh",
     "session_manager",
+    "host_api",
+    "host_mcp",
     "testing",
 ]
 

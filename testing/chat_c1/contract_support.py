@@ -57,6 +57,7 @@ async def contract_target(
                 dsh_home=root / "dsh-home",
                 workspace=root / "workspace",
                 llm_base_url=mock.base_url,
+                test_tools=False,
             )
         )
         url = await assembled.start()

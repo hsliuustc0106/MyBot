@@ -69,12 +69,15 @@ def test_schema_declares_protocol_methods_and_events() -> None:
         "operation.get",
         "state.sync",
         "history.clear",
+        "approval.list",
+        "approval.resolve",
     }
     assert set(typed_events) == {
         "run.started",
         "message.delta",
         "reply.terminal",
         "state.changed",
+        "approval.requested",
     }
 
 

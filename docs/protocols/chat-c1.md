@@ -20,9 +20,11 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 ## 方法与事件
 
-方法有七个：`session.open`、`message.list`、`message.send`、`reply.stop`、`operation.get`、`state.sync`、`history.clear`。
+方法有九个：`session.open`、`message.list`、`message.send`、`reply.stop`、`operation.get`、`state.sync`、`history.clear`、`approval.list`、`approval.resolve`。
 
-事件有四个：`run.started`、`message.delta`、`reply.terminal`、`state.changed`。
+事件有五个：`run.started`、`message.delta`、`reply.terminal`、`state.changed`、`approval.requested`。
+
+`approval.list` 与 `approval.resolve` 必须先在 `session.open` 的 `features` 中协商 `host.approval`。`approval.resolve` 必须带 `operation_id`。同一 `operation_id` 重发返回第一次结果。会话忙碌时返回 `BUSY`，且不改审批行。
 
 除 `session.open` 的请求参数外，每个方法和每个事件都携带 `session_id`。阶段一只有一个默认会话。保留该字段是为了以后支持多会话时不改 v0 的字段集合。
 

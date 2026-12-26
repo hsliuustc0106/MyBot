@@ -10,6 +10,8 @@ from typing import Literal
 from control_store.api import ControlStore, RecoverResult
 from gateway_local.api import LOOPBACK_HOST, GatewayLocal
 from harness.api import HarnessPort, HarnessUnavailable
+from host_api.api import HostApi
+from host_mcp.api import HostMcpServer
 from session_manager.api import SessionManager
 
 HarnessName = Literal["dsh", "fake"]
@@ -41,6 +43,8 @@ class RuntimeConfig:
     llm_base_url: str | None = None
     api_key: str = "dummy-dsh-key"
     static_dir: Path | None = None
+    test_tools: bool = False
+    enable_host_mcp: bool = True
 
 
 @dataclass
@@ -50,10 +54,13 @@ class Runtime:
     harness: HarnessPort
     manager: SessionManager
     gateway: GatewayLocal
+    host_mcp: HostMcpServer | None = None
     recovered: RecoverResult | None = None
 
     async def start(self) -> str:
         self.recovered = self.store.startup_recover()
+        if self.host_mcp is not None:
+            self.host_mcp.start()
         start_harness(self.harness, harness_name=self.config.harness)
         return await self.gateway.start(recover=False)
 
@@ -62,6 +69,8 @@ class Runtime:
         stop = getattr(self.harness, "stop", None)
         if callable(stop):
             stop()
+        if self.host_mcp is not None:
+            self.host_mcp.stop()
         self.store.close()
 
 
@@ -73,8 +82,11 @@ def assemble(
     if config.host != LOOPBACK_HOST:
         raise HarnessUnavailable("gateway_local 只能绑定 127.0.0.1")
     store = ControlStore(config.db_path)
-    harness = _build_harness(config)
-    manager = SessionManager(store, harness, before_commit=before_commit)
+    host_mcp: HostMcpServer | None = None
+    if config.enable_host_mcp:
+        host_mcp = HostMcpServer(store, HostApi(), test_tools=config.test_tools)
+    harness = _build_harness(config, host_mcp)
+    manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
     gateway = GatewayLocal(
         manager,
         token=config.token,
@@ -88,6 +100,7 @@ def assemble(
         harness=harness,
         manager=manager,
         gateway=gateway,
+        host_mcp=host_mcp,
     )
 
 
@@ -101,7 +114,7 @@ def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -
         start()
 
 
-def _build_harness(config: RuntimeConfig) -> HarnessPort:
+def _build_harness(config: RuntimeConfig, host_mcp: HostMcpServer | None) -> HarnessPort:
     if config.harness == "fake":
         from testing.fakes.harness_fake import FakeHarness
 
@@ -110,9 +123,13 @@ def _build_harness(config: RuntimeConfig) -> HarnessPort:
         raise HarnessUnavailable("dsh harness requires dsh_home, workspace, and llm_base_url")
     from provider_dsh.api import DshHarness
 
+    mcp_servers_for = None if host_mcp is None else host_mcp.mcp_servers_for
+    on_session_end = None if host_mcp is None else host_mcp.revoke_session
     return DshHarness(
         dsh_home=config.dsh_home,
         workspace=config.workspace,
         llm_base_url=config.llm_base_url,
         api_key=config.api_key,
+        mcp_servers_for=mcp_servers_for,
+        on_session_end=on_session_end,
     )

@@ -458,4 +458,29 @@ cases:
     participants:
       real: ["browser", "runtime"]
       fake: ["harness_fake"]
+  - id: host-api-clock
+    path: components/host_api/tests/test_clock.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: host-mcp-server
+    path: components/host_mcp/tests/test_server.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-approvals
+    path: components/control_store/tests/test_approvals.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: chat-c1-s6-host-mcp
+    path: testing/chat_c1/tests/test_s6_host_mcp.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
 

@@ -7,39 +7,94 @@
   "type": "object",
   "methods": {
     "session.open": {
-      "params": { "$ref": "#/$defs/SessionOpenParams" },
-      "result": { "$ref": "#/$defs/SessionOpenResult" }
+      "params": {
+        "$ref": "#/$defs/SessionOpenParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionOpenResult"
+      }
     },
     "message.list": {
-      "params": { "$ref": "#/$defs/MessageListParams" },
-      "result": { "$ref": "#/$defs/MessageListResult" }
+      "params": {
+        "$ref": "#/$defs/MessageListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MessageListResult"
+      }
     },
     "message.send": {
-      "params": { "$ref": "#/$defs/MessageSendParams" },
-      "result": { "$ref": "#/$defs/MessageSendResult" }
+      "params": {
+        "$ref": "#/$defs/MessageSendParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MessageSendResult"
+      }
     },
     "reply.stop": {
-      "params": { "$ref": "#/$defs/ReplyStopParams" },
-      "result": { "$ref": "#/$defs/ReplyStopResult" }
+      "params": {
+        "$ref": "#/$defs/ReplyStopParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ReplyStopResult"
+      }
     },
     "operation.get": {
-      "params": { "$ref": "#/$defs/OperationGetParams" },
-      "result": { "$ref": "#/$defs/OperationGetResult" }
+      "params": {
+        "$ref": "#/$defs/OperationGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/OperationGetResult"
+      }
     },
     "state.sync": {
-      "params": { "$ref": "#/$defs/StateSyncParams" },
-      "result": { "$ref": "#/$defs/StateSyncResult" }
+      "params": {
+        "$ref": "#/$defs/StateSyncParams"
+      },
+      "result": {
+        "$ref": "#/$defs/StateSyncResult"
+      }
     },
     "history.clear": {
-      "params": { "$ref": "#/$defs/HistoryClearParams" },
-      "result": { "$ref": "#/$defs/HistoryClearResult" }
+      "params": {
+        "$ref": "#/$defs/HistoryClearParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HistoryClearResult"
+      }
+    },
+    "approval.list": {
+      "params": {
+        "$ref": "#/$defs/ApprovalListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ApprovalListResult"
+      }
+    },
+    "approval.resolve": {
+      "params": {
+        "$ref": "#/$defs/ApprovalResolveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ApprovalResolveResult"
+      }
     }
   },
   "events": {
-    "run.started": { "$ref": "#/$defs/RunStartedParams" },
-    "message.delta": { "$ref": "#/$defs/MessageDeltaParams" },
-    "reply.terminal": { "$ref": "#/$defs/ReplyTerminalParams" },
-    "state.changed": { "$ref": "#/$defs/StateChangedParams" }
+    "run.started": {
+      "$ref": "#/$defs/RunStartedParams"
+    },
+    "message.delta": {
+      "$ref": "#/$defs/MessageDeltaParams"
+    },
+    "reply.terminal": {
+      "$ref": "#/$defs/ReplyTerminalParams"
+    },
+    "state.changed": {
+      "$ref": "#/$defs/StateChangedParams"
+    },
+    "approval.requested": {
+      "$ref": "#/$defs/ApprovalRequestedParams"
+    }
   },
   "$defs": {
     "ProtocolId": {
@@ -67,253 +122,504 @@
     },
     "ErrorCode": {
       "type": "string",
-      "enum": ["BUSY", "CONFLICT", "NOT_FOUND", "UNAVAILABLE", "UNAUTHORIZED", "INVALID"]
+      "enum": [
+        "BUSY",
+        "CONFLICT",
+        "NOT_FOUND",
+        "UNAVAILABLE",
+        "UNAUTHORIZED",
+        "INVALID"
+      ]
     },
     "ErrorObject": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["code", "message"],
+      "required": [
+        "code",
+        "message"
+      ],
       "properties": {
-        "code": { "$ref": "#/$defs/ErrorCode" },
-        "message": { "$ref": "#/$defs/NonEmptyString" }
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "$ref": "#/$defs/NonEmptyString"
+        }
       }
     },
     "UserMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "status", "text"],
+      "required": [
+        "id",
+        "role",
+        "status",
+        "text"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/MessageId" },
-        "role": { "type": "string", "const": "user" },
-        "status": { "type": "string", "const": "delivered" },
-        "text": { "type": "string" }
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "role": {
+          "type": "string",
+          "const": "user"
+        },
+        "status": {
+          "type": "string",
+          "const": "delivered"
+        },
+        "text": {
+          "type": "string"
+        }
       }
     },
     "AssistantCompletedMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "status", "text"],
+      "required": [
+        "id",
+        "role",
+        "status",
+        "text"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/MessageId" },
-        "role": { "type": "string", "const": "assistant" },
-        "status": { "type": "string", "const": "completed" },
-        "text": { "type": "string" }
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "status": {
+          "type": "string",
+          "const": "completed"
+        },
+        "text": {
+          "type": "string"
+        }
       }
     },
     "AssistantCancelledMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "status"],
+      "required": [
+        "id",
+        "role",
+        "status"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/MessageId" },
-        "role": { "type": "string", "const": "assistant" },
-        "status": { "type": "string", "const": "cancelled" }
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "status": {
+          "type": "string",
+          "const": "cancelled"
+        }
       }
     },
     "AssistantUnknownMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "status"],
+      "required": [
+        "id",
+        "role",
+        "status"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/MessageId" },
-        "role": { "type": "string", "const": "assistant" },
-        "status": { "type": "string", "const": "unknown" }
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "status": {
+          "type": "string",
+          "const": "unknown"
+        }
       }
     },
     "AssistantFailedMessage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "role", "status", "error"],
+      "required": [
+        "id",
+        "role",
+        "status",
+        "error"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/MessageId" },
-        "role": { "type": "string", "const": "assistant" },
-        "status": { "type": "string", "const": "failed" },
-        "error": { "$ref": "#/$defs/ErrorObject" }
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "status": {
+          "type": "string",
+          "const": "failed"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        }
       }
     },
     "Message": {
       "oneOf": [
-        { "$ref": "#/$defs/UserMessage" },
-        { "$ref": "#/$defs/AssistantCompletedMessage" },
-        { "$ref": "#/$defs/AssistantCancelledMessage" },
-        { "$ref": "#/$defs/AssistantFailedMessage" },
-        { "$ref": "#/$defs/AssistantUnknownMessage" }
+        {
+          "$ref": "#/$defs/UserMessage"
+        },
+        {
+          "$ref": "#/$defs/AssistantCompletedMessage"
+        },
+        {
+          "$ref": "#/$defs/AssistantCancelledMessage"
+        },
+        {
+          "$ref": "#/$defs/AssistantFailedMessage"
+        },
+        {
+          "$ref": "#/$defs/AssistantUnknownMessage"
+        }
       ]
     },
     "SessionState": {
       "type": "string",
-      "enum": ["idle", "running"]
+      "enum": [
+        "idle",
+        "running"
+      ]
     },
     "OperationStatus": {
       "type": "string",
-      "enum": ["accepted", "running", "completed", "cancelled", "failed", "unknown"]
+      "enum": [
+        "accepted",
+        "running",
+        "completed",
+        "cancelled",
+        "failed",
+        "unknown"
+      ]
     },
     "ActiveRun": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["run_id", "operation_id", "last_seq", "draft_text"],
+      "required": [
+        "run_id",
+        "operation_id",
+        "last_seq",
+        "draft_text"
+      ],
       "properties": {
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" },
-        "last_seq": { "type": "integer", "minimum": 0 },
-        "draft_text": { "type": "string" }
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "last_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "draft_text": {
+          "type": "string"
+        }
       }
     },
     "SessionOpenParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["protocol", "token"],
+      "required": [
+        "protocol",
+        "token"
+      ],
       "properties": {
-        "protocol": { "$ref": "#/$defs/ProtocolId" },
-        "token": { "$ref": "#/$defs/NonEmptyString" },
-        "session_id": { "$ref": "#/$defs/SessionId" },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolId"
+        },
+        "token": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
         "features": {
           "type": "array",
-          "items": { "$ref": "#/$defs/FeatureName" }
+          "items": {
+            "$ref": "#/$defs/FeatureName"
+          }
         }
       }
     },
     "SessionOpenResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["protocol", "session_id", "features"],
+      "required": [
+        "protocol",
+        "session_id",
+        "features"
+      ],
       "properties": {
-        "protocol": { "$ref": "#/$defs/ProtocolId" },
-        "session_id": { "$ref": "#/$defs/SessionId" },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolId"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
         "features": {
           "type": "array",
-          "items": { "$ref": "#/$defs/FeatureName" }
+          "items": {
+            "$ref": "#/$defs/FeatureName"
+          }
         }
       }
     },
     "MessageListParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id"],
+      "required": [
+        "session_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
       }
     },
     "MessageListResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "messages"],
+      "required": [
+        "session_id",
+        "messages"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
         "messages": {
           "type": "array",
-          "items": { "$ref": "#/$defs/Message" }
+          "items": {
+            "$ref": "#/$defs/Message"
+          }
         }
       }
     },
     "MessageSendParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "operation_id", "text"],
+      "required": [
+        "session_id",
+        "operation_id",
+        "text"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" },
-        "text": { "type": "string", "minLength": 1 }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "MessageSendResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "operation_id", "user_message_id", "run_id"],
+      "required": [
+        "session_id",
+        "operation_id",
+        "user_message_id",
+        "run_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" },
-        "user_message_id": { "$ref": "#/$defs/MessageId" },
-        "run_id": { "$ref": "#/$defs/RunId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "user_message_id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
       }
     },
     "ReplyStopParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id"],
+      "required": [
+        "session_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" },
-        "run_id": { "$ref": "#/$defs/RunId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
       }
     },
     "ReplyStopCancelledResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "const": "cancelled" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "type": "string",
+          "const": "cancelled"
+        }
       }
     },
     "ReplyStopIdleResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
         "run_id": {
           "oneOf": [
-            { "$ref": "#/$defs/RunId" },
-            { "type": "null" }
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
-        "status": { "type": "string", "const": "idle" }
+        "status": {
+          "type": "string",
+          "const": "idle"
+        }
       }
     },
     "ReplyStopResult": {
       "oneOf": [
-        { "$ref": "#/$defs/ReplyStopCancelledResult" },
-        { "$ref": "#/$defs/ReplyStopIdleResult" }
+        {
+          "$ref": "#/$defs/ReplyStopCancelledResult"
+        },
+        {
+          "$ref": "#/$defs/ReplyStopIdleResult"
+        }
       ]
     },
     "OperationGetParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "operation_id"],
+      "required": [
+        "session_id",
+        "operation_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
       }
     },
     "OperationGetResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "operation_id", "status"],
+      "required": [
+        "session_id",
+        "operation_id",
+        "status"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" },
-        "status": { "$ref": "#/$defs/OperationStatus" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "error": { "$ref": "#/$defs/ErrorObject" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "status": {
+          "$ref": "#/$defs/OperationStatus"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        }
       }
     },
     "StateSyncParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id"],
+      "required": [
+        "session_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
       }
     },
     "StateSyncResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "state", "active_run", "last_message_id"],
+      "required": [
+        "session_id",
+        "state",
+        "active_run",
+        "last_message_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "state": { "$ref": "#/$defs/SessionState" },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
         "active_run": {
           "oneOf": [
-            { "$ref": "#/$defs/ActiveRun" },
-            { "type": "null" }
+            {
+              "$ref": "#/$defs/ActiveRun"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "last_message_id": {
           "oneOf": [
-            { "$ref": "#/$defs/MessageId" },
-            { "type": "null" }
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -321,100 +627,205 @@
     "HistoryClearParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id"],
+      "required": [
+        "session_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
       }
     },
     "HistoryClearResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id"],
+      "required": [
+        "session_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
       }
     },
     "RunStartedParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "operation_id"],
+      "required": [
+        "session_id",
+        "run_id",
+        "operation_id"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "operation_id": { "$ref": "#/$defs/OperationId" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
       }
     },
     "MessageDeltaParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "seq", "delta"],
+      "required": [
+        "session_id",
+        "run_id",
+        "seq",
+        "delta"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "seq": { "type": "integer", "minimum": 1 },
-        "delta": { "type": "string" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "delta": {
+          "type": "string"
+        }
       }
     },
     "ReplyTerminalCompletedParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status", "message"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status",
+        "message"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "const": "completed" },
-        "message": { "$ref": "#/$defs/AssistantCompletedMessage" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "type": "string",
+          "const": "completed"
+        },
+        "message": {
+          "$ref": "#/$defs/AssistantCompletedMessage"
+        }
       }
     },
     "ReplyTerminalCancelledParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status", "message"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status",
+        "message"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "const": "cancelled" },
-        "message": { "$ref": "#/$defs/AssistantCancelledMessage" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "type": "string",
+          "const": "cancelled"
+        },
+        "message": {
+          "$ref": "#/$defs/AssistantCancelledMessage"
+        }
       }
     },
     "ReplyTerminalFailedParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status", "message"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status",
+        "message"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "const": "failed" },
-        "message": { "$ref": "#/$defs/AssistantFailedMessage" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "type": "string",
+          "const": "failed"
+        },
+        "message": {
+          "$ref": "#/$defs/AssistantFailedMessage"
+        }
       }
     },
     "ReplyTerminalUnknownParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "run_id", "status", "message"],
+      "required": [
+        "session_id",
+        "run_id",
+        "status",
+        "message"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "run_id": { "$ref": "#/$defs/RunId" },
-        "status": { "type": "string", "const": "unknown" },
-        "message": { "$ref": "#/$defs/AssistantUnknownMessage" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "type": "string",
+          "const": "unknown"
+        },
+        "message": {
+          "$ref": "#/$defs/AssistantUnknownMessage"
+        }
       }
     },
     "ReplyTerminalParams": {
       "oneOf": [
-        { "$ref": "#/$defs/ReplyTerminalCompletedParams" },
-        { "$ref": "#/$defs/ReplyTerminalCancelledParams" },
-        { "$ref": "#/$defs/ReplyTerminalFailedParams" },
-        { "$ref": "#/$defs/ReplyTerminalUnknownParams" }
+        {
+          "$ref": "#/$defs/ReplyTerminalCompletedParams"
+        },
+        {
+          "$ref": "#/$defs/ReplyTerminalCancelledParams"
+        },
+        {
+          "$ref": "#/$defs/ReplyTerminalFailedParams"
+        },
+        {
+          "$ref": "#/$defs/ReplyTerminalUnknownParams"
+        }
       ]
     },
     "StateChangedParams": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session_id", "state"],
+      "required": [
+        "session_id",
+        "state"
+      ],
       "properties": {
-        "session_id": { "$ref": "#/$defs/SessionId" },
-        "state": { "$ref": "#/$defs/SessionState" }
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        }
       }
     },
     "RequestId": {
@@ -423,145 +834,502 @@
     "SessionOpenRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "session.open" },
-        "params": { "$ref": "#/$defs/SessionOpenParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.open"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionOpenParams"
+        }
       }
     },
     "MessageListRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "message.list" },
-        "params": { "$ref": "#/$defs/MessageListParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "message.list"
+        },
+        "params": {
+          "$ref": "#/$defs/MessageListParams"
+        }
       }
     },
     "MessageSendRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "message.send" },
-        "params": { "$ref": "#/$defs/MessageSendParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "message.send"
+        },
+        "params": {
+          "$ref": "#/$defs/MessageSendParams"
+        }
       }
     },
     "ReplyStopRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "reply.stop" },
-        "params": { "$ref": "#/$defs/ReplyStopParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "reply.stop"
+        },
+        "params": {
+          "$ref": "#/$defs/ReplyStopParams"
+        }
       }
     },
     "OperationGetRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "operation.get" },
-        "params": { "$ref": "#/$defs/OperationGetParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "operation.get"
+        },
+        "params": {
+          "$ref": "#/$defs/OperationGetParams"
+        }
       }
     },
     "StateSyncRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "state.sync" },
-        "params": { "$ref": "#/$defs/StateSyncParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "state.sync"
+        },
+        "params": {
+          "$ref": "#/$defs/StateSyncParams"
+        }
       }
     },
     "HistoryClearRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "params"],
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "method": { "type": "string", "const": "history.clear" },
-        "params": { "$ref": "#/$defs/HistoryClearParams" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "history.clear"
+        },
+        "params": {
+          "$ref": "#/$defs/HistoryClearParams"
+        }
       }
     },
     "Request": {
       "oneOf": [
-        { "$ref": "#/$defs/SessionOpenRequest" },
-        { "$ref": "#/$defs/MessageListRequest" },
-        { "$ref": "#/$defs/MessageSendRequest" },
-        { "$ref": "#/$defs/ReplyStopRequest" },
-        { "$ref": "#/$defs/OperationGetRequest" },
-        { "$ref": "#/$defs/StateSyncRequest" },
-        { "$ref": "#/$defs/HistoryClearRequest" }
+        {
+          "$ref": "#/$defs/SessionOpenRequest"
+        },
+        {
+          "$ref": "#/$defs/MessageListRequest"
+        },
+        {
+          "$ref": "#/$defs/MessageSendRequest"
+        },
+        {
+          "$ref": "#/$defs/ReplyStopRequest"
+        },
+        {
+          "$ref": "#/$defs/OperationGetRequest"
+        },
+        {
+          "$ref": "#/$defs/StateSyncRequest"
+        },
+        {
+          "$ref": "#/$defs/HistoryClearRequest"
+        },
+        {
+          "$ref": "#/$defs/ApprovalListRequest"
+        },
+        {
+          "$ref": "#/$defs/ApprovalResolveRequest"
+        }
       ]
     },
     "SuccessResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "result"],
+      "required": [
+        "id",
+        "result"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "result": { "type": "object" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "result": {
+          "type": "object"
+        }
       }
     },
     "ErrorResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "error"],
+      "required": [
+        "id",
+        "error"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/RequestId" },
-        "error": { "$ref": "#/$defs/ErrorObject" }
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        }
       }
     },
     "RunStartedEvent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event", "params"],
+      "required": [
+        "event",
+        "params"
+      ],
       "properties": {
-        "event": { "type": "string", "const": "run.started" },
-        "params": { "$ref": "#/$defs/RunStartedParams" }
+        "event": {
+          "type": "string",
+          "const": "run.started"
+        },
+        "params": {
+          "$ref": "#/$defs/RunStartedParams"
+        }
       }
     },
     "MessageDeltaEvent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event", "params"],
+      "required": [
+        "event",
+        "params"
+      ],
       "properties": {
-        "event": { "type": "string", "const": "message.delta" },
-        "params": { "$ref": "#/$defs/MessageDeltaParams" }
+        "event": {
+          "type": "string",
+          "const": "message.delta"
+        },
+        "params": {
+          "$ref": "#/$defs/MessageDeltaParams"
+        }
       }
     },
     "ReplyTerminalEvent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event", "params"],
+      "required": [
+        "event",
+        "params"
+      ],
       "properties": {
-        "event": { "type": "string", "const": "reply.terminal" },
-        "params": { "$ref": "#/$defs/ReplyTerminalParams" }
+        "event": {
+          "type": "string",
+          "const": "reply.terminal"
+        },
+        "params": {
+          "$ref": "#/$defs/ReplyTerminalParams"
+        }
       }
     },
     "StateChangedEvent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event", "params"],
+      "required": [
+        "event",
+        "params"
+      ],
       "properties": {
-        "event": { "type": "string", "const": "state.changed" },
-        "params": { "$ref": "#/$defs/StateChangedParams" }
+        "event": {
+          "type": "string",
+          "const": "state.changed"
+        },
+        "params": {
+          "$ref": "#/$defs/StateChangedParams"
+        }
       }
     },
     "Event": {
       "oneOf": [
-        { "$ref": "#/$defs/RunStartedEvent" },
-        { "$ref": "#/$defs/MessageDeltaEvent" },
-        { "$ref": "#/$defs/ReplyTerminalEvent" },
-        { "$ref": "#/$defs/StateChangedEvent" }
+        {
+          "$ref": "#/$defs/RunStartedEvent"
+        },
+        {
+          "$ref": "#/$defs/MessageDeltaEvent"
+        },
+        {
+          "$ref": "#/$defs/ReplyTerminalEvent"
+        },
+        {
+          "$ref": "#/$defs/StateChangedEvent"
+        },
+        {
+          "$ref": "#/$defs/ApprovalRequestedEvent"
+        }
       ]
+    },
+    "InvocationId": {
+      "$ref": "#/$defs/NonEmptyString"
+    },
+    "ApprovalDecision": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "deny"
+      ]
+    },
+    "ApprovalListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      }
+    },
+    "PendingApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "invocation_id",
+        "tool",
+        "arguments"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/InvocationId"
+        },
+        "tool": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      }
+    },
+    "ApprovalListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "approvals"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PendingApproval"
+          }
+        }
+      }
+    },
+    "ApprovalResolveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "invocation_id",
+        "decision",
+        "operation_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/InvocationId"
+        },
+        "decision": {
+          "$ref": "#/$defs/ApprovalDecision"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
+      }
+    },
+    "ApprovalResolveResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "invocation_id",
+        "decision",
+        "status",
+        "result_text"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/InvocationId"
+        },
+        "decision": {
+          "$ref": "#/$defs/ApprovalDecision"
+        },
+        "status": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "result_text": {
+          "type": "string"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      }
+    },
+    "ApprovalRequestedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "invocation_id",
+        "tool",
+        "arguments"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/InvocationId"
+        },
+        "tool": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      }
+    },
+    "ApprovalListRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "approval.list"
+        },
+        "params": {
+          "$ref": "#/$defs/ApprovalListParams"
+        }
+      }
+    },
+    "ApprovalResolveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "approval.resolve"
+        },
+        "params": {
+          "$ref": "#/$defs/ApprovalResolveParams"
+        }
+      }
+    },
+    "ApprovalRequestedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "params"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "approval.requested"
+        },
+        "params": {
+          "$ref": "#/$defs/ApprovalRequestedParams"
+        }
+      }
     }
   }
 }

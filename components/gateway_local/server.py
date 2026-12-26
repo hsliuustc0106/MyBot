@@ -76,6 +76,7 @@ class GatewayLocal:
         self._server: Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: dict[ServerConnection, str | None] = {}
+        self._features: dict[ServerConnection, frozenset[str]] = {}
         self.url = ""
         self.http_url = ""
         manager.subscribe(self._on_session_event)
@@ -136,6 +137,7 @@ class GatewayLocal:
                 await self._handle_frame(websocket, raw)
         finally:
             self._clients.pop(websocket, None)
+            self._features.pop(websocket, None)
 
     async def _handle_frame(self, websocket: ServerConnection, raw: str) -> None:
         try:
@@ -181,6 +183,11 @@ class GatewayLocal:
         session_id = requested if isinstance(requested, str) and requested else None
         opened = self._manager.open_session(session_id)
         self._clients[websocket] = opened
+        requested = params.get("features")
+        negotiated: list[str] = []
+        if isinstance(requested, list) and "host.approval" in requested:
+            negotiated.append("host.approval")
+        self._features[websocket] = frozenset(negotiated)
         await self._send_json(
             websocket,
             {
@@ -188,7 +195,7 @@ class GatewayLocal:
                 "result": {
                     "protocol": PROTOCOL,
                     "session_id": opened,
-                    "features": [],
+                    "features": negotiated,
                 },
             },
         )
@@ -256,6 +263,43 @@ class GatewayLocal:
                         "last_message_id": snapshot.last_message_id,
                     },
                 )
+                return
+            if method in {"approval.list", "approval.resolve"}:
+                features = self._features.get(websocket, frozenset())
+                if "host.approval" not in features:
+                    await self._send_error(
+                        websocket, request_id, "INVALID", "host.approval required"
+                    )
+                    return
+                if method == "approval.list":
+                    approvals = list(self._manager.list_approvals(opened_session))
+                    await self._send_result(
+                        websocket,
+                        request_id,
+                        {"session_id": opened_session, "approvals": approvals},
+                    )
+                    return
+                invocation_id = params.get("invocation_id")
+                decision = params.get("decision")
+                operation_id = params.get("operation_id")
+                if (
+                    not isinstance(invocation_id, str)
+                    or invocation_id == ""
+                    or not isinstance(decision, str)
+                    or decision not in {"approve", "deny"}
+                    or not isinstance(operation_id, str)
+                    or operation_id == ""
+                ):
+                    await self._send_error(websocket, request_id, "INVALID", "bad approval.resolve")
+                    return
+                resolved = await asyncio.to_thread(
+                    self._manager.resolve_approval,
+                    opened_session,
+                    invocation_id,
+                    decision,
+                    operation_id,
+                )
+                await self._send_result(websocket, request_id, resolved)
                 return
             if method == "history.clear":
                 operation_id = params.get("operation_id")

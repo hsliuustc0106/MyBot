@@ -17,6 +17,8 @@ ErrorCode = Literal["BUSY", "CONFLICT", "NOT_FOUND", "UNAVAILABLE", "UNAUTHORIZE
 SessionState = Literal["idle", "running"]
 OperationStatus = Literal["accepted", "running", "completed", "cancelled", "failed", "unknown"]
 RequestId = NonEmptyString
+InvocationId = NonEmptyString
+ApprovalDecision = Literal["approve", "deny"]
 
 
 class ErrorObject(TypedDict):
@@ -268,6 +270,62 @@ class StateChangedEvent(TypedDict):
     params: StateChangedParams
 
 
+class ApprovalListParams(TypedDict):
+    session_id: SessionId
+
+
+class PendingApproval(TypedDict):
+    session_id: SessionId
+    invocation_id: InvocationId
+    tool: NonEmptyString
+    arguments: dict[str, object]
+
+
+class ApprovalListResult(TypedDict):
+    session_id: SessionId
+    approvals: list[PendingApproval]
+
+
+class ApprovalResolveParams(TypedDict):
+    session_id: SessionId
+    invocation_id: InvocationId
+    decision: ApprovalDecision
+    operation_id: OperationId
+
+
+class ApprovalResolveResult(TypedDict):
+    session_id: SessionId
+    invocation_id: InvocationId
+    decision: ApprovalDecision
+    status: NonEmptyString
+    result_text: str
+    run_id: NotRequired[RunId]
+
+
+class ApprovalRequestedParams(TypedDict):
+    session_id: SessionId
+    invocation_id: InvocationId
+    tool: NonEmptyString
+    arguments: dict[str, object]
+
+
+class ApprovalListRequest(TypedDict):
+    id: RequestId
+    method: Literal["approval.list"]
+    params: ApprovalListParams
+
+
+class ApprovalResolveRequest(TypedDict):
+    id: RequestId
+    method: Literal["approval.resolve"]
+    params: ApprovalResolveParams
+
+
+class ApprovalRequestedEvent(TypedDict):
+    event: Literal["approval.requested"]
+    params: ApprovalRequestedParams
+
+
 Message = (
     UserMessage
     | AssistantCompletedMessage
@@ -290,8 +348,16 @@ Request = (
     | OperationGetRequest
     | StateSyncRequest
     | HistoryClearRequest
+    | ApprovalListRequest
+    | ApprovalResolveRequest
 )
-Event = RunStartedEvent | MessageDeltaEvent | ReplyTerminalEvent | StateChangedEvent
+Event = (
+    RunStartedEvent
+    | MessageDeltaEvent
+    | ReplyTerminalEvent
+    | StateChangedEvent
+    | ApprovalRequestedEvent
+)
 
 METHODS: tuple[str, ...] = (
     "session.open",
@@ -301,10 +367,13 @@ METHODS: tuple[str, ...] = (
     "operation.get",
     "state.sync",
     "history.clear",
+    "approval.list",
+    "approval.resolve",
 )
 EVENTS: tuple[str, ...] = (
     "run.started",
     "message.delta",
     "reply.terminal",
     "state.changed",
+    "approval.requested",
 )

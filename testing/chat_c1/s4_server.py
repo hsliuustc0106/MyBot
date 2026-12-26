@@ -42,6 +42,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--llm-base-url")
     parser.add_argument("--hold-before-commit", type=Path)
     parser.add_argument("--pid-file", type=Path)
+    parser.add_argument("--test-tools", action="store_true")
+    parser.add_argument("--disable-host-mcp", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -69,6 +71,8 @@ async def run(args: argparse.Namespace) -> None:
             dsh_home=args.dsh_home,
             workspace=args.workspace,
             llm_base_url=args.llm_base_url,
+            test_tools=args.test_tools,
+            enable_host_mcp=not args.disable_host_mcp,
         ),
         before_commit=_hold if hold is not None else None,
     )

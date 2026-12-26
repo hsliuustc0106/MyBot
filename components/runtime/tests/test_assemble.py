@@ -25,6 +25,8 @@ def test_assemble_defaults_to_selecting_configured_fake(tmp_path: Path) -> None:
         assert assembled.gateway.url == ""
     finally:
         assembled.store.close()
+        if assembled.host_mcp is not None:
+            assembled.host_mcp.stop()
 
 
 def test_startup_recovers_unknown_before_gateway_opens(tmp_path: Path) -> None:
@@ -74,7 +76,6 @@ def test_startup_recovers_unknown_before_gateway_opens(tmp_path: Path) -> None:
             run = assembled.store.get_run(accepted.run_id)
             assert run.status == "unknown"
         finally:
-            await assembled.gateway.stop()
-            assembled.store.close()
+            await assembled.stop()
 
     asyncio.run(body())
