@@ -13,7 +13,10 @@ from urllib.parse import urlparse
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 
-SOURCE_SUFFIXES: frozenset[str] = frozenset({".py", ".ts", ".tsx", ".js", ".mjs"})
+SOURCE_SUFFIXES: frozenset[str] = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+)
+JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {
         ".git",
@@ -43,7 +46,7 @@ _REPO_PATH_RE = re.compile(
     r"(?:#(?P<anchor>[^\s#]+)|:(?P<line>[1-9][0-9]*)(?::(?P<column>[1-9][0-9]*))?)?$"
 )
 
-_JS_REGEX_PREFIX_CHARS = frozenset("([{,;:?=!~*&|+-^%<>")
+_JS_REGEX_PREFIX_CHARS = frozenset("([{,;:?=!~*&|^%<>")
 _JS_REGEX_PREFIX_WORDS = frozenset(
     {
         "return",
@@ -119,7 +122,7 @@ def scan_file(
     suffix = path.suffix.lower()
     if suffix == ".py":
         return scan_python(text, path=label, repo_root=repo_root)
-    return scan_js(text, path=label, tsx=suffix == ".tsx", repo_root=repo_root)
+    return scan_js(text, path=label, tsx=suffix in JSX_SUFFIXES, repo_root=repo_root)
 
 
 def scan_python(
@@ -189,7 +192,7 @@ def _should_skip(relative: Path) -> bool:
 
 
 def _is_allowed_shebang(line: int, column: int, text: str) -> bool:
-    return line == 1 and column == 0 and text.startswith("#!")
+    return line == 1 and column == 0 and text.startswith("#!/")
 
 
 def _python_comment_body(text: str) -> str:
@@ -257,7 +260,13 @@ class _JsScanner:
 
     def scan(self) -> tuple[CommentHit, ...]:
         if self._text.startswith("#!"):
-            self._skip_line()
+            if self._text.startswith("#!/"):
+                self._skip_line()
+            else:
+                line_end = self._text.find("\n")
+                raw = self._text if line_end < 0 else self._text[:line_end]
+                self._hits.append(CommentHit(path=self._path, line=1, text=raw))
+                self._skip_line()
         while self._index < self._length:
             char = self._text[self._index]
             if char in " \t\r\n\f\v":
@@ -421,7 +430,12 @@ class _JsScanner:
                 self._take_number()
                 self._regex_allowed = False
                 continue
-            if char in _JS_REGEX_PREFIX_CHARS:
+            if char in {"+", "-"}:
+                doubled = self._peek(1) == char
+                self._regex_allowed = not doubled
+                if doubled:
+                    self._index += 1
+            elif char in _JS_REGEX_PREFIX_CHARS:
                 self._regex_allowed = True
             elif char in {")", "]", "."}:
                 self._regex_allowed = False
@@ -602,7 +616,12 @@ class _JsScanner:
                 self._take_number()
                 self._regex_allowed = False
                 continue
-            if char in _JS_REGEX_PREFIX_CHARS:
+            if char in {"+", "-"}:
+                doubled = self._peek(1) == char
+                self._regex_allowed = not doubled
+                if doubled:
+                    self._index += 1
+            elif char in _JS_REGEX_PREFIX_CHARS:
                 self._regex_allowed = True
             elif char in {")", "]", "."}:
                 self._regex_allowed = False
@@ -663,14 +682,14 @@ class _JsScanner:
             if self._peek(1) == "." and self._peek(2) == ".":
                 self._index += 2
             self._regex_allowed = False
-        elif char in {";", ",", ":"} or char in _JS_REGEX_PREFIX_CHARS:
-            self._regex_allowed = True
-            self._pending_block_brace = False
         elif char in {"+", "-"}:
             doubled = self._peek(1) == char
             self._regex_allowed = not doubled
             if doubled:
                 self._index += 1
+            self._pending_block_brace = False
+        elif char in {";", ",", ":"} or char in _JS_REGEX_PREFIX_CHARS:
+            self._regex_allowed = True
             self._pending_block_brace = False
         else:
             self._regex_allowed = True

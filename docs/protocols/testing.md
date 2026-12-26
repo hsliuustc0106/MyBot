@@ -21,7 +21,7 @@ uv run python -m tools.ci.check
 
 `uv run python -m tools.ci.check` 依次执行 `ruff check .`、`ruff format --check .`、`pyright`、`python -m tools.ci.comment_ban`、`python -m tools.archgate`、`python -m tools.ci.lane validate` 与 `python -m tools.ci.lane run --lane L0`。默认失败即停。`--keep-going` 跑完剩余步骤后仍以非零状态退出。`--skip-pytest` 跳过 L0 用例，只做静态检查与注册表校验。
 
-`python -m tools.ci.comment_ban` 扫描 `.py`、`.ts`、`.tsx`、`.js`、`.mjs`。Python 用 `tokenize`，JS/TS 用扫描器，因此字符串、正则和 URL 里的 `#`、`//`、`/*` 不会误报。只允许第 1 行 shebang，以及正文仅为 `http://` 或 `https://` URL、或仓库内已存在相对路径的注释。路径可带 `#anchor` 或 `:line`。说明文字、TODO、`# noqa`、`# type: ignore`、`# pyright:`、`@ts-ignore`、`eslint-disable` 一律硬失败。`node_modules/` 与构建产物不在扫描范围内。负例夹具以 `*.fixture` 入库，避免把故意违规的注释写进真实源文件。
+`python -m tools.ci.comment_ban` 扫描 `.py`、`.ts`、`.tsx`、`.js`、`.jsx`、`.mjs`、`.cjs`、`.mts`、`.cts`。Python 用 `tokenize`，JS/TS 用扫描器，因此字符串、正则和 URL 里的 `#`、`//`、`/*` 不会误报。只允许第 1 行 shebang，以及正文仅为 `http://` 或 `https://` URL、或仓库内已存在相对路径的注释。路径可带 `#anchor` 或 `:line`。说明文字、TODO、`# noqa`、`# type: ignore`、`# pyright:`、`@ts-ignore`、`eslint-disable` 一律硬失败。`node_modules/` 与构建产物不在扫描范围内。负例夹具以 `*.fixture` 入库，避免把故意违规的注释写进真实源文件。
 
 分步命令仍然可用：
 

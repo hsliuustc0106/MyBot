@@ -29,6 +29,12 @@ def test_python_line_one_shebang_is_allowed() -> None:
     assert hits == ()
 
 
+def test_python_line_one_invalid_hashbang_is_rejected() -> None:
+    hits = scan_python("#! TODO: bypass\nVALUE = 1\n", path="sample.py", repo_root=ROOT)
+    assert len(hits) == 1
+    assert hits[0].line == 1
+
+
 def test_python_shebang_after_line_one_is_rejected() -> None:
     hits = scan_python("VALUE = 1\n#!/usr/bin/env python3\n", path="sample.py", repo_root=ROOT)
     assert len(hits) == 1
@@ -122,6 +128,24 @@ def test_js_line_one_shebang_is_allowed() -> None:
     assert hits == ()
 
 
+def test_js_line_one_invalid_hashbang_is_rejected() -> None:
+    hits = scan_js("#! TODO: bypass\nconst value = 1;\n", path="sample.js", repo_root=ROOT)
+    ts_hits = scan_js("#! TODO: bypass\nconst value = 1;\n", path="sample.ts", repo_root=ROOT)
+    assert len(hits) == 1
+    assert hits[0].line == 1
+    assert len(ts_hits) == 1
+    assert ts_hits[0].line == 1
+
+
+def test_js_increment_division_does_not_hide_comments() -> None:
+    increment = scan_js("const y = x++ / 2; // forbidden prose\n", path="a.ts", repo_root=ROOT)
+    decrement = scan_js("const y = x-- / 2; // forbidden prose\n", path="a.ts", repo_root=ROOT)
+    assert len(increment) == 1
+    assert increment[0].line == 1
+    assert len(decrement) == 1
+    assert decrement[0].line == 1
+
+
 def test_tsx_generic_arrow_does_not_hide_later_comments() -> None:
     sources = (
         "const id = <T,>(x: T) => x;\n// hidden prose\n/* hidden block */\n",
@@ -203,7 +227,7 @@ def _scan_fixture(name: str) -> tuple[CommentHit, ...]:
     text = (FIXTURES / f"{name}.fixture").read_text(encoding="utf-8")
     if name.endswith(".py"):
         return scan_python(text, path=name, repo_root=ROOT)
-    return scan_js(text, path=name, tsx=name.endswith(".tsx"), repo_root=ROOT)
+    return scan_js(text, path=name, tsx=name.endswith((".tsx", ".jsx")), repo_root=ROOT)
 
 
 def test_cli_fails_on_fixture_tree_with_prose(tmp_path: Path, capsys: CaptureFixture[str]) -> None:
