@@ -1,0 +1,44 @@
+schema_version: 1
+cases:
+  - id: archgate-rules
+    path: tools/archgate/tests/test_archgate.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: archgate-schema
+    path: tools/archgate/tests/test_schema.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-repo-guard
+    path: tools/ci/tests/test_repo_guard.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-repo-skeleton
+    path: tools/ci/tests/test_repo_skeleton.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-weaken
+    path: tools/ci/tests/test_weaken.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-registry
+    path: tools/ci/tests/test_registry.py
+    lane: L0
+    status: active
+    participants:
+      real: []
+  - id: ci-lane
+    path: tools/ci/tests/test_lane.py
+    lane: L0
+    status: active
+    participants:
+      real: []

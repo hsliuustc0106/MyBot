@@ -4,11 +4,11 @@
 
 | 层 | 含义 | 何时出现 |
 | --- | --- | --- |
-| L0 | 仓库门禁：格式与静态检查、archgate、注册表、密钥扫描、体积 | S0 逐步补齐；目前为 ruff、pyright、pytest、archgate AG-01…AG-06 |
+| L0 | 仓库门禁：格式与静态检查、archgate、注册表、密钥扫描、体积 | S0 逐步补齐；目前为 ruff、pyright、pytest、archgate AG-01…AG-06、注册表校验 |
 | L1 | 无界面契约与组件测试 | S1 起 |
 | L2 / L3 | 需要真实参与者的集成与端到端（含 Playwright、真实 DSH） | S3 起；`participants.real` 必须非空 |
 
-用例注册表与 `tools/ci/lane.py` 属于 S0 的后续 PR，本阶段不创建。
+用例注册表位于 [`testing/catalog/cases.yaml`](../../testing/catalog/cases.yaml)，schema 位于 [`testing/catalog/cases.schema.json`](../../testing/catalog/cases.schema.json)。校验器与 lane CLI 位于 `tools/ci/registry.py` 与 `tools/ci/lane.py`。
 
 仓库级测试放在 `tools/ci/tests/` 与 `tools/archgate/tests/`，不放在仓库根目录的 `tests/`。组件测试必须位于该组件 `tests.roots` 声明的路径下，见 [archgate.md](archgate.md)。
 
@@ -21,9 +21,10 @@ uv run ruff format --check
 uv run pyright
 uv run pytest
 uv run python -m tools.archgate
+uv run python -m tools.ci.lane validate
 ```
 
-`.github/workflows/pr.yml` 在拉取请求上跑同样这些检查。archgate 负例夹具若不能以 `.py` 直接入库，测试从夹具目录中已提交的 `*.fixture` 文件物化后再跑门禁，见 [archgate.md](archgate.md)。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：`trusted/` 检出当前 `main`（`base.ref`），从该树取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集测试 node id 时只对 `base` 与 `head` 树做静态 AST 解析，不 import、不执行其中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。`@pytest.mark.parametrize` 仅静态展开可解析的用例；fixture 装饰的 `test_*` 不计入。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置，以及逃出仓库树的符号链接，一律失败关闭。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
+`.github/workflows/pr.yml` 在拉取请求上跑 ruff、ruff format、pyright、pytest 与 archgate。注册表校验由 pytest 中的仓库级测试执行。archgate 负例夹具若不能以 `.py` 直接入库，测试从夹具目录中已提交的 `*.fixture` 文件物化后再跑门禁，见 [archgate.md](archgate.md)。`.github/workflows/repo-guard.yml` 由 `pull_request_target` 触发：`trusted/` 检出当前 `main`（`base.ref`），从该树取闸门脚本，对 PR 树运行削弱检测。`main` 的 pytest 从 `trusted/` 运行，`MYBOT_REPO_ROOT` 指向 PR 树，当前骨架测试只读取该树中的文件。后续切片目录是否存在只由测试文件所在树判断。`repo-guard.yml` 的安全断言读取 PR 树。收集测试 node id 时只对 `base` 与 `head` 树做静态 AST 解析，不 import、不执行其中的 `conftest.py` 或测试模块，也不对不可信代码调用 pytest。`@pytest.mark.parametrize` 仅静态展开可解析的用例；fixture 装饰的 `test_*` 不计入。语法错误、非 UTF-8、无法读取的测试文件、无法解析的 pytest 配置，以及逃出仓库树的符号链接，一律失败关闭。权限只读、无密钥、无缓存。fork PR 失败关闭。`main.yml` 与完整 L0 一条命令仍留给 S0 的后续 PR。QA 在触及门禁的 PR 上须用 `main` 的测试检查 PR。
 
 ## repo-guard 覆盖的工具配置
 
@@ -33,11 +34,40 @@ uv run python -m tools.archgate
 - pytest：按 pytest 9 的实际优先级判定配置文件：`pytest.toml`、`.pytest.toml`、`pytest.ini`、`.pytest.ini`、根 `pyproject.toml` 的 `[tool.pytest]` / `[tool.pytest.ini_options]`、`tox.ini` 的 `[pytest]`、`setup.cfg` 的 `[tool:pytest]`。删除或清空 pytest 配置视为削弱。新增根目录 pytest 配置文件一律失败关闭。静态收集 node id 时读取各树自己的 `testpaths`、`python_files`、`python_classes`、`python_functions` 与 `norecursedirs`，并始终包含 pytest 默认模式，避免靠收窄配置把既有测试从收集结果中藏掉。收集过程不执行 `addopts`，也不启动 pytest。新增或变更的 `addopts` 记号按白名单失败关闭：只允许 `-q`、`-v` 及其重复形式（如 `-qq`、`-vv`）、`--tb=<value>` / `--tb <value>`、`-r<chars>`、`-W<value>` / `-W <value>`。TOML 列表型 `addopts` 按原始 `list[str]` 逐项校验，不得先拼接再 `shlex.split`；仅 INI 字符串与 TOML 字符串型 `addopts` 使用 `shlex.split`。字符串型 `addopts` 经 shlex 解析后，单横线短选项簇按 pytest 语义从左到右扫描：`-r`、`-W` 与 `-o`/`-c`/`-p`/`-k`/`-m` 会吞掉簇内剩余字符作为取值，扫描在第一个取值选项处停止。簇内只允许 `q`/`v` 旗标以及取值选项 `-r`/`-W`。因此 `-rp`、`-rA`、`-rfEp`、`-qrp`、`-qrA`、`-W ignore::DeprecationWarning`、`--tb=short` 可通过；`-qoxfail_strict=false`、`-qc x.ini`、`-pno:cacheprovider`、`-qp x`、`--co`、`--collect-only`、`--setup-plan`、`--setup-only` 以及未知长选项与缩写一律失败。`norecursedirs`、`python_files` 被新增或修改视为削弱。
 - pyright 文件级 `# pyright:` 注释只统计 tokenize 得到的 COMMENT。文档字符串或普通字符串里的同样文字不算削弱；真正的注释仍算削弱。同时比较 pyright 实际分析的 Python 文件集合，收窄视为削弱。
 
-## 注册与隔离（后续）
+## 注册与隔离
 
-- 磁盘上的用例文件必须有注册项；新增未注册文件应失败。
-- `quarantined` 必须带关联 issue 与到期日。
-- L2/L3 的 `participants.real` 必须非空。
+注册表校验失败即拒绝，没有警告级旁路。未知字段失败。
+
+### `cases.yaml` 字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `schema_version` | 当前必须为 `1` |
+| `cases` | 注册项数组 |
+| `cases[].id` | 唯一标识，匹配 `^[a-z][a-z0-9-]*$` |
+| `cases[].path` | 相对仓库根的 POSIX 用例文件路径 |
+| `cases[].lane` | `L0` / `L1` / `L2` / `L3` |
+| `cases[].status` | `active` 或 `quarantined` |
+| `cases[].participants.real` | 真实参与者；条目必须含非空白字符；L2/L3 必须非空 |
+| `cases[].participants.fake` | 可选的假参与者 |
+| `cases[].quarantine.issue` | 关联 issue，格式 `#<编号>`；`quarantined` 必填 |
+| `cases[].quarantine.expires` | 到期日 `YYYY-MM-DD`；`quarantined` 必填 |
+
+`status: active` 不得带 `quarantine`。`status: quarantined` 必须同时提供 `quarantine.issue` 与 `quarantine.expires`。到期日必须是合法日历日期，且不得早于校验当日（UTC）。缺字段、格式无效或已过期均为硬失败。
+
+### 磁盘一致性
+
+已登记的测试根路径为 `tools/ci/tests/`、`tools/archgate/tests/`，以及各组件 `component.toml` 中声明的 `tests.roots`。这些根路径下的用例文件（`test_*.py`、`*_test.py`、`*.test.ts` / `*.spec.ts`、`*.test.js` / `*.spec.js`）必须有且仅有一条注册项。`conftest.py` 不是用例文件。注册项指向的文件必须存在。新增未注册用例文件必须失败。
+
+### `tools/ci/lane.py`
+
+```bash
+uv run python -m tools.ci.lane validate
+uv run python -m tools.ci.lane list --lane L0
+uv run python -m tools.ci.lane run --lane L0
+```
+
+`validate` 只校验注册表。`list` 按 lane 列出用例；默认不含 `quarantined`，`--include-quarantined` 可包含。`run` 先校验注册表，再对指定 lane 的 `active` Python 用例调用 pytest。若存在不受支持的用例扩展名，`run` 失败关闭。校验失败、运行器不受支持或测试失败时以非零状态退出。
 
 ## 密钥扫描正例
 

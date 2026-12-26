@@ -21,6 +21,7 @@ uv run ruff check
 uv run pyright
 uv run pytest
 uv run python -m tools.archgate
+uv run python -m tools.ci.lane validate
 ```
 
 4. 打开指向 `main` 的拉取请求，说明做了什么、如何验证、有何偏离与未决问题。
