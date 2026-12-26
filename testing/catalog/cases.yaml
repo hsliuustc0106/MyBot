@@ -54,6 +54,12 @@ cases:
     status: active
     participants:
       real: []
+  - id: ci-comment-ban
+    path: tools/ci/tests/test_comment_ban.py
+    lane: L0
+    status: active
+    participants:
+      real: []
   - id: chat-c1-schema
     path: testing/chat_c1/tests/test_schema.py
     lane: L1

@@ -19,6 +19,7 @@
 - 本机至少跑：`uv run python -m tools.ci.check`。分步命令见 `docs/protocols/testing.md`。
 - AG-01…AG-08 由 archgate 硬失败执行。AG-09 为警告级。注册表校验与 L0 用例必须通过。
 - 故意违规的样例必须被拒绝；不得为了让检查变绿而削弱规则。
+- Python 与 JS/TS 源文件注释由 `python -m tools.ci.comment_ban` 硬失败检查。只允许第 1 行 shebang，以及正文仅为 URL 或仓库内已存在路径的注释。
 
 ## 禁止入库
 

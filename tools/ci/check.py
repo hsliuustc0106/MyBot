@@ -42,6 +42,7 @@ def l0_steps(*, skip_pytest: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
         ("ruff check", ("ruff", "check", ".")),
         ("ruff format", ("ruff", "format", "--check", ".")),
         ("pyright", ("pyright",)),
+        ("comment ban", (sys.executable, "-m", "tools.ci.comment_ban")),
         ("archgate", (sys.executable, "-m", "tools.archgate")),
         ("lane validate", (sys.executable, "-m", "tools.ci.lane", "validate")),
     ]

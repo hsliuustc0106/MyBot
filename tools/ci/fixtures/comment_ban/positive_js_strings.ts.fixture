@@ -1,0 +1,3 @@
+export const hash = "not a comment # still a string";
+export const url = "https://example.com/path";
+export const pattern = /https:\/\//;

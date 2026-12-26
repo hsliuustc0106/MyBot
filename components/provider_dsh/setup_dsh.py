@@ -27,7 +27,7 @@ from provider_dsh.paths import (
 
 _NODE_VERSION = "24.22.3"
 _NODE_DIST_ROOT = f"https://nodejs.org/dist/v{_NODE_VERSION}"
-# Digests from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt
+# https://nodejs.org/dist/v24.22.3/SHASUMS256.txt
 _NODE_SHA256: dict[str, str] = {
     "node-v24.22.3-darwin-arm64.tar.gz": (
         "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd"

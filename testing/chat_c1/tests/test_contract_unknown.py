@@ -38,7 +38,6 @@ def test_contract_server_killed_unknown() -> None:
                 restarted, restarted_url = spawn_gateway(db_path, port=port, script="reply")
                 try:
                     await client.reconnect()
-                    # reconnect uses the original URL stored on the client
                     del restarted_url
                     await client.open_session(TOKEN, session_id=session_id)
                     operation = await client.request(

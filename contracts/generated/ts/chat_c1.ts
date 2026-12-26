@@ -1,5 +1,3 @@
-// Generated from contracts/schemas/chat-c1.v0.schema.json. Do not edit.
-
 export const PROTOCOL = "CHAT-C1/v0" as const;
 
 export type ProtocolId = "CHAT-C1/v0";

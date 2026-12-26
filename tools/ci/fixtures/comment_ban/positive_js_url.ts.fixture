@@ -1,0 +1,2 @@
+// https://example.com/docs
+export const value = 1;

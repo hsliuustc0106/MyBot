@@ -39,6 +39,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "docs/features/_template/feature.md",
     "tools/ci/__init__.py",
     "tools/ci/weaken.py",
+    "tools/ci/comment_ban.py",
     "tools/ci/yaml_load.py",
     "tools/ci/repo_guard.py",
     "tools/ci/tests/test_repo_skeleton.py",
@@ -66,9 +67,6 @@ def test_required_files_exist() -> None:
 
 
 def test_later_slice_trees_are_absent() -> None:
-    # Slice-local invariant for the tree that owns this test file.
-    # repo-guard sets MYBOT_REPO_ROOT to the PR tree; later slices may add
-    # components/, so this check must not run against ROOT.
     present = [
         prefix for prefix in FORBIDDEN_PREFIXES if (_DEFAULT_ROOT / prefix.rstrip("/")).exists()
     ]
