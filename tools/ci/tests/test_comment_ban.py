@@ -122,6 +122,54 @@ def test_js_line_one_shebang_is_allowed() -> None:
     assert hits == ()
 
 
+def test_tsx_generic_arrow_does_not_hide_later_comments() -> None:
+    sources = (
+        "const id = <T,>(x: T) => x;\n// hidden prose\n/* hidden block */\n",
+        "return <T,>(x: T) => x;\n// hidden prose\n",
+        "const id = <T extends Foo>(x: T) => x;\n// hidden prose\n",
+        "const id = <T extends string>(x: T) => x;\n// hidden prose\n",
+        "const id = <T, U>(a: T, b: U) => a;\n// hidden prose\n",
+    )
+    for source in sources:
+        hits = scan_js(source, path="sample.tsx", tsx=True, repo_root=ROOT)
+        assert hits, source
+        assert any("hidden" in hit.text for hit in hits), source
+
+
+def test_tsx_jsx_text_with_slashes_and_urls_is_allowed() -> None:
+    url = scan_js(
+        "const el = <div>https://example.com</div>;\n",
+        path="sample.tsx",
+        tsx=True,
+        repo_root=ROOT,
+    )
+    slashes = scan_js(
+        "const el = <div>see // not a comment</div>;\n",
+        path="sample.tsx",
+        tsx=True,
+        repo_root=ROOT,
+    )
+    after = scan_js(
+        "const el = <div>https://example.com</div>;\n// hidden prose\n",
+        path="sample.tsx",
+        tsx=True,
+        repo_root=ROOT,
+    )
+    assert url == ()
+    assert slashes == ()
+    assert len(after) == 1
+    assert after[0].line == 2
+
+
+def test_comment_ban_scans_sources_under_log_directories(tmp_path: Path) -> None:
+    log_dir = tmp_path / "components" / "demo" / "log"
+    log_dir.mkdir(parents=True)
+    (log_dir / "mod.py").write_text("VALUE = 1  # prose\n", encoding="utf-8")
+    hits = scan_repo(tmp_path)
+    assert len(hits) == 1
+    assert hits[0].path == "components/demo/log/mod.py"
+
+
 def test_fixture_files_match_expected_outcomes() -> None:
     allowed = (
         "positive_python_shebang.py",

@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _should_skip(relative: Path) -> bool:
     parts = relative.parts
-    if any(part in SKIP_DIR_NAMES or part.lower() in {"dsh_home", "logs", "log"} for part in parts):
+    if any(part in SKIP_DIR_NAMES or part.lower() == "dsh_home" for part in parts):
         return True
     posix = relative.as_posix()
     return posix.startswith(FIXTURE_PREFIX)
@@ -305,6 +305,9 @@ class _JsScanner:
                 self._pending_block_brace = False
                 continue
             if self._tsx and char == "<" and self._regex_allowed:
+                if self._looks_like_tsx_type_params():
+                    self._take_punct(char)
+                    continue
                 self._take_jsx()
                 self._regex_allowed = False
                 continue
@@ -450,6 +453,51 @@ class _JsScanner:
                 return
             self._index += 1
 
+    def _looks_like_tsx_type_params(self) -> bool:
+        index = self._skip_ws_ahead(self._index + 1)
+        if self._keyword_ahead(index, "const"):
+            index = self._skip_ws_ahead(index + 5)
+        ident, index = self._read_ident_ahead(index)
+        if not ident:
+            return False
+        index = self._skip_ws_ahead(index)
+        if index >= self._length:
+            return False
+        if self._text[index] in {",", "="}:
+            return True
+        return self._keyword_ahead(index, "extends")
+
+    def _skip_ws_ahead(self, index: int) -> int:
+        while index < self._length and self._text[index] in " \t\r\n\f\v":
+            index += 1
+        return index
+
+    def _read_ident_ahead(self, index: int) -> tuple[str, int]:
+        if index >= self._length:
+            return "", index
+        char = self._text[index]
+        if not (char.isalpha() or char in {"_", "$"}):
+            return "", index
+        start = index
+        index += 1
+        while index < self._length:
+            char = self._text[index]
+            if char.isalnum() or char in {"_", "$"}:
+                index += 1
+                continue
+            break
+        return self._text[start:index], index
+
+    def _keyword_ahead(self, index: int, keyword: str) -> bool:
+        end = index + len(keyword)
+        if self._text[index:end] != keyword:
+            return False
+        if end < self._length:
+            char = self._text[end]
+            if char.isalnum() or char in {"_", "$"}:
+                return False
+        return True
+
     def _take_jsx(self) -> None:
         self._index += 1
         while self._index < self._length:
@@ -535,6 +583,10 @@ class _JsScanner:
                 self._index += 1
                 continue
             if self._tsx and char == "<" and self._regex_allowed:
+                if self._looks_like_tsx_type_params():
+                    self._index += 1
+                    self._regex_allowed = True
+                    continue
                 self._take_jsx()
                 self._regex_allowed = False
                 continue

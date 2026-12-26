@@ -2061,6 +2061,17 @@ def test_removed_comment_ban_gate_fails(tmp_path: Path) -> None:
     assert any(finding.rule == "comment-ban-removed" for finding in report.findings)
 
 
+def test_unwired_comment_ban_gate_fails(tmp_path: Path) -> None:
+    base, head = _pair(tmp_path)
+    _write(base, "tools/ci/comment_ban.py", "VALUE = 1\n")
+    _write(head, "tools/ci/comment_ban.py", "VALUE = 1\n")
+    _write(base, "tools/ci/check.py", "python -m tools.ci.comment_ban\n")
+    _write(head, "tools/ci/check.py", "print('gate removed')\n")
+    report = compare_trees(base, head)
+    assert report.failed is True
+    assert any(finding.rule == "comment-ban-unwired" for finding in report.findings)
+
+
 def test_toml_list_addopts_quote_differential_fails(tmp_path: Path) -> None:
     base, head = _pair(tmp_path)
     _write(
