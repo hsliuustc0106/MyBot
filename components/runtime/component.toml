@@ -1,0 +1,25 @@
+name = "runtime"
+kind = "service"
+language = "python"
+owner = "mybot"
+summary = "按配置装配 control_store、harness、Session Manager 与 Gateway，并执行启动顺序。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = []
+
+[dependencies]
+allowed = [
+    "control_store",
+    "gateway_local",
+    "harness",
+    "provider_dsh",
+    "session_manager",
+    "pytest",
+    "testing",
+]
+
+[tests]
+roots = ["tests"]

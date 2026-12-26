@@ -115,6 +115,13 @@ class RunRecord:
 
 
 @dataclass(frozen=True)
+class HarnessBinding:
+    session_id: str
+    binding_id: str | None
+    durable: bool
+
+
+@dataclass(frozen=True)
 class OperationRecord:
     id: str
     session_id: str
@@ -243,6 +250,54 @@ class ControlStore:
 
     def user_version(self) -> int:
         return self._read(lambda conn: int(conn.execute("PRAGMA user_version").fetchone()[0]))
+
+    def save_harness_binding(
+        self,
+        session_id: str,
+        binding_id: str,
+        *,
+        durable: bool = True,
+    ) -> None:
+        self._writer.submit(
+            lambda: self._save_harness_binding(session_id, binding_id, durable=durable)
+        )
+
+    def get_harness_binding(self, session_id: str) -> HarnessBinding | None:
+        def _get(conn: sqlite3.Connection) -> HarnessBinding | None:
+            row = conn.execute(
+                """
+                SELECT session_id, binding_id, durable
+                FROM harness_bindings WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return HarnessBinding(
+                session_id=str(row["session_id"]),
+                binding_id=None if row["binding_id"] is None else str(row["binding_id"]),
+                durable=bool(row["durable"]),
+            )
+
+        return self._read(_get)
+
+    def last_terminal_run(self, session_id: str) -> RunRecord | None:
+        def _get(conn: sqlite3.Connection) -> RunRecord | None:
+            row = conn.execute(
+                """
+                SELECT id, session_id, operation_id, status, stop_requested
+                FROM runs
+                WHERE session_id = ? AND status IN ('completed', 'cancelled', 'failed', 'unknown')
+                ORDER BY COALESCE(terminal_at, created_at) DESC, id DESC
+                LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return _run_from_row(row)
+
+        return self._read(_get)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
@@ -671,6 +726,27 @@ class ControlStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DELETE FROM run_drafts WHERE expires_at < ?", (_now(),))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _save_harness_binding(self, session_id: str, binding_id: str, *, durable: bool) -> None:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_session(conn, session_id)
+            conn.execute(
+                """
+                INSERT INTO harness_bindings (session_id, binding_id, durable, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    binding_id = excluded.binding_id,
+                    durable = excluded.durable,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, binding_id, 1 if durable else 0, _now()),
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

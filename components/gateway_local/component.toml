@@ -15,6 +15,7 @@ allowed = [
     "session_manager",
     "control_store",
     "harness",
+    "runtime",
     "websockets",
     "pytest",
     "contracts",

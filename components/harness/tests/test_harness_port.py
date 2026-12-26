@@ -29,6 +29,9 @@ class _StubHarness:
     def close_session(self, session_id: str) -> None:
         del session_id
 
+    def delete_session(self, session_id: str) -> None:
+        del session_id
+
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         del session_id, text
         yield TurnChunk(run_id=run_id, seq=1, delta="hi")

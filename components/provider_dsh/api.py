@@ -20,11 +20,17 @@ from harness.api import (
     TurnInterrupted,
 )
 from provider_dsh.acp import AcpClient, JsonDict
-from provider_dsh.home import delete_closed_session, prepare_dsh_home
+from provider_dsh.home import delete_closed_session, find_session_dir, prepare_dsh_home
 from provider_dsh.jsonutil import as_json_dict
 from provider_dsh.profile import write_profile_patch
-from provider_dsh.setup_dsh import resolve_node
+from provider_dsh.setup_dsh import ensure_runtime, resolve_node
 from provider_dsh.verify import require_patched_runtime
+
+__all__ = [
+    "DshHarness",
+    "ensure_runtime",
+    "find_session_dir",
+]
 
 
 class DshHarness:
@@ -241,6 +247,8 @@ class DshHarness:
             text = "".join(self._chunks)
             session_id = self._active_session
         if prompt_error is not None:
+            if self._chunks:
+                return TurnInterrupted(run_id=run_id, reason="prompt failed after stream")
             return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
         stop = result.get("stopReason")
         if stop == "cancelled":
