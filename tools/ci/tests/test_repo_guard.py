@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from tools.ci.repo_guard import main
+from tools.ci.weaken import collect_test_node_ids, compare_trees
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[3]
 _ENV_ROOT = os.environ.get("MYBOT_REPO_ROOT")
@@ -196,3 +197,449 @@ def test_workflow_does_not_contain_assembled_fake_tokens() -> None:
     fake_github = "github_pat_" + ("B" * 22)
     assert fake_pat not in text
     assert fake_github not in text
+
+
+def test_repo_guard_does_not_execute_malicious_head_conftest(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    marker = tmp_path / "conftest-executed"
+    (head / "tools" / "ci" / "tests" / "conftest.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+        "raise RuntimeError('head conftest imported')\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 0
+    assert not marker.exists()
+    node_ids, error = collect_test_node_ids(head)
+    assert error is None
+    assert "tools/ci/tests/test_ok.py::test_ok" in node_ids
+    assert not marker.exists()
+
+
+def test_repo_guard_cli_fails_when_test_deleted(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\ndef test_keep() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_keep" in details
+
+
+def test_repo_guard_cli_fails_when_test_renamed(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_renamed() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_ok" in details
+
+
+def test_repo_guard_cli_fails_when_test_commented_out(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\ndef test_keep() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\n"
+        "# def test_keep() -> None:\n"
+        "#     assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_repo_guard_cli_fails_when_skip_marker_added(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "import pytest\n\n"
+        "@pytest.mark.skip(reason='later')\n"
+        "def test_ok() -> None:\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    assert any(finding.rule == "skip-markers" for finding in report.findings)
+
+
+def test_static_collector_finds_async_class_and_unittest_nodes(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _seed_cli_tree(root)
+    (root / "tools" / "ci" / "tests" / "test_shapes.py").write_text(
+        "import unittest\n\n"
+        "async def test_async_case() -> None:\n"
+        "    assert True\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n\n"
+        "    async def test_async_method(self) -> None:\n"
+        "        assert True\n\n"
+        "class SampleTests(unittest.TestCase):\n"
+        "    def test_unittest_method(self) -> None:\n"
+        "        self.assertTrue(True)\n",
+        encoding="utf-8",
+    )
+    node_ids, error = collect_test_node_ids(root)
+    assert error is None
+    assert "tools/ci/tests/test_shapes.py::test_async_case" in node_ids
+    assert "tools/ci/tests/test_shapes.py::TestGroup::test_method" in node_ids
+    assert "tools/ci/tests/test_shapes.py::TestGroup::test_async_method" in node_ids
+    assert "tools/ci/tests/test_shapes.py::SampleTests::test_unittest_method" in node_ids
+
+
+def test_repo_guard_cli_fails_when_async_or_class_tests_removed(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    rich = (
+        "import unittest\n\n"
+        "async def test_async_case() -> None:\n"
+        "    assert True\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n\n"
+        "class SampleTests(unittest.TestCase):\n"
+        "    def test_unittest_method(self) -> None:\n"
+        "        self.assertTrue(True)\n"
+    )
+    (base / "tools" / "ci" / "tests" / "test_shapes.py").write_text(rich, encoding="utf-8")
+    (head / "tools" / "ci" / "tests" / "test_shapes.py").write_text(
+        "def test_placeholder() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_async_case" in details
+    assert "TestGroup::test_method" in details
+    assert "SampleTests::test_unittest_method" in details
+
+
+def test_static_collector_fails_closed_on_syntax_error(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok(\n",
+        encoding="utf-8",
+    )
+    node_ids, error = collect_test_node_ids(head)
+    assert node_ids == frozenset()
+    assert error is not None
+    assert "无法解析" in error
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    assert any(finding.rule == "collected-tests" for finding in report.findings)
+
+
+def test_static_collector_fails_closed_on_non_utf8(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _seed_cli_tree(root)
+    (root / "tools" / "ci" / "tests" / "test_ok.py").write_bytes(b"\xff\xfe def test_ok():\n")
+    node_ids, error = collect_test_node_ids(root)
+    assert node_ids == frozenset()
+    assert error is not None
+    assert "UTF-8" in error
+
+
+def test_static_collector_fails_closed_on_escaping_symlink(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _seed_cli_tree(root)
+    secret = outside / "test_secret.py"
+    secret.write_text("def test_secret() -> None:\n    assert True\n", encoding="utf-8")
+    link = root / "tools" / "ci" / "tests" / "test_escape.py"
+    link.symlink_to(secret)
+    node_ids, error = collect_test_node_ids(root)
+    assert node_ids == frozenset()
+    assert error is not None
+    assert "符号链接" in error
+
+
+def _pair_cli_trees(tmp_path: Path) -> tuple[Path, Path]:
+    base = tmp_path / "base"
+    head = tmp_path / "head"
+    _seed_cli_tree(base)
+    _seed_cli_tree(head)
+    return base, head
+
+
+def test_repo_guard_fails_when_test_moved_into_if_false(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "if False:\n    def test_ok() -> None:\n        assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    assert any(finding.rule == "collected-tests" for finding in report.findings)
+
+
+def test_repo_guard_fails_when_test_moved_into_try_or_with(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "try:\n    def test_ok() -> None:\n        assert True\nexcept Exception:\n    pass\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "from contextlib import nullcontext\n"
+        "with nullcontext():\n"
+        "    def test_ok() -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_repo_guard_fails_when_dunder_test_disabled(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "__test__ = False\n\ndef test_ok() -> None:\n    assert True\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\n"
+        "class TestGroup:\n"
+        "    __test__ = False\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n\n"
+        "test_ok.__test__ = False\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_repo_guard_fails_when_test_deleted_or_rebound(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    source = (
+        "def test_ok() -> None:\n    assert True\n\n"
+        "def test_keep() -> None:\n    assert True\n\n"
+        "class TestGroup:\n"
+        "    def test_method(self) -> None:\n"
+        "        assert True\n"
+    )
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(source, encoding="utf-8")
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        source + "\ndel test_keep\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        source + "\ntest_keep = None\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        source + "\ndel TestGroup\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_repo_guard_fails_when_parametrize_cases_are_emptied(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    parametrized = (
+        "import pytest\n\n"
+        "CASES = ('alpha', 'beta')\n\n"
+        "@pytest.mark.parametrize('name', CASES)\n"
+        "def test_case(name: str) -> None:\n"
+        "    assert name\n\n"
+        "@pytest.mark.parametrize('value', ['one', 'two'])\n"
+        "def test_literal(value: str) -> None:\n"
+        "    assert value\n"
+    )
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(parametrized, encoding="utf-8")
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(parametrized, encoding="utf-8")
+    node_ids, error = collect_test_node_ids(base)
+    assert error is None
+    assert "tools/ci/tests/test_ok.py::test_case[alpha]" in node_ids
+    assert "tools/ci/tests/test_ok.py::test_literal[two]" in node_ids
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        parametrized.replace("CASES = ('alpha', 'beta')", "CASES = ()"),
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_case[alpha]" in details
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        parametrized.replace("['one', 'two']", "['one']"),
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "test_literal[two]" in details
+
+
+def test_static_collector_fails_closed_on_directory_symlink_cycle(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _seed_cli_tree(root)
+    loop = root / "tools" / "ci" / "tests" / "loop"
+    loop.symlink_to(root / "tools" / "ci" / "tests")
+    node_ids, error = collect_test_node_ids(root)
+    assert node_ids == frozenset()
+    assert error is not None
+    assert "符号链接" in error or "循环" in error
+
+
+def test_repo_guard_collects_indirect_unittest_subclass(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    source = (
+        "import unittest\n\n"
+        "class Base(unittest.TestCase):\n"
+        "    def test_base(self) -> None:\n"
+        "        self.assertTrue(True)\n\n"
+        "class Child(Base):\n"
+        "    def test_sub(self) -> None:\n"
+        "        self.assertTrue(True)\n"
+    )
+    (base / "tools" / "ci" / "tests" / "test_ok.py").write_text(source, encoding="utf-8")
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(source, encoding="utf-8")
+    node_ids, error = collect_test_node_ids(base)
+    assert error is None
+    assert "tools/ci/tests/test_ok.py::Child::test_sub" in node_ids
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "import unittest\n\n"
+        "class Base(unittest.TestCase):\n"
+        "    def test_base(self) -> None:\n"
+        "        self.assertTrue(True)\n\n"
+        "class Child(Base):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    details = " ".join(
+        finding.detail for finding in report.findings if finding.rule == "collected-tests"
+    )
+    assert "Child::test_sub" in details
+
+
+def test_static_collector_keeps_unittest_subclass_with_init(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _seed_cli_tree(root)
+    (root / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "import unittest\n\n"
+        "class SampleTests(unittest.TestCase):\n"
+        "    def __init__(self, methodName: str = 'runTest') -> None:\n"
+        "        super().__init__(methodName)\n\n"
+        "    def test_kept(self) -> None:\n"
+        "        self.assertTrue(True)\n\n"
+        "class TestPlain:\n"
+        "    def __init__(self) -> None:\n"
+        "        pass\n\n"
+        "    def test_hidden(self) -> None:\n"
+        "        assert True\n",
+        encoding="utf-8",
+    )
+    node_ids, error = collect_test_node_ids(root)
+    assert error is None
+    assert "tools/ci/tests/test_ok.py::SampleTests::test_kept" in node_ids
+    assert "tools/ci/tests/test_ok.py::TestPlain::test_hidden" not in node_ids
+
+
+def test_static_collector_fails_closed_on_corrupt_pyproject(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    _seed_cli_tree(root)
+    (root / "pyproject.toml").write_text("this is not valid toml [[[\n", encoding="utf-8")
+    node_ids, error = collect_test_node_ids(root)
+    assert node_ids == frozenset()
+    assert error is not None
+    assert "pyproject.toml" in error
+    assert "无法解析" in error
+
+
+def test_repo_guard_fails_when_test_becomes_fixture(tmp_path: Path) -> None:
+    base, head = _pair_cli_trees(tmp_path)
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef test_ok() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    node_ids, error = collect_test_node_ids(head)
+    assert error is None
+    assert "tools/ci/tests/test_ok.py::test_ok" not in node_ids
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+    report = compare_trees(base, head)
+    assert any(finding.rule == "collected-tests" for finding in report.findings)
+
+    (head / "tools" / "ci" / "tests" / "test_ok.py").write_text(
+        "import pytest\n\n@pytest.fixture(name='ok')\ndef test_ok() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+    assert main(["--base", str(base), "--head", str(head), "--skip-pytest"]) == 1
+
+
+def test_weaken_collector_source_does_not_invoke_pytest() -> None:
+    source = (ROOT / "tools" / "ci" / "weaken.py").read_text(encoding="utf-8")
+    collector = source.split("def collect_test_node_ids", 1)[1].split(
+        "def collect_skip_markers", 1
+    )[0]
+    assert "--collect-only" not in source
+    assert "subprocess" not in collector
+    assert "sys.executable" not in collector
