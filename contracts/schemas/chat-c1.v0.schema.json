@@ -1883,10 +1883,26 @@
           "minimum": 0
         },
         "arguments": {
-          "type": "object"
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "maxLength": 256
+          }
         },
         "result_summary": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         }
       }
     },

@@ -1,0 +1,6 @@
+{
+  "event": "queue.updated",
+  "params": {
+    "session_id": "sess-1"
+  }
+}

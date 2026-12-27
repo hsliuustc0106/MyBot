@@ -85,21 +85,21 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 `session.create` 必须带 `operation_id`，可以带 `title`。`session.rename` 必须带 `session_id`、`title` 与 `operation_id`。`session.delete` 必须带 `session_id` 与 `operation_id`。同一 `operation_id` 重发返回第一次结果。
 
-协商后，后续方法可以用任意已存在的 `session_id`。事件仍携带各自的 `session_id`。`session.status` 的 `status` 为 `running`、`pending_approval`、`idle`、`renamed` 或 `deleted`。`renamed` 必须带 `title`。
+协商后，后续方法可以用任意已存在的 `session_id`。`session.open` 把焦点会话设为打开的会话。之后一次带 `session_id` 的成功方法把焦点改到该会话。完整流式事件只发给焦点会话：`run.started`、`message.delta`、`reply.terminal`、`state.changed`，以及该会话上的 `queue.updated`、`tool.progress`、`note.written`。跨会话只推送轻量事件 `session.status`。`session.status` 的 `status` 为 `running`、`pending_approval`、`idle`、`renamed` 或 `deleted`。`renamed` 必须带 `title`。`pending_approval` 的产生留给后续切片。
 
-未协商时，请求其他 `session_id` 仍返回 `NOT_FOUND`，新方法返回 `INVALID`。
+未协商时，请求其他 `session_id` 仍返回 `NOT_FOUND`，新方法返回 `INVALID`，也不接收 `session.status`。若绑定会话（包括 `sess-1`）被删除，旧客户端之后对该 `session_id` 的方法返回 `NOT_FOUND`，连接保持打开，且收不到该会话的流式事件。
 
 ## `turn.queue`
 
 协商 `turn.queue` 后，`message.send` 可以带可选 `mode`。`mode` 为 `queue` 时，若会话正在回复，服务端把该文本放入队列并返回 `{session_id, operation_id, queue_id, status: "queued", position}`，不启动新 Run。会话空闲时，`queue` 与省略 `mode` 一样立即发送。`mode` 为 `interrupt` 时，若会话正在回复，服务端先按 Stop 规则取消当前回复，再发送新文本。取消后的助手消息不带 `text`。
 
-新增方法：`queue.list`、`queue.edit`、`queue.cancel`。新增事件：`queue.updated`，参数为 `{session_id, items}`。队列项为 `{queue_id, operation_id, text, position}`，`position` 从 1 开始。`queue.edit` 与 `queue.cancel` 必须带 `operation_id`。当前 Run 进入终态后，服务端按队列顺序自动拉起下一项。
+新增方法：`queue.list`、`queue.edit`、`queue.cancel`。新增事件：`queue.updated`，参数为 `{session_id, items}`。队列项为 `{queue_id, operation_id, text, position}`，`position` 从 1 开始。`queue.edit` 与 `queue.cancel` 必须带 `operation_id`。入队文本与 `queue.edit` 的 `text` 同样遵守 32768 字节上限，超限返回 `INVALID`。当前 Run 进入终态后，服务端按队列顺序自动拉起下一项。
 
 未协商时，带 `mode` 的 `message.send` 与队列方法返回 `INVALID`。忙时省略 `mode` 的 `message.send` 仍返回 `BUSY`。
 
 ## `tool.progress`
 
-协商 `tool.progress` 后，服务端可以发送 `tool.progress`。参数为 `{session_id, run_id, invocation_id, tool, status, elapsed_ms, arguments, result_summary}`。`status` 为 `started`、`running`、`completed` 或 `failed`。`arguments` 是可折叠的参数对象。`result_summary` 是脱敏后的结果摘要，进行中可以为空字符串。该事件由 Host 发出，不携带 DSH 内部更新格式。未协商时服务端不发送该事件。
+协商 `tool.progress` 后，服务端可以发送 `tool.progress`。参数为 `{session_id, run_id, invocation_id, tool, status, elapsed_ms, arguments, result_summary}`。`status` 为 `started`、`running`、`completed` 或 `failed`。`arguments` 最多 16 个属性，键长 1 到 64，值只能是字符串、数字、布尔或 `null`，字符串值最长 256。`result_summary` 是脱敏后的结果摘要，最长 512，进行中可以为空字符串。该事件由 Host 发出，不携带 DSH 内部更新格式。未协商时服务端不发送该事件。
 
 ## `note.undo`
 

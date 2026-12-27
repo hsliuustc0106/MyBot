@@ -14,12 +14,28 @@ JsonObject = dict[str, object]
 def test_queue_edit_cancel_and_auto_start() -> None:
     async def body() -> None:
         async with reference_pair(features=["turn.queue"]) as (server, client):
-            server.chunk_delay = 0.05
+            server.pause_streams()
             await client.send_message("first", "op-run-1")
             queued = await client.send_message("second", "op-run-2", mode="queue")
             assert queued["status"] == "queued"
             queue_id = queued["queue_id"]
             assert isinstance(queue_id, str)
+            updated = None
+            while updated is None:
+                event = await client.next_event(timeout=1.0)
+                if event.get("event") == "queue.updated":
+                    updated = event
+            updated_params = updated["params"]
+            assert isinstance(updated_params, dict)
+            typed_updated = cast(JsonObject, updated_params)
+            updated_items = typed_updated["items"]
+            assert isinstance(updated_items, list)
+            typed_items = cast(list[object], updated_items)
+            queued_item = cast(JsonObject, typed_items[0])
+            assert queued_item["queue_id"] == queue_id
+            assert queued_item["operation_id"] == "op-run-2"
+            assert queued_item["text"] == "second"
+            assert queued_item["position"] == 1
             listed = await client.list_queue()
             items = listed["items"]
             assert isinstance(items, list)
@@ -45,6 +61,7 @@ def test_queue_edit_cancel_and_auto_start() -> None:
                 if isinstance(entry, dict)
             ]
             assert "second-edited" not in texts
+            server.resume_streams()
             terminal: JsonObject | None = None
             deadline = asyncio.get_running_loop().time() + 3.0
             saw_queued_run = False
@@ -84,9 +101,10 @@ def test_queue_edit_cancel_and_auto_start() -> None:
 def test_interrupt_cancels_without_partial_text() -> None:
     async def body() -> None:
         async with reference_pair(features=["turn.queue"]) as (server, client):
-            server.chunk_delay = 0.05
+            server.pause_streams()
             await client.send_message("slow", "op-slow")
             interrupted = await client.send_message("fast", "op-fast", mode="interrupt")
+            server.resume_streams()
             assert interrupted["run_id"] == "run-op-fast"
             cancelled: JsonObject | None = None
             completed: JsonObject | None = None
@@ -123,6 +141,53 @@ def test_interrupt_cancels_without_partial_text() -> None:
             assert "text" not in assistant[0]
             assert assistant[-1]["status"] == "completed"
             assert assistant[-1]["text"] == "echo:fast"
+
+    asyncio.run(body())
+
+
+def test_queue_edit_cancel_replay_conflict_and_text_cap() -> None:
+    async def body() -> None:
+        async with reference_pair(features=["turn.queue"]) as (server, client):
+            server.pause_streams()
+            await client.send_message("first", "op-cap-run")
+            queued = await client.send_message("second", "op-cap-queue", mode="queue")
+            queue_id = queued["queue_id"]
+            assert isinstance(queue_id, str)
+            edited = await client.edit_queue_item(queue_id, "edited", "op-cap-edit")
+            replay = await client.edit_queue_item(queue_id, "edited", "op-cap-edit")
+            assert replay == edited
+            try:
+                await client.edit_queue_item(queue_id, "other", "op-cap-edit")
+            except RpcError as exc:
+                assert exc.code == "CONFLICT"
+            else:
+                raise AssertionError("queue.edit 冲突应当失败")
+            cancelled = await client.cancel_queue_item(queue_id, "op-cap-cancel")
+            cancel_replay = await client.cancel_queue_item(queue_id, "op-cap-cancel")
+            assert cancel_replay == cancelled
+            try:
+                await client.cancel_queue_item("q-missing", "op-cap-cancel")
+            except RpcError as exc:
+                assert exc.code == "CONFLICT"
+            else:
+                raise AssertionError("queue.cancel 冲突应当失败")
+            oversized = "a" * 32769
+            try:
+                await client.send_message(oversized, "op-cap-send", mode="queue")
+            except RpcError as exc:
+                assert exc.code == "INVALID"
+            else:
+                raise AssertionError("超限排队文本应当 INVALID")
+            queued_again = await client.send_message("third", "op-cap-queue-2", mode="queue")
+            again_id = queued_again["queue_id"]
+            assert isinstance(again_id, str)
+            try:
+                await client.edit_queue_item(again_id, oversized, "op-cap-edit-2")
+            except RpcError as exc:
+                assert exc.code == "INVALID"
+            else:
+                raise AssertionError("超限 queue.edit 应当 INVALID")
+            server.resume_streams()
 
     asyncio.run(body())
 

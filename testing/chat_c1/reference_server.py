@@ -19,6 +19,19 @@ from websockets.asyncio.server import Server, ServerConnection, serve
 from testing.chat_c1.fake_server import send_json
 
 JsonObject = dict[str, object]
+MAX_TEXT_BYTES = 32768
+STREAM_EVENTS = frozenset(
+    {
+        "run.started",
+        "message.delta",
+        "reply.terminal",
+        "state.changed",
+        "queue.updated",
+        "tool.progress",
+        "note.written",
+        "approval.requested",
+    }
+)
 
 KNOWN_FEATURES = (
     "host.approval",
@@ -96,6 +109,8 @@ class ReferenceChatServer:
         self._next_session = 2
         self._next_queue = 1
         self.chunk_delay = 0.05
+        self._stream_gate = asyncio.Event()
+        self._stream_gate.set()
 
     @property
     def messages(self) -> list[JsonObject]:
@@ -128,6 +143,12 @@ class ReferenceChatServer:
     @_stream_task.setter
     def _stream_task(self, value: asyncio.Task[None] | None) -> None:
         self._sessions[self.session_id].stream_task = value
+
+    def pause_streams(self) -> None:
+        self._stream_gate.clear()
+
+    def resume_streams(self) -> None:
+        self._stream_gate.set()
 
     async def start(self) -> str:
         self._server = await serve(self._on_client, "127.0.0.1", 0)
@@ -338,6 +359,8 @@ class ReferenceChatServer:
         if session is None:
             await self._error(websocket, request_id, "NOT_FOUND", "unknown session")
             return
+        if "session.multi" in connection.features:
+            connection.session_id = session.session_id
         if method == "message.list":
             await send_json(
                 websocket,
@@ -556,6 +579,9 @@ class ReferenceChatServer:
         if not isinstance(operation_id, str) or not isinstance(text, str):
             await self._error(websocket, request_id, "INVALID", "bad send params")
             return
+        if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+            await self._error(websocket, request_id, "INVALID", "text exceeds 32768 bytes")
+            return
         if mode is not None:
             if "turn.queue" not in connection.features:
                 await self._error(websocket, request_id, "INVALID", "turn.queue required")
@@ -683,6 +709,7 @@ class ReferenceChatServer:
         draft = ""
         try:
             for chunk in reply:
+                await self._stream_gate.wait()
                 await asyncio.sleep(self.chunk_delay)
                 if session.state != "running" or session.active_run is None:
                     return
@@ -814,6 +841,9 @@ class ReferenceChatServer:
         ):
             await self._error(websocket, request_id, "INVALID", "bad queue edit params")
             return
+        if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+            await self._error(websocket, request_id, "INVALID", "text exceeds 32768 bytes")
+            return
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
@@ -939,8 +969,13 @@ class ReferenceChatServer:
         for connection in list(self._connections.values()):
             if required_feature is not None and required_feature not in connection.features:
                 continue
+            if event == "session.status":
+                if "session.multi" not in connection.features:
+                    continue
+                await send_json(connection.websocket, frame)
+                continue
             if (
-                "session.multi" not in connection.features
+                event in STREAM_EVENTS
                 and isinstance(session_id, str)
                 and connection.session_id != session_id
             ):

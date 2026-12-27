@@ -211,6 +211,38 @@
     "session-create-missing-operation-id.json": {
       "$ref": "#/$defs/SessionCreateRequest",
       "reason": "operation_id"
+    },
+    "session-list-unknown-field.json": {
+      "$ref": "#/$defs/SessionListRequest",
+      "reason": "extra"
+    },
+    "session-rename-missing-title.json": {
+      "$ref": "#/$defs/SessionRenameRequest",
+      "reason": "title"
+    },
+    "session-delete-missing-operation-id.json": {
+      "$ref": "#/$defs/SessionDeleteRequest",
+      "reason": "operation_id"
+    },
+    "queue-edit-missing-text.json": {
+      "$ref": "#/$defs/QueueEditRequest",
+      "reason": "text"
+    },
+    "queue-cancel-missing-queue-id.json": {
+      "$ref": "#/$defs/QueueCancelRequest",
+      "reason": "queue_id"
+    },
+    "queue-updated-missing-items.json": {
+      "$ref": "#/$defs/QueueUpdatedEvent",
+      "reason": "items"
+    },
+    "tool-progress-result-summary-too-long.json": {
+      "$ref": "#/$defs/ToolProgressEvent",
+      "reason": "too long"
+    },
+    "tool-progress-too-many-arguments.json": {
+      "$ref": "#/$defs/ToolProgressEvent",
+      "reason": "16"
     }
   }
 }

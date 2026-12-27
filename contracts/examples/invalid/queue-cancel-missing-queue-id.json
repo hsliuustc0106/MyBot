@@ -1,0 +1,8 @@
+{
+  "id": "req-qcancel",
+  "method": "queue.cancel",
+  "params": {
+    "session_id": "sess-1",
+    "operation_id": "op-qcancel-1"
+  }
+}
