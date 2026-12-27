@@ -19,6 +19,7 @@ from control_store.api import (
     truncate_payload,
 )
 from host_api.api import HostApi
+from todo_store.api import TodoNotFound
 
 LOOPBACK_HOST = "127.0.0.1"
 MCP_PATH = "/mcp"
@@ -254,7 +255,7 @@ class HostMcpServer:
                     )
                     terminal = "completed"
                 except Exception as exc:
-                    result_text = truncate_payload(str(exc))
+                    result_text = truncate_payload(_approval_failure_text(exc))
                     terminal = "failed"
             result: dict[str, object] = {
                 "session_id": session_id,
@@ -532,6 +533,12 @@ class ApprovalNotFound(Exception):
 
 class ApprovalRejected(Exception):
     pass
+
+
+def _approval_failure_text(exc: BaseException) -> str:
+    if isinstance(exc, TodoNotFound):
+        return f"todo not found: {exc.todo_id}"
+    return "internal error"
 
 
 def _as_object_dict(value: object) -> dict[str, object]:

@@ -223,3 +223,55 @@ def test_todo_delete_approve_missing_id_marks_failed_and_replays(
     assert todos.get(str(first["id"])) is not None
     assert todos.get(str(second["id"])) is not None
     assert Path(todos.path).read_bytes() == before
+
+
+def test_failed_approval_hides_absolute_paths_on_store_and_replay(
+    todo_pair: tuple[HostMcpServer, TodoStore, ControlStore],
+) -> None:
+    mcp, _todos, store = todo_pair
+    cases = (
+        ("inv-posix", "/home/tester/secret"),
+        ("inv-windows", "C:\\Users\\tester\\secret"),
+    )
+    for invocation_id, raw_path in cases:
+        store.insert_approval(invocation_id, "sess-path", "todo_delete", '{"id":"gone"}')
+
+        def _boom(
+            name: str,
+            arguments: dict[str, object],
+            *,
+            test_tools: bool,
+            cancel_event: object = None,
+            path: str = raw_path,
+        ) -> str:
+            del name, arguments, test_tools, cancel_event
+            raise RuntimeError(f"failed to read {path}")
+
+        original = mcp.api.execute
+        mcp.api.execute = _boom
+        try:
+            first = mcp.resolve_approval(
+                "sess-path", invocation_id, "approve", f"op-{invocation_id}"
+            )
+        finally:
+            mcp.api.execute = original
+        assert first["status"] == "failed"
+        assert first["result_text"] == "internal error"
+        replay = mcp.resolve_approval("sess-path", invocation_id, "approve", f"op-{invocation_id}")
+        assert replay == first
+        row = store.get_approval(invocation_id)
+        assert row is not None
+        assert row.status == "failed"
+        assert row.result_text == "internal error"
+        stored = json.dumps(
+            {
+                "result_text": first.get("result_text"),
+                "replay": replay.get("result_text"),
+                "row": row.result_text,
+                "resolve_result": row.resolve_result,
+            }
+        )
+        assert raw_path not in stored
+        assert "/home/tester/secret" not in stored
+        assert "C:\\Users\\tester\\secret" not in stored
+        assert "tester" not in stored

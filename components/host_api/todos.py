@@ -126,7 +126,9 @@ def execute_todo_tool(store: TodoStore, name: str, arguments: dict[str, object])
             return _done(store, arguments)
         if name == "todo_delete":
             return _delete(store, arguments)
-    except (TodoStoreError, TodoNotFound) as exc:
+    except TodoNotFound:
+        raise
+    except TodoStoreError as exc:
         raise ValueError(exc.message) from exc
     raise ValueError(f"unknown tool: {name}")
 
