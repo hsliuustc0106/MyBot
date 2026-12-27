@@ -238,20 +238,26 @@ class HostMcpServer:
                 loaded = json.loads(claimed.resolve_result)
                 if isinstance(loaded, dict):
                     return cast(dict[str, object], loaded)
+            execute_error: str | None = None
             if decision == "deny":
                 result_text = "denied"
                 terminal = "denied"
             else:
                 arguments = json.loads(row.arguments)
                 typed_args = _as_object_dict(arguments)
-                result_text = truncate_payload(
-                    self._api.execute(
-                        row.tool,
-                        typed_args,
-                        test_tools=self._test_tools,
+                try:
+                    result_text = truncate_payload(
+                        self._api.execute(
+                            row.tool,
+                            typed_args,
+                            test_tools=self._test_tools,
+                        )
                     )
-                )
-                terminal = "completed"
+                    terminal = "completed"
+                except Exception as exc:
+                    result_text = truncate_payload(str(exc))
+                    terminal = "failed"
+                    execute_error = result_text
             result: dict[str, object] = {
                 "session_id": session_id,
                 "invocation_id": invocation_id,
@@ -270,6 +276,8 @@ class HostMcpServer:
             if item is not None:
                 item.status = terminal
                 item.result_text = result_text
+            if execute_error is not None:
+                raise ApprovalRejected(execute_error)
             return result
 
     def store_resolve_result(self, invocation_id: str, result: dict[str, object]) -> None:

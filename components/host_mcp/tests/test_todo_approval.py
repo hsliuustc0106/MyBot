@@ -12,7 +12,7 @@ import pytest
 
 from control_store.api import ControlStore
 from host_api.api import HostApi
-from host_mcp.api import HostMcpServer
+from host_mcp.api import ApprovalRejected, HostMcpServer
 from todo_store.api import TodoStore
 
 JsonDict = dict[str, object]
@@ -187,3 +187,42 @@ def test_todo_delete_approve_removes_row(
     assert resolved["status"] == "completed"
     assert todos.get(str(first["id"])) is None
     assert todos.get(str(second["id"])) is None
+
+
+def test_todo_delete_approve_missing_id_marks_failed_and_replays(
+    todo_pair: tuple[HostMcpServer, TodoStore, ControlStore],
+) -> None:
+    mcp, todos, store = todo_pair
+    token, session = _open(mcp, "sess-mixed")
+    first = json.loads(_result_text(_call(mcp, token, session, "todo_add", {"title": "a"}, 2)))
+    second = json.loads(_result_text(_call(mcp, token, session, "todo_add", {"title": "b"}, 3)))
+    pending = _call(
+        mcp,
+        token,
+        session,
+        "todo_delete",
+        {"ids": [first["id"], "missing-id", second["id"]]},
+        4,
+    )
+    payload = json.loads(_result_text(pending))
+    invocation_id = payload["invocation_id"]
+    assert isinstance(invocation_id, str)
+    before = Path(todos.path).read_bytes()
+    try:
+        mcp.resolve_approval("sess-mixed", invocation_id, "approve", "op-mixed")
+    except ApprovalRejected as exc:
+        assert "todo not found: missing-id" in str(exc)
+    else:
+        raise AssertionError("expected approve of mixed-id delete to fail")
+    row = store.get_approval(invocation_id)
+    assert row is not None
+    assert row.status == "failed"
+    assert row.result_text is not None
+    assert "todo not found: missing-id" in row.result_text
+    assert row.resolve_result is not None
+    replay = mcp.resolve_approval("sess-mixed", invocation_id, "approve", "op-mixed")
+    assert replay["status"] == "failed"
+    assert replay["result_text"] == row.result_text
+    assert todos.get(str(first["id"])) is not None
+    assert todos.get(str(second["id"])) is not None
+    assert Path(todos.path).read_bytes() == before

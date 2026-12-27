@@ -16,9 +16,9 @@ from typing import Literal, TypeVar, cast
 
 from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 APPROVAL_TERMINAL_STATUSES = frozenset(
-    {"approved", "denied", "cancelled", "timed_out", "unknown", "completed"}
+    {"approved", "denied", "cancelled", "timed_out", "unknown", "completed", "failed"}
 )
 APPROVAL_PENDING = "pending_approval"
 DRAFT_RETENTION = timedelta(hours=24)
@@ -497,11 +497,14 @@ class ControlStore:
             return
         if current < 1:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-            conn.execute("PRAGMA user_version = 2")
+            conn.execute("PRAGMA user_version = 3")
             return
         if current < 2:
             _migrate_to_v2(conn)
             conn.execute("PRAGMA user_version = 2")
+        if current < 3:
+            _migrate_to_v3(conn)
+            conn.execute("PRAGMA user_version = 3")
 
     def _accept_send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
         conn = self._write_conn
@@ -1551,6 +1554,44 @@ def _migrate_to_v2(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _migrate_to_v3(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript(
+        """
+        CREATE TABLE approvals_v3 (
+            invocation_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            tool TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'pending_approval',
+                    'approved',
+                    'denied',
+                    'cancelled',
+                    'timed_out',
+                    'unknown',
+                    'completed',
+                    'failed'
+                )
+            ),
+            result_text TEXT,
+            resolve_operation_id TEXT UNIQUE,
+            resolve_payload TEXT,
+            resolve_result TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO approvals_v3 SELECT * FROM approvals;
+        DROP TABLE approvals;
+        ALTER TABLE approvals_v3 RENAME TO approvals;
+        CREATE INDEX IF NOT EXISTS idx_approvals_session_status
+            ON approvals(session_id, status);
+        """
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def apply_migrations_for_test(path: Path, target_version: int) -> None:
     """Open a database and migrate up to ``target_version`` without going backwards."""
     conn = sqlite3.connect(path, isolation_level=None)
@@ -1566,6 +1607,10 @@ def apply_migrations_for_test(path: Path, target_version: int) -> None:
         if current < 2 <= target_version:
             _migrate_to_v2(conn)
             conn.execute("PRAGMA user_version = 2")
+            current = 2
+        if current < 3 <= target_version:
+            _migrate_to_v3(conn)
+            conn.execute("PRAGMA user_version = 3")
     finally:
         conn.close()
 

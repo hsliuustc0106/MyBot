@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS approvals (
             'cancelled',
             'timed_out',
             'unknown',
-            'completed'
+            'completed',
+            'failed'
         )
     ),
     result_text TEXT,
