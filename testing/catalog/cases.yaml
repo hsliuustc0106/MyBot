@@ -536,4 +536,64 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: session-manager-resume
+    path: components/session_manager/tests/test_resume.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: provider-dsh-acp-env
+    path: components/provider_dsh/tests/test_acp_env.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: provider-dsh-home-trust
+    path: components/provider_dsh/tests/test_home_trust.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: control-store-payload-events
+    path: components/control_store/tests/test_payload_and_events.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: runtime-trust-children
+    path: components/runtime/tests/test_trust_and_children.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: gateway-local-limits
+    path: components/gateway_local/tests/test_limits.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: host-mcp-payload-cap
+    path: components/host_mcp/tests/test_payload_cap.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: dsh-contract-concurrency
+    path: components/provider_dsh/tests/test_contract_concurrency.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: dsh-contract-child-env
+    path: components/provider_dsh/tests/test_contract_child_env.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+
 

@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from gateway_local.server import (
-    ALLOWED_ORIGINS,
     LOOPBACK_HOST,
-    LOOPBACK_ORIGIN_PATTERN,
     GatewayLocal,
     origin_is_allowed,
+    origins_for_port,
 )
 
 __all__ = [
-    "ALLOWED_ORIGINS",
     "LOOPBACK_HOST",
-    "LOOPBACK_ORIGIN_PATTERN",
     "GatewayLocal",
     "origin_is_allowed",
+    "origins_for_port",
 ]

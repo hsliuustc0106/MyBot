@@ -14,6 +14,8 @@ from pathlib import Path
 from queue import Queue
 from typing import Literal, TypeVar, cast
 
+from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
+
 SCHEMA_VERSION = 2
 APPROVAL_TERMINAL_STATUSES = frozenset(
     {"approved", "denied", "cancelled", "timed_out", "unknown", "completed"}
@@ -487,6 +489,8 @@ class ControlStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             existing = self._operation(conn, operation_id)
+            if existing is None and payload_exceeds_limit(text):
+                raise ControlStoreError("INVALID", "message text exceeds byte limit")
             if existing is not None:
                 if (
                     existing.kind != "message.send"
@@ -741,6 +745,7 @@ class ControlStore:
             resumed.append(session_id)
         self._converge_pending_approvals(None, "unknown")
         self._purge_expired_drafts()
+        self._purge_expired_events()
         return RecoverResult(unknown_run_ids=tuple(unknown_ids), resumed_clears=tuple(resumed))
 
     def _history_clear(
@@ -887,6 +892,31 @@ class ControlStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DELETE FROM run_drafts WHERE expires_at < ?", (_now(),))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _purge_expired_events(self) -> None:
+        cutoff = (datetime.now(UTC) - timedelta(days=EVENT_RETENTION_DAYS)).isoformat()
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                DELETE FROM events
+                WHERE created_at < ?
+                  AND NOT (
+                    kind = 'history.clear.phase3'
+                    AND id IN (
+                      SELECT MAX(id) FROM events
+                      WHERE kind = 'history.clear.phase3'
+                      GROUP BY session_id
+                    )
+                  )
+                """,
+                (cutoff,),
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from urllib.parse import urlparse
 
 from testing.chat_c1.client import ChatC1Client
 from testing.chat_c1.errors import RpcError
@@ -63,9 +64,11 @@ def test_disallowed_origin_is_rejected(tmp_path: Path) -> None:
 def test_loopback_origin_with_port_is_accepted(tmp_path: Path) -> None:
     async def body() -> None:
         async with running_gateway(tmp_path) as (gateway, _client):
+            parsed = urlparse(gateway.url)
+            assert parsed.port is not None
             browser = ChatC1Client(
                 gateway.url,
-                origin=Origin("http://127.0.0.1:4173"),
+                origin=Origin(f"http://127.0.0.1:{parsed.port}"),
                 timeout=2.0,
             )
             try:
@@ -77,7 +80,7 @@ def test_loopback_origin_with_port_is_accepted(tmp_path: Path) -> None:
 
             local = ChatC1Client(
                 gateway.url,
-                origin=Origin("http://localhost:5173"),
+                origin=Origin(f"http://localhost:{parsed.port}"),
                 timeout=2.0,
             )
             try:
@@ -111,12 +114,13 @@ def test_non_loopback_origin_with_port_is_rejected(tmp_path: Path) -> None:
 
 
 def test_loopback_origin_rejects_invalid_ports() -> None:
-    assert origin_is_allowed("http://127.0.0.1:0") is False
-    assert origin_is_allowed("http://localhost:0") is False
-    assert origin_is_allowed("http://127.0.0.1:99999") is False
-    assert origin_is_allowed("http://localhost:99999") is False
-    assert origin_is_allowed("http://127.0.0.1:1") is True
-    assert origin_is_allowed("http://127.0.0.1:65535") is True
+    assert origin_is_allowed("http://127.0.0.1:0", port=4173) is False
+    assert origin_is_allowed("http://localhost:0", port=4173) is False
+    assert origin_is_allowed("http://127.0.0.1:99999", port=4173) is False
+    assert origin_is_allowed("http://localhost:99999", port=4173) is False
+    assert origin_is_allowed("http://127.0.0.1:1", port=1) is True
+    assert origin_is_allowed("http://127.0.0.1:65535", port=65535) is True
+    assert origin_is_allowed("http://127.0.0.1:4173", port=5173) is False
 
 
 def test_loopback_origin_invalid_ports_are_rejected_by_gateway(tmp_path: Path) -> None:

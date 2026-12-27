@@ -7,6 +7,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Mapping
 from typing import cast
+from urllib.parse import urlparse
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
@@ -24,6 +25,14 @@ JsonObject = dict[str, object]
 DEFAULT_ORIGIN = Origin("http://127.0.0.1")
 
 
+def _origin_for_url(url: str) -> Origin:
+    parsed = urlparse(url)
+    host = parsed.hostname or "127.0.0.1"
+    if parsed.port is None:
+        return Origin(f"http://{host}")
+    return Origin(f"http://{host}:{parsed.port}")
+
+
 class ChatC1Client:
     """Correlate requests by id, iterate events, and recover from seq gaps."""
 
@@ -35,7 +44,7 @@ class ChatC1Client:
         timeout: float = 5.0,
     ) -> None:
         self._url = url
-        self._origin = origin
+        self._origin = _origin_for_url(url) if origin == DEFAULT_ORIGIN else origin
         self._timeout = timeout
         self._ws: ClientConnection | None = None
         self._reader: asyncio.Task[None] | None = None

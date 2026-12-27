@@ -6,7 +6,7 @@ import asyncio
 import json
 import mimetypes
 import os
-import re
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
@@ -25,19 +25,11 @@ from control_store.api import (
     ControlStoreNotFound,
     MessageRecord,
     OperationRecord,
+    payload_exceeds_limit,
 )
 from session_manager.api import SessionEvent, SessionManager
 
 JsonObject = dict[str, object]
-LOOPBACK_ORIGIN_PATTERN = re.compile(
-    r"http://(?:127\.0\.0\.1|localhost)"
-    r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
-)
-ALLOWED_ORIGINS: tuple[Origin | re.Pattern[str], ...] = (
-    Origin("http://127.0.0.1"),
-    Origin("http://localhost"),
-    LOOPBACK_ORIGIN_PATTERN,
-)
 LOOPBACK_HOST = "127.0.0.1"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_STATIC_DIR = _REPO_ROOT / "tmp" / "web-ui"
@@ -79,6 +71,7 @@ class GatewayLocal:
         self._features: dict[ServerConnection, frozenset[str]] = {}
         self.url = ""
         self.http_url = ""
+        self._listen_port_value: int | None = None
         manager.subscribe(self._on_session_event)
 
     @property
@@ -92,7 +85,7 @@ class GatewayLocal:
             self._on_client,
             self._host,
             self._port,
-            origins=list(ALLOWED_ORIGINS),
+            origins=None,
             process_request=self._process_request,
         )
         sockets = self._server.sockets
@@ -100,9 +93,18 @@ class GatewayLocal:
             raise RuntimeError("gateway_local 没有监听套接字")
         bound = sockets[0].getsockname()
         port = int(bound[1])
+        self._listen_port_value = port
         self.url = f"ws://{LOOPBACK_HOST}:{port}"
         self.http_url = f"http://{LOOPBACK_HOST}:{port}"
         return self.url
+
+    def _listen_port(self) -> int | None:
+        if self._listen_port_value is not None:
+            return self._listen_port_value
+        if self._server is None or not self._server.sockets:
+            return None
+        bound = self._server.sockets[0].getsockname()
+        return int(bound[1])
 
     async def stop(self) -> None:
         if self._server is not None:
@@ -125,6 +127,15 @@ class GatewayLocal:
             return Response(200, "OK", headers, body)
         upgrade = request.headers.get("Upgrade", "")
         if upgrade.lower() == "websocket":
+            origin = request.headers.get("Origin")
+            port = self._listen_port()
+            if port is None or not origin_is_allowed(origin, port=port):
+                return _http_response(
+                    403,
+                    "Forbidden",
+                    b"forbidden origin",
+                    "text/plain; charset=utf-8",
+                )
             return None
         return _static_response(self._static_dir, path)
 
@@ -173,7 +184,7 @@ class GatewayLocal:
     ) -> None:
         token = params.get("token")
         protocol = params.get("protocol")
-        if token != self._token:
+        if not _token_matches(token, self._token):
             await self._send_error(websocket, request_id, "UNAUTHORIZED", "bad token")
             return
         if protocol != PROTOCOL:
@@ -343,6 +354,9 @@ class GatewayLocal:
         if not isinstance(text, str) or text == "":
             await self._send_error(websocket, request_id, "INVALID", "bad text")
             return
+        if payload_exceeds_limit(text):
+            await self._send_error(websocket, request_id, "INVALID", "text exceeds byte limit")
+            return
         accepted = self._manager.send(session_id, operation_id, text)
         await self._send_result(
             websocket,
@@ -405,7 +419,7 @@ class GatewayLocal:
         await websocket.send(json.dumps(payload, ensure_ascii=False))
 
 
-def origin_is_allowed(origin: str | None) -> bool:
+def origin_is_allowed(origin: str | None, *, port: int) -> bool:
     if origin is None:
         return False
     parsed = urlparse(origin)
@@ -417,10 +431,23 @@ def origin_is_allowed(origin: str | None) -> bool:
     if host not in {"127.0.0.1", "localhost"}:
         return False
     try:
-        port = parsed.port
+        origin_port = parsed.port
     except ValueError:
         return False
-    return port is None or 1 <= port <= 65535
+    return origin_port == port
+
+
+def origins_for_port(port: int) -> tuple[Origin, ...]:
+    return (Origin(f"http://127.0.0.1:{port}"), Origin(f"http://localhost:{port}"))
+
+
+def _token_matches(candidate: object, expected: str) -> bool:
+    if not isinstance(candidate, str):
+        return False
+    try:
+        return secrets.compare_digest(candidate, expected)
+    except (TypeError, ValueError):
+        return False
 
 
 def _resolve_static_dir(static_dir: Path | None) -> Path | None:

@@ -421,7 +421,7 @@ class SessionManager:
         if binding is not None and binding.binding_id:
             try:
                 self._harness.resume_session(session_id, binding.binding_id)
-            except HarnessError:
+            except HarnessNotFound:
                 binding_id = self._harness.open_session(session_id)
                 self._store.save_harness_binding(
                     session_id,

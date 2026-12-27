@@ -147,6 +147,12 @@ class DshHarness:
     def list_bindings(self) -> list[str]:
         return self._require_client().list_sessions()
 
+    def prompt_binding(self, binding_id: str, text: str) -> JsonDict:
+        return self._require_client().prompt(binding_id, text)
+
+    def cancel_binding(self, binding_id: str) -> None:
+        self._require_client().cancel(binding_id)
+
     def delete_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
