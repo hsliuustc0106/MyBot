@@ -43,6 +43,9 @@ from host_mcp.api import (
     ApprovalRejected,
     ApprovalRequest,
     HostMcpServer,
+    NoteUndoConflict,
+    NoteUndoNotFound,
+    NoteWrite,
 )
 
 DEFAULT_SESSION_ID = "sess-1"
@@ -115,6 +118,7 @@ class SessionManager:
         self._session_locks: dict[str, threading.Lock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
+            host_mcp.subscribe_note_written(self._on_note_written)
 
     @property
     def harness(self) -> HarnessPort:
@@ -471,6 +475,31 @@ class SessionManager:
 
     def publish_approval_requested(self, request: ApprovalRequest) -> None:
         self._on_approval_requested(request)
+
+    def publish_note_written(self, write: NoteWrite) -> None:
+        self._on_note_written(write)
+
+    def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
+        if self._host_mcp is None:
+            raise ControlStoreNotFound("note undo is unavailable")
+        try:
+            return self._host_mcp.undo_note(session_id, write_id, operation_id)
+        except NoteUndoConflict as exc:
+            raise ControlStoreConflict("note changed") from exc
+        except NoteUndoNotFound as exc:
+            raise ControlStoreNotFound("unknown write") from exc
+
+    def _on_note_written(self, write: NoteWrite) -> None:
+        self._emit(
+            "note.written",
+            {
+                "session_id": write.session_id,
+                "write_id": write.write_id,
+                "path": write.path,
+                "summary": write.summary,
+                "sha256": write.sha256,
+            },
+        )
 
     def _on_approval_requested(self, request: ApprovalRequest) -> None:
         arguments = dict(request.arguments)

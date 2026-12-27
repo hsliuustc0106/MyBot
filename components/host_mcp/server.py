@@ -18,11 +18,12 @@ from control_store.api import (
     ControlStoreError,
     truncate_payload,
 )
-from host_api.api import HostApi
+from host_api.api import HostApi, NoteWrite
 
 LOOPBACK_HOST = "127.0.0.1"
 MCP_PATH = "/mcp"
 ApprovalListener = Callable[["ApprovalRequest"], None]
+NoteWriteListener = Callable[[NoteWrite], None]
 JsonDict = dict[str, object]
 
 
@@ -71,6 +72,7 @@ class HostMcpServer:
         self._invocations: dict[str, Invocation] = {}
         self._session_order: dict[str, list[str]] = {}
         self._listeners: list[ApprovalListener] = []
+        self._note_listeners: list[NoteWriteListener] = []
         self._resolve_lock = threading.Lock()
         self._port = port
         self._httpd: ThreadingHTTPServer | None = None
@@ -113,6 +115,13 @@ class HostMcpServer:
     def subscribe_approval(self, listener: ApprovalListener) -> None:
         with self._lock:
             self._listeners.append(listener)
+
+    def subscribe_note_written(self, listener: NoteWriteListener) -> None:
+        with self._lock:
+            self._note_listeners.append(listener)
+
+    def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
+        return self._api.undo_note(session_id, write_id, operation_id)
 
     def issue_token(self, session_id: str) -> str:
         self.revoke_session(session_id, converge_status=None)
@@ -249,6 +258,7 @@ class HostMcpServer:
                         row.tool,
                         typed_args,
                         test_tools=self._test_tools,
+                        session_id=session_id,
                     )
                 )
                 terminal = "completed"
@@ -420,7 +430,14 @@ class HostMcpServer:
                 arguments,
                 test_tools=self._test_tools,
                 cancel_event=item.cancel_event,
+                session_id=session_id,
             )
+            written = self._api.take_note_write()
+            if written is not None:
+                with self._lock:
+                    listeners = list(self._note_listeners)
+                for listener in listeners:
+                    listener(written)
         except Exception as exc:
             item.status = "completed"
             return (

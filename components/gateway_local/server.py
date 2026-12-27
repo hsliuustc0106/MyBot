@@ -207,8 +207,11 @@ class GatewayLocal:
         self._clients[websocket] = opened
         requested = params.get("features")
         negotiated: list[str] = []
-        if isinstance(requested, list) and "host.approval" in requested:
-            negotiated.append("host.approval")
+        if isinstance(requested, list):
+            if "host.approval" in requested:
+                negotiated.append("host.approval")
+            if "note.undo" in requested:
+                negotiated.append("note.undo")
         self._features[websocket] = frozenset(negotiated)
         await self._send_json(
             websocket,
@@ -323,6 +326,29 @@ class GatewayLocal:
                 )
                 await self._send_result(websocket, request_id, resolved)
                 return
+            if method == "note.undo":
+                features = self._features.get(websocket, frozenset())
+                if "note.undo" not in features:
+                    await self._send_error(websocket, request_id, "INVALID", "note.undo required")
+                    return
+                write_id = params.get("write_id")
+                operation_id = params.get("operation_id")
+                if (
+                    not isinstance(write_id, str)
+                    or write_id == ""
+                    or not isinstance(operation_id, str)
+                    or operation_id == ""
+                ):
+                    await self._send_error(websocket, request_id, "INVALID", "bad note.undo")
+                    return
+                undone = await asyncio.to_thread(
+                    self._manager.undo_note,
+                    opened_session,
+                    write_id,
+                    operation_id,
+                )
+                await self._send_result(websocket, request_id, undone)
+                return
             if method == "history.clear":
                 operation_id = params.get("operation_id")
                 self._manager.clear_history(
@@ -404,6 +430,10 @@ class GatewayLocal:
             if event.event == "approval.requested":
                 features = self._features.get(websocket, frozenset())
                 if "host.approval" not in features:
+                    continue
+            if event.event == "note.written":
+                features = self._features.get(websocket, frozenset())
+                if "note.undo" not in features:
                     continue
             try:
                 await self._send_json(websocket, frame)

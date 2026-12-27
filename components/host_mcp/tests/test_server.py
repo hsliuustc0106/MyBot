@@ -90,7 +90,19 @@ def test_tools_list_matches_test_config(mcp: HostMcpServer) -> None:
         name = typed.get("name")
         if isinstance(name, str):
             names.append(name)
-    assert names == ["current_datetime", "needs_approval", "slow_tool"]
+    assert names == [
+        "current_datetime",
+        "notes_list",
+        "notes_search",
+        "notes_read",
+        "notes_create",
+        "notes_update",
+        "notes_delete",
+        "doc_list",
+        "doc_read_pages",
+        "needs_approval",
+        "slow_tool",
+    ]
 
 
 def test_revoked_token_returns_404_and_legal_retry_runs_once(mcp: HostMcpServer) -> None:
