@@ -12,7 +12,7 @@ import pytest
 
 from control_store.api import ControlStore
 from host_api.api import HostApi
-from host_mcp.api import ApprovalRejected, HostMcpServer
+from host_mcp.api import HostMcpServer
 from todo_store.api import TodoStore
 
 JsonDict = dict[str, object]
@@ -208,21 +208,18 @@ def test_todo_delete_approve_missing_id_marks_failed_and_replays(
     invocation_id = payload["invocation_id"]
     assert isinstance(invocation_id, str)
     before = Path(todos.path).read_bytes()
-    try:
-        mcp.resolve_approval("sess-mixed", invocation_id, "approve", "op-mixed")
-    except ApprovalRejected as exc:
-        assert "todo not found: missing-id" in str(exc)
-    else:
-        raise AssertionError("expected approve of mixed-id delete to fail")
+    first_result = mcp.resolve_approval("sess-mixed", invocation_id, "approve", "op-mixed")
+    assert first_result["status"] == "failed"
+    result_text = first_result.get("result_text")
+    assert isinstance(result_text, str)
+    assert "todo not found: missing-id" in result_text
     row = store.get_approval(invocation_id)
     assert row is not None
     assert row.status == "failed"
-    assert row.result_text is not None
-    assert "todo not found: missing-id" in row.result_text
+    assert row.result_text == result_text
     assert row.resolve_result is not None
     replay = mcp.resolve_approval("sess-mixed", invocation_id, "approve", "op-mixed")
-    assert replay["status"] == "failed"
-    assert replay["result_text"] == row.result_text
+    assert replay == first_result
     assert todos.get(str(first["id"])) is not None
     assert todos.get(str(second["id"])) is not None
     assert Path(todos.path).read_bytes() == before

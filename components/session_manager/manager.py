@@ -386,7 +386,7 @@ class SessionManager:
             text = result_text if isinstance(result_text, str) else ""
             resolved_status = resolved.get("status")
             if resolved_status == "failed":
-                raise ControlStoreError("INVALID", text or "approval execution failed")
+                return resolved
             resolved_invocation = resolved.get("invocation_id")
             prompt_id = (
                 resolved_invocation if isinstance(resolved_invocation, str) else invocation_id

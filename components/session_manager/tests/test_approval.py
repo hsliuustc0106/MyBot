@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -77,6 +78,39 @@ def test_concurrent_approval_resolve_executes_once(tmp_path: Path) -> None:
         failure_count = sum(1 for item in outcomes if isinstance(item, Exception))
         assert success_count == 1
         assert failure_count == 1
+    finally:
+        manager.close()
+        mcp.stop()
+        mcp.api.todos.close()
+        store.close()
+
+
+def test_failed_approval_resolve_replays_the_same_result(tmp_path: Path) -> None:
+    manager, mcp, store = _manager(tmp_path)
+    try:
+        first = json.loads(mcp.api.execute("todo_add", {"title": "keep-a"}, test_tools=True))
+        second = json.loads(mcp.api.execute("todo_add", {"title": "keep-b"}, test_tools=True))
+        store.insert_approval(
+            "inv-mixed",
+            "sess-1",
+            "todo_delete",
+            json.dumps(
+                {"ids": [first["id"], "missing-id", second["id"]]},
+                sort_keys=True,
+            ),
+        )
+        resolved = manager.resolve_approval("sess-1", "inv-mixed", "approve", "op-mixed")
+        assert resolved["status"] == "failed"
+        result_text = resolved.get("result_text")
+        assert isinstance(result_text, str)
+        assert "todo not found: missing-id" in result_text
+        replay = manager.resolve_approval("sess-1", "inv-mixed", "approve", "op-mixed")
+        assert replay == resolved
+        row = store.get_approval("inv-mixed")
+        assert row is not None
+        assert row.status == "failed"
+        assert mcp.api.todos.get(str(first["id"])) is not None
+        assert mcp.api.todos.get(str(second["id"])) is not None
     finally:
         manager.close()
         mcp.stop()
