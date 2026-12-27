@@ -131,6 +131,11 @@ class DshHarness:
 
     def resume_session(self, session_id: str, binding_id: str) -> None:
         current = self._bindings.get(session_id)
+        if (
+            binding_id not in self._live_bindings
+            and find_session_dir(self.dsh_home, binding_id) is None
+        ):
+            raise HarnessNotFound()
         if current is not None and current != binding_id:
             raise HarnessInvalid("binding mismatch")
         cwd = self._cwds.get(session_id, self.workspace)
