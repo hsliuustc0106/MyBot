@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from todo_store.api import TodoNotFound, TodoStore, TodoStoreError
+from todo_store.api import MAX_TITLE_LENGTH, TodoNotFound, TodoStore, TodoStoreError
 
 
 def test_add_update_done_and_list_filters(tmp_path: Path) -> None:
@@ -79,16 +80,75 @@ def test_delete_removes_rows_and_missing_id_fails(tmp_path: Path) -> None:
 def test_batch_delete_missing_id_rolls_back(tmp_path: Path) -> None:
     store = TodoStore(tmp_path / "todos.sqlite")
     try:
-        kept = store.add("keep-me")
+        one = store.add("one")
+        two = store.add("two")
         try:
-            store.delete((kept.id, "missing-id"))
+            store.delete((one.id, "missing-id", two.id))
         except TodoNotFound as exc:
             assert exc.todo_id == "missing-id"
         else:
             raise AssertionError("expected missing todo")
-        loaded = store.get(kept.id)
+        assert store.get(one.id) is not None
+        assert store.get(two.id) is not None
+        assert {item.id for item in store.list_todos()} == {one.id, two.id}
+    finally:
+        store.close()
+
+
+def test_title_and_notes_reject_over_limit(tmp_path: Path) -> None:
+    store = TodoStore(tmp_path / "todos.sqlite")
+    try:
+        try:
+            store.add("x" * (1024 * 1024))
+        except TodoStoreError as exc:
+            assert "title exceeds" in exc.message
+            assert str(MAX_TITLE_LENGTH) in exc.message
+        else:
+            raise AssertionError("expected 1MB title rejection")
+        created = store.add("ok")
+        try:
+            store.update(created.id, notes="n" * (1024 * 1024))
+        except TodoStoreError as exc:
+            assert "notes exceeds" in exc.message
+        else:
+            raise AssertionError("expected 1MB notes rejection")
+        loaded = store.get(created.id)
         assert loaded is not None
-        assert loaded.title == "keep-me"
-        assert [item.id for item in store.list_todos()] == [kept.id]
+        assert loaded.notes == ""
+    finally:
+        store.close()
+
+
+def test_concurrent_updates_keep_both_fields(tmp_path: Path) -> None:
+    store = TodoStore(tmp_path / "todos.sqlite")
+    try:
+        item = store.add("orig", notes="orig-notes")
+        errors: list[BaseException] = []
+
+        def _write_title() -> None:
+            try:
+                store.update(item.id, title="title-from-a")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def _write_notes() -> None:
+            try:
+                store.update(item.id, notes="notes-from-b")
+            except BaseException as exc:
+                errors.append(exc)
+
+        workers = [
+            threading.Thread(target=_write_title),
+            threading.Thread(target=_write_notes),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=5)
+        assert errors == []
+        loaded = store.get(item.id)
+        assert loaded is not None
+        assert loaded.title == "title-from-a"
+        assert loaded.notes == "notes-from-b"
     finally:
         store.close()

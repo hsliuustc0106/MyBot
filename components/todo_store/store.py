@@ -17,6 +17,8 @@ STATUSES: frozenset[str] = frozenset({"open", "done"})
 PRIORITIES: frozenset[str] = frozenset({"low", "normal", "high"})
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 STORE_FILENAME = "todos.sqlite"
+MAX_TITLE_LENGTH = 200
+MAX_NOTES_LENGTH = 4000
 
 
 class TodoStoreError(Exception):
@@ -90,6 +92,21 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def normalize_title(title: str) -> str:
+    cleaned = title.strip()
+    if cleaned == "":
+        raise TodoStoreError("title must be a non-empty string")
+    if len(cleaned) > MAX_TITLE_LENGTH:
+        raise TodoStoreError(f"title exceeds {MAX_TITLE_LENGTH} characters")
+    return cleaned
+
+
+def normalize_notes(notes: str) -> str:
+    if len(notes) > MAX_NOTES_LENGTH:
+        raise TodoStoreError(f"notes exceeds {MAX_NOTES_LENGTH} characters")
+    return notes
+
+
 class TodoStore:
     def __init__(self, path: Path | str) -> None:
         self._path = path if isinstance(path, str) else str(path)
@@ -118,14 +135,13 @@ class TodoStore:
         priority: TodoPriority = "normal",
         now: datetime | None = None,
     ) -> TodoItem:
-        cleaned = title.strip()
-        if cleaned == "":
-            raise TodoStoreError("title must be a non-empty string")
+        cleaned = normalize_title(title)
+        cleaned_notes = normalize_notes(notes)
         stamp = (now or utc_now()).astimezone(UTC).isoformat()
         item = TodoItem(
             id=uuid.uuid4().hex,
             title=cleaned,
-            notes=notes,
+            notes=cleaned_notes,
             status="open",
             due_at=due_at,
             priority=priority,
@@ -177,10 +193,8 @@ class TodoStore:
                 if row is None:
                     raise TodoNotFound(todo_id)
                 current = _row_to_item(row)
-                next_title = current.title if title is None else title.strip()
-                if next_title == "":
-                    raise TodoStoreError("title must be a non-empty string")
-                next_notes = current.notes if notes is None else notes
+                next_title = current.title if title is None else normalize_title(title)
+                next_notes = current.notes if notes is None else normalize_notes(notes)
                 next_status = current.status if status is None else status
                 next_due = current.due_at if due_at is ... else cast(str | None, due_at)
                 next_priority = current.priority if priority is None else priority

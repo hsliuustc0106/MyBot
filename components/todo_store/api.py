@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Protocol
 
 from todo_store.store import (
+    MAX_NOTES_LENGTH,
+    MAX_TITLE_LENGTH,
     PRIORITIES,
     STATUSES,
     STORE_FILENAME,
@@ -43,6 +45,8 @@ class TodoQuery(Protocol):
 __all__ = [
     "PRIORITIES",
     "STATUSES",
+    "MAX_NOTES_LENGTH",
+    "MAX_TITLE_LENGTH",
     "STORE_FILENAME",
     "TodoItem",
     "TodoNotFound",

@@ -62,6 +62,12 @@ def test_todo_tools_add_list_update_done_and_filters(tmp_path: Path) -> None:
         assert done["status"] == "done"
         remaining = json.loads(api.execute("todo_list", {"status": "open"}, test_tools=False))
         assert remaining["items"] == []
+        try:
+            api.execute("todo_add", {"title": "x" * (1024 * 1024)}, test_tools=False)
+        except ValueError as exc:
+            assert "title exceeds" in str(exc)
+        else:
+            raise AssertionError("expected 1MB title rejection")
     finally:
         store.close()
 
