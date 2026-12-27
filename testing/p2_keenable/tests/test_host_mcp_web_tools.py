@@ -7,17 +7,25 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from testing.fakes.keenable_mock import KeenableMock
 
 from control_store.api import ControlStore
 from host_api.api import ENV_API_KEY, ENV_BASE_URL, HostApi
 from host_mcp.api import HostMcpServer, ToolProgress
+from testing.fakes.keenable_mock import KeenableMock
 
 JsonDict = dict[str, object]
 
 
 def _secret() -> str:
     return "keen" + "_mcp_" + "fixture" + "value77"
+
+
+def _scan_sqlite(path: Path, secret: str) -> None:
+    needle = secret.encode("utf-8")
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(path) + suffix)
+        if candidate.is_file():
+            assert needle not in candidate.read_bytes()
 
 
 def _post(
@@ -75,6 +83,15 @@ def _tool_text(payload: JsonDict | None) -> str:
     text = cast(JsonDict, first).get("text")
     assert isinstance(text, str)
     return text
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[ControlStore]:
+    db = ControlStore(tmp_path / "control.sqlite")
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 @pytest.fixture
@@ -202,6 +219,35 @@ def test_progress_hook_records_web_search(
     assert statuses[-1] == "completed"
 
 
+def test_progress_listener_error_does_not_fail_tool_call(
+    web_mcp: HostMcpServer, keenable_mock: KeenableMock
+) -> None:
+    keenable_mock.enqueue("success")
+
+    def _boom(event: ToolProgress) -> None:
+        del event
+        raise RuntimeError("listener failed")
+
+    web_mcp.subscribe_progress(_boom)
+    token, session = _open(web_mcp)
+    status, body, _ = _post(
+        web_mcp.url,
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "web_search", "arguments": {"query": "progress"}},
+        },
+        token=token,
+        session=session,
+    )
+    assert status == 200
+    loaded: object = json.loads(_tool_text(body))
+    assert isinstance(loaded, dict)
+    payload = cast(JsonDict, loaded)
+    assert payload["ok"] is True
+
+
 def test_api_key_absent_from_sqlite_and_tool_result(
     web_mcp: HostMcpServer,
     keenable_mock: KeenableMock,
@@ -228,7 +274,7 @@ def test_api_key_absent_from_sqlite_and_tool_result(
     assert secret not in text
     sqlite_path = tmp_path / "control.sqlite"
     assert sqlite_path.is_file()
-    assert secret.encode("utf-8") not in sqlite_path.read_bytes()
+    _scan_sqlite(sqlite_path, secret)
     headers = keenable_mock.requests[0]["headers"]
     assert isinstance(headers, dict)
     typed_headers = cast(dict[str, object], headers)

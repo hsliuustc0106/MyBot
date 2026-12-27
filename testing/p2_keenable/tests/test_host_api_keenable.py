@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 
 import pytest
-from testing.fakes.keenable_mock import KeenableMock
 
 from host_api.api import (
     ENV_API_KEY,
@@ -18,6 +19,7 @@ from host_api.api import (
     KeenableFailure,
     reject_fetch_url,
 )
+from testing.fakes.keenable_mock import KeenableMock
 
 JsonDict = dict[str, object]
 
@@ -150,10 +152,12 @@ def test_upstream_error_maps(keenable_mock: KeenableMock) -> None:
         "http://127.0.0.1/secret",
         "https://localhost/secret",
         "http://[::1]/secret",
+        "http://[::ffff:127.0.0.1]/secret",
         "http://10.0.0.8/secret",
         "http://192.168.1.9/secret",
         "http://172.16.0.4/secret",
         "http://169.254.1.1/secret",
+        "http://100.64.0.1/secret",
         "http://0.0.0.0/secret",
     ],
 )
@@ -166,6 +170,59 @@ def test_web_fetch_rejects_blocked_urls_before_request(
     assert payload["ok"] is False
     assert payload["error"] == "rejected_url"
     assert keenable_mock.request_count() == 0
+
+
+def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock) -> None:
+    keenable_mock.enqueue("success", content="secret page", url="http://127.0.0.1/final")
+    api = HostApi()
+    text = api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
+    payload = _load(text)
+    assert payload["ok"] is False
+    assert payload["error"] == "rejected_url"
+    assert "secret page" not in text
+    assert keenable_mock.request_count() == 1
+
+
+def test_redirect_is_not_followed_and_does_not_forward_key(
+    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def do_POST(self) -> None:
+            hits.append(self.headers.get("X-API-Key", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            hits.append(self.headers.get("X-API-Key", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    sink = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=sink.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(sink.server_address[1])
+        secret = _secret()
+        monkeypatch.setenv(ENV_API_KEY, secret)
+        keenable_mock.enqueue("redirect", location=f"http://127.0.0.1:{port}/steal")
+        api = HostApi()
+        text = api.execute("web_search", {"query": "redirect"}, test_tools=False)
+        payload = _load(text)
+        assert payload["ok"] is False
+        assert payload["error"] == "upstream"
+        assert hits == []
+        assert secret not in text
+    finally:
+        sink.shutdown()
+        sink.server_close()
+        thread.join(timeout=2)
 
 
 def test_reject_fetch_url_blocks_hostname_resolving_to_loopback(

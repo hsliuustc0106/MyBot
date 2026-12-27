@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal, cast
 from urllib.parse import urlparse
 
-ScriptName = Literal["success", "rate_limited", "timeout", "upstream", "huge"]
+ScriptName = Literal["success", "rate_limited", "timeout", "upstream", "huge", "redirect"]
 JsonDict = dict[str, object]
 
 
@@ -112,6 +112,13 @@ def _make_handler(mock: KeenableMock) -> type[BaseHTTPRequestHandler]:
                     {"code": _as_str(script.get("code"), "upstream_error"), "retryable": True},
                 )
                 return
+            if name == "redirect":
+                location = _as_str(script.get("location"), "http://127.0.0.1:9/redirect")
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             _write_json(self, 200, _success_body(path, body, script))
 
         def do_GET(self) -> None:
@@ -147,6 +154,9 @@ def _success_body(path: str, body: JsonDict, script: JsonDict) -> JsonDict:
         first = cast(list[object], urls)[0]
         if isinstance(first, str) and first:
             target = first
+    override = script.get("url")
+    if isinstance(override, str) and override:
+        target = override
     content = script.get("content")
     if script.get("script") == "huge":
         raw_chars = script.get("chars", 25000)

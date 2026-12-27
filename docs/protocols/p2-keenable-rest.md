@@ -27,7 +27,7 @@
 
 `web_search` 参数：`query` 必填；`site`、`published_after`、`published_before`、`max_results` 可选。`max_results` 缺省 5，上限 10。返回精简 JSON：标题、URL、时间、摘要。
 
-`web_fetch` 参数：`url` 必填。发出请求前只允许 `http` 与 `https`。拒绝 `localhost`、回环（`127.0.0.0/8`、`::1`）、RFC1918 私网与 link-local。主机名先解析，任一地址落入上述范围即拒绝。请求超时 20 秒。返回 Markdown 硬上限 20000 字符，超出截断并标记 `truncated`。Host MCP 仍执行既有 32768 字节载荷上限。
+`web_fetch` 参数：`url` 必填。真正抓取发生在 Keenable 一侧。Host 在发出请求前做预检：只允许 `http` 与 `https`，拒绝 `localhost`、回环、RFC1918、link-local，以及一切非全局地址（含 `100.64.0.0/10` 与 IPv4-mapped 回环）。主机名先解析，任一地址非全局即拒绝。Keenable 返回的最终 `url` 再用同一规则校验，不通过则丢弃该结果并返回 `rejected_url`。请求超时 20 秒。返回 Markdown 硬上限 20000 字符，超出截断并标记 `truncated`。Host MCP 仍执行既有 32768 字节载荷上限。Keenable HTTP 客户端不跟随重定向，3xx 映射为 `upstream`。
 
 `429` 映射为 `rate_limited`。超时映射为 `timeout`。其余上游失败映射为 `upstream`。URL 拒绝映射为 `rejected_url`。上述错误以工具结果返回，不中断会话。
 

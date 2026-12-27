@@ -135,7 +135,10 @@ class HostMcpServer:
         with self._lock:
             listeners = list(self._progress_listeners)
         for listener in listeners:
-            listener(event)
+            try:
+                listener(event)
+            except Exception:
+                continue
 
     def issue_token(self, session_id: str) -> str:
         self.revoke_session(session_id, converge_status=None)

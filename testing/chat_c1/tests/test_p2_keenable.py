@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import tempfile
 import time
 from collections.abc import Iterator
@@ -11,6 +10,7 @@ from typing import cast
 
 import pytest
 
+from provider_dsh.api import build_child_env
 from runtime.api import RuntimeConfig, assemble
 from testing.chat_c1.client import ChatC1Client
 from testing.chat_c1.contract_support import TOKEN, opened_client
@@ -87,6 +87,14 @@ def _scan_tree(root: Path, secret: str) -> None:
         if not path.is_file():
             continue
         assert needle not in path.read_bytes()
+
+
+def _scan_sqlite(path: Path, secret: str) -> None:
+    needle = secret.encode("utf-8")
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(path) + suffix)
+        if candidate.is_file():
+            assert needle not in candidate.read_bytes()
 
 
 @pytest.fixture
@@ -353,7 +361,7 @@ def test_dsh_key_does_not_leak_to_home_sqlite_or_logs(
             _scan_tree(root / "dsh-home", secret)
             _scan_tree(root / "workspace", secret)
             sqlite_path = root / "control.sqlite"
-            assert secret.encode("utf-8") not in sqlite_path.read_bytes()
+            _scan_sqlite(sqlite_path, secret)
             for log_path in root.rglob("*.log"):
                 assert secret.encode("utf-8") not in log_path.read_bytes()
             headers = keenable_mock.requests[0]["headers"]
@@ -361,6 +369,20 @@ def test_dsh_key_does_not_leak_to_home_sqlite_or_logs(
             typed_headers = cast(dict[str, object], headers)
             assert typed_headers.get("x-api-key") == secret
             assert keenable_mock.requests[0]["path"] == "/v1/search"
-            assert secret not in json.dumps({"present": "KEENABLE_API_KEY" in os.environ})
+            child_env = build_child_env(
+                dsh_home=root / "dsh-home",
+                llm_base_url=llm_mock.base_url,
+                api_key="dummy-dsh-key",
+                node=root / "node",
+                source={
+                    "PATH": "/usr/bin",
+                    "HOME": str(root),
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "KEENABLE_API_KEY": secret,
+                },
+            )
+            assert "KEENABLE_API_KEY" not in child_env
+            assert secret not in child_env.values()
 
     asyncio.run(body())

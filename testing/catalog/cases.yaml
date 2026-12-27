@@ -603,14 +603,14 @@ cases:
       real: ["dsh"]
       fake: ["llm_mock"]
   - id: host-api-keenable
-    path: components/host_api/tests/test_keenable.py
+    path: testing/p2_keenable/tests/test_host_api_keenable.py
     lane: L1
     status: active
     participants:
       real: []
       fake: ["keenable_mock"]
   - id: host-mcp-web-tools
-    path: components/host_mcp/tests/test_web_tools.py
+    path: testing/p2_keenable/tests/test_host_mcp_web_tools.py
     lane: L1
     status: active
     participants:

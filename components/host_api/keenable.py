@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -179,6 +180,28 @@ def _max_results(arguments: dict[str, object]) -> int:
     return raw
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: object,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        del req, fp, code, msg, headers, newurl
+        return None
+
+
+def _open(request: urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
+    opener = urllib.request.build_opener(_NoRedirect)
+    opened = opener.open(request, timeout=timeout)
+    if not isinstance(opened, http.client.HTTPResponse):
+        raise KeenableFailure("upstream", "Keenable request failed")
+    return opened
+
+
 def _post(path: str, body: JsonDict) -> JsonDict:
     secret = api_key()
     headers = {
@@ -197,7 +220,7 @@ def _post(path: str, body: JsonDict) -> JsonDict:
     )
     timeout = timeout_seconds()
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open(request, timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             status = int(response.status)
             retry_after = _retry_after(response.headers.get("Retry-After"), None)
@@ -320,10 +343,12 @@ def _compact_fetch(requested: str, payload: JsonDict) -> JsonDict:
     clipped, truncated = _clip_chars_flag(text, FETCH_MAX_CHARS)
     title = first.get("title")
     url = first.get("url")
+    final_url = url if isinstance(url, str) and url else requested
+    reject_fetch_url(final_url)
     upstream_truncated = first.get("truncated") is True
     return {
         "ok": True,
-        "url": url if isinstance(url, str) and url else requested,
+        "url": final_url,
         "title": title if isinstance(title, str) else "",
         "content": clipped,
         "truncated": truncated or upstream_truncated,
@@ -354,14 +379,7 @@ def _parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | Non
 def _reject_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
     mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
     target: ipaddress.IPv4Address | ipaddress.IPv6Address = mapped if mapped is not None else ip
-    if (
-        target.is_loopback
-        or target.is_private
-        or target.is_link_local
-        or target.is_unspecified
-        or target.is_multicast
-        or target.is_reserved
-    ):
+    if not target.is_global:
         raise KeenableFailure(
             "rejected_url", "loopback, private, and link-local targets are rejected"
         )
