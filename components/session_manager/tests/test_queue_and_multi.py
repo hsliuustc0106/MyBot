@@ -47,19 +47,15 @@ def test_queue_auto_starts_after_final(store: ControlStore) -> None:
         manager.edit_queue_item("sess-1", str(listed[0]["queue_id"]), "second-edited", "op-edit")
         harness.script = "reply"
         manager.stop("sess-1")
-        assert manager.wait_until_idle()
-        manager.wait_until_idle(timeout=3.0)
-        deadline_ok = False
-        for _ in range(50):
-            texts = [item.text for item in manager.list_messages("sess-1") if item.text]
+        deadline = time.monotonic() + 5.0
+        texts: list[str | None] = []
+        while time.monotonic() < deadline:
+            texts = [item.text for item in manager.list_messages("sess-1") if item.role == "user"]
             if "second-edited" in texts:
-                deadline_ok = True
                 break
-            manager.wait_until_idle(timeout=0.1)
-        if not deadline_ok:
-            manager.wait_until_idle(timeout=2.0)
-        texts = [item.text for item in manager.list_messages("sess-1") if item.role == "user"]
+            time.sleep(0.05)
         assert "second-edited" in texts
+        assert manager.wait_until_idle(timeout=3.0)
         assert any(event.event == "queue.updated" for event in events)
     finally:
         manager.close()

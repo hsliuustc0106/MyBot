@@ -119,7 +119,7 @@ class SessionManager:
         self._listeners: list[EventListener] = []
         self._active: dict[str, _ActiveTurn] = {}
         self._opened_sessions: set[str] = set()
-        self._session_locks: dict[str, threading.Lock] = {}
+        self._session_locks: dict[str, threading.RLock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
             host_mcp.subscribe_progress(self._on_tool_progress)
@@ -295,6 +295,7 @@ class SessionManager:
         if active is not None and active.run_id == stopped.run_id:
             active.done.wait(timeout=2)
             self._commit_if_still_active(active, TerminalOutcome(status="cancelled"))
+        self._drain_queue(session_id)
         return stopped
 
     def get_operation(self, session_id: str, operation_id: str) -> OperationRecord:
@@ -531,11 +532,11 @@ class SessionManager:
                         return not self._active
                     return session_id not in self._active
 
-    def _session_lock(self, session_id: str) -> threading.Lock:
+    def _session_lock(self, session_id: str) -> threading.RLock:
         with self._lock:
             lock = self._session_locks.get(session_id)
             if lock is None:
-                lock = threading.Lock()
+                lock = threading.RLock()
                 self._session_locks[session_id] = lock
             return lock
 
@@ -743,21 +744,26 @@ class SessionManager:
             if self._closed:
                 return
         try:
-            if not self._store.session_is_live(session_id):
-                return
-            if self._store.has_active_run(session_id):
-                return
-            with self._lock:
-                if session_id in self._active:
+            with self._session_lock(session_id):
+                if not self._store.session_is_live(session_id):
                     return
-            head = self._store.pop_queue_head(session_id)
-            if head is None:
-                return
-            self._emit_queue(session_id)
-            accepted = self._store.start_queued_send(session_id, head.operation_id, head.text)
-            if accepted.replayed:
-                return
-            self._launch_accepted(accepted, head.text)
+                if self._store.has_active_run(session_id):
+                    return
+                with self._lock:
+                    if session_id in self._active:
+                        return
+                queued = self._store.list_queue(session_id)
+                if not queued:
+                    return
+                head = queued[0]
+                accepted = self._store.start_queued_send(
+                    session_id, head.operation_id, head.text
+                )
+                self._store.pop_queue_head(session_id)
+                self._emit_queue(session_id)
+                if accepted.replayed:
+                    return
+                self._launch_accepted(accepted, head.text)
         except Exception:
             LOGGER.exception("queue drain failed")
             return
