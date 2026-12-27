@@ -172,8 +172,16 @@ def test_web_fetch_rejects_blocked_urls_before_request(
     assert keenable_mock.request_count() == 0
 
 
-def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock) -> None:
-    keenable_mock.enqueue("success", content="secret page", url="http://127.0.0.1/final")
+@pytest.mark.parametrize(
+    "returned",
+    [
+        "http://127.0.0.1/final",
+        "file:///etc/passwd",
+        "http://169.254.169.254/latest/meta-data",
+    ],
+)
+def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock, returned: str) -> None:
+    keenable_mock.enqueue("success", content="secret page", url=returned)
     api = HostApi()
     text = api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
     payload = _load(text)
@@ -183,23 +191,24 @@ def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock) -> No
     assert keenable_mock.request_count() == 1
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_redirect_is_not_followed_and_does_not_forward_key(
-    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch
+    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    hits: list[str] = []
+    hits: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             del format, args
 
         def do_POST(self) -> None:
-            hits.append(self.headers.get("X-API-Key", ""))
+            hits.append(("POST", self.headers.get("X-API-Key", "")))
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self) -> None:
-            hits.append(self.headers.get("X-API-Key", ""))
+            hits.append(("GET", self.headers.get("X-API-Key", "")))
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -211,7 +220,11 @@ def test_redirect_is_not_followed_and_does_not_forward_key(
         port = int(sink.server_address[1])
         secret = _secret()
         monkeypatch.setenv(ENV_API_KEY, secret)
-        keenable_mock.enqueue("redirect", location=f"http://127.0.0.1:{port}/steal")
+        keenable_mock.enqueue(
+            "redirect",
+            status=status,
+            location=f"http://127.0.0.1:{port}/stolen",
+        )
         api = HostApi()
         text = api.execute("web_search", {"query": "redirect"}, test_tools=False)
         payload = _load(text)

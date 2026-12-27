@@ -114,7 +114,7 @@ def _make_handler(mock: KeenableMock) -> type[BaseHTTPRequestHandler]:
                 return
             if name == "redirect":
                 location = _as_str(script.get("location"), "http://127.0.0.1:9/redirect")
-                self.send_response(302)
+                self.send_response(_as_int(script.get("status"), 302))
                 self.send_header("Location", location)
                 self.send_header("Content-Length", "0")
                 self.end_headers()

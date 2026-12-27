@@ -7,7 +7,8 @@ import os
 import socket
 import urllib.error
 import urllib.request
-from typing import cast
+from email.message import Message
+from typing import IO, cast
 from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = "https://api.keenable.ai"
@@ -192,6 +193,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     ) -> urllib.request.Request | None:
         del req, fp, code, msg, headers, newurl
         return None
+
+    def http_error_301(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message[str, str],
+    ) -> None:
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_302 = http_error_301
+    http_error_303 = http_error_301
+    http_error_307 = http_error_301
+    http_error_308 = http_error_301
 
 
 def _open(request: urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
