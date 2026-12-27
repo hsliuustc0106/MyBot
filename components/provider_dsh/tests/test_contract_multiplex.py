@@ -18,8 +18,8 @@ def test_harness_concurrent_turns_and_cancel_isolation(
 ) -> None:
     harness.open_session("sess-a")
     harness.open_session("sess-b")
-    llm_mock.enqueue("stall")
-    llm_mock.enqueue("stall")
+    llm_mock.enqueue("stall", after_stall="success", text="after-a")
+    llm_mock.enqueue("stall", after_stall="success", text="after-b")
     bucket_a: list[object] = []
     bucket_b: list[object] = []
 
