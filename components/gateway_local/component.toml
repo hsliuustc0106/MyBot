@@ -19,6 +19,7 @@ allowed = [
     "pytest",
     "contracts",
     "testing",
+    "todo_store",
 ]
 
 [tests]

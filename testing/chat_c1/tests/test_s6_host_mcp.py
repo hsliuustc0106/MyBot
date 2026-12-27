@@ -652,12 +652,22 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     TOOL_NAME,
                     "mcp__host__web_search",
                     "mcp__host__web_fetch",
+                    "mcp__host__todo_list",
+                    "mcp__host__todo_add",
+                    "mcp__host__todo_update",
+                    "mcp__host__todo_done",
+                    "mcp__host__todo_delete",
                 }
                 assert assembled.host_mcp is not None
                 assert assembled.host_mcp.list_tool_names() == (
                     "current_datetime",
                     "web_search",
                     "web_fetch",
+                    "todo_list",
+                    "todo_add",
+                    "todo_update",
+                    "todo_done",
+                    "todo_delete",
                 )
             finally:
                 await client.close()
@@ -695,6 +705,11 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     TOOL_NAME,
                     "mcp__host__web_search",
                     "mcp__host__web_fetch",
+                    "mcp__host__todo_list",
+                    "mcp__host__todo_add",
+                    "mcp__host__todo_update",
+                    "mcp__host__todo_done",
+                    "mcp__host__todo_delete",
                     APPROVAL_TOOL,
                     SLOW_TOOL,
                 }

@@ -20,6 +20,7 @@ from host_api.api import (
     reject_fetch_url,
 )
 from testing.fakes.keenable_mock import KeenableMock
+from todo_store.api import TodoStore
 
 JsonDict = dict[str, object]
 
@@ -50,6 +51,15 @@ def _as_dict(value: object) -> JsonDict:
 
 
 @pytest.fixture
+def host_api() -> Iterator[HostApi]:
+    store = TodoStore(":memory:")
+    try:
+        yield HostApi(store)
+    finally:
+        store.close()
+
+
+@pytest.fixture
 def keenable_mock(monkeypatch: pytest.MonkeyPatch) -> Iterator[KeenableMock]:
     mock = KeenableMock()
     mock.start()
@@ -62,10 +72,9 @@ def keenable_mock(monkeypatch: pytest.MonkeyPatch) -> Iterator[KeenableMock]:
         mock.stop()
 
 
-def test_web_search_returns_compact_results(keenable_mock: KeenableMock) -> None:
+def test_web_search_returns_compact_results(keenable_mock: KeenableMock, host_api: HostApi) -> None:
     keenable_mock.enqueue("success")
-    api = HostApi()
-    text = api.execute(
+    text = host_api.execute(
         "web_search",
         {"query": "offline query", "site": "example.com", "max_results": 3},
         test_tools=False,
@@ -90,10 +99,9 @@ def test_web_search_returns_compact_results(keenable_mock: KeenableMock) -> None
     assert body.get("max_results") == 3
 
 
-def test_web_fetch_returns_markdown(keenable_mock: KeenableMock) -> None:
+def test_web_fetch_returns_markdown(keenable_mock: KeenableMock, host_api: HostApi) -> None:
     keenable_mock.enqueue("success", content="hello markdown")
-    api = HostApi()
-    text = api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
+    text = host_api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is True
     assert payload["content"] == "hello markdown"
@@ -101,10 +109,9 @@ def test_web_fetch_returns_markdown(keenable_mock: KeenableMock) -> None:
     assert keenable_mock.requests[0]["path"] == "/v1/fetch/public"
 
 
-def test_web_fetch_truncates_huge_markdown(keenable_mock: KeenableMock) -> None:
+def test_web_fetch_truncates_huge_markdown(keenable_mock: KeenableMock, host_api: HostApi) -> None:
     keenable_mock.enqueue("huge", chars=FETCH_MAX_CHARS + 250)
-    api = HostApi()
-    text = api.execute("web_fetch", {"url": "https://1.1.1.1/huge"}, test_tools=False)
+    text = host_api.execute("web_fetch", {"url": "https://1.1.1.1/huge"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is True
     content = payload["content"]
@@ -114,31 +121,28 @@ def test_web_fetch_truncates_huge_markdown(keenable_mock: KeenableMock) -> None:
 
 
 def test_timeout_maps_without_raising(
-    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch
+    keenable_mock: KeenableMock, host_api: HostApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     keenable_mock.enqueue("timeout", delay_s=1.5)
     monkeypatch.setenv(ENV_TIMEOUT, "0.2")
-    api = HostApi()
-    text = api.execute("web_search", {"query": "slow"}, test_tools=False)
+    text = host_api.execute("web_search", {"query": "slow"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is False
     assert payload["error"] == "timeout"
 
 
-def test_rate_limit_maps_retry_after(keenable_mock: KeenableMock) -> None:
+def test_rate_limit_maps_retry_after(keenable_mock: KeenableMock, host_api: HostApi) -> None:
     keenable_mock.enqueue("rate_limited", retry_after_seconds=9)
-    api = HostApi()
-    text = api.execute("web_search", {"query": "limited"}, test_tools=False)
+    text = host_api.execute("web_search", {"query": "limited"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is False
     assert payload["error"] == "rate_limited"
     assert payload["retry_after_seconds"] == 9
 
 
-def test_upstream_error_maps(keenable_mock: KeenableMock) -> None:
+def test_upstream_error_maps(keenable_mock: KeenableMock, host_api: HostApi) -> None:
     keenable_mock.enqueue("upstream", status=503)
-    api = HostApi()
-    text = api.execute("web_fetch", {"url": "https://1.1.1.1/down"}, test_tools=False)
+    text = host_api.execute("web_fetch", {"url": "https://1.1.1.1/down"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is False
     assert payload["error"] == "upstream"
@@ -162,10 +166,9 @@ def test_upstream_error_maps(keenable_mock: KeenableMock) -> None:
     ],
 )
 def test_web_fetch_rejects_blocked_urls_before_request(
-    keenable_mock: KeenableMock, url: str
+    keenable_mock: KeenableMock, host_api: HostApi, url: str
 ) -> None:
-    api = HostApi()
-    text = api.execute("web_fetch", {"url": url}, test_tools=False)
+    text = host_api.execute("web_fetch", {"url": url}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is False
     assert payload["error"] == "rejected_url"
@@ -180,10 +183,11 @@ def test_web_fetch_rejects_blocked_urls_before_request(
         "http://169.254.169.254/latest/meta-data",
     ],
 )
-def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock, returned: str) -> None:
+def test_web_fetch_drops_blocked_returned_url(
+    keenable_mock: KeenableMock, host_api: HostApi, returned: str
+) -> None:
     keenable_mock.enqueue("success", content="secret page", url=returned)
-    api = HostApi()
-    text = api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
+    text = host_api.execute("web_fetch", {"url": "https://1.1.1.1/page"}, test_tools=False)
     payload = _load(text)
     assert payload["ok"] is False
     assert payload["error"] == "rejected_url"
@@ -193,7 +197,10 @@ def test_web_fetch_drops_blocked_returned_url(keenable_mock: KeenableMock, retur
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_redirect_is_not_followed_and_does_not_forward_key(
-    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch, status: int
+    keenable_mock: KeenableMock,
+    host_api: HostApi,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
 ) -> None:
     hits: list[tuple[str, str]] = []
 
@@ -225,8 +232,7 @@ def test_redirect_is_not_followed_and_does_not_forward_key(
             status=status,
             location=f"http://127.0.0.1:{port}/stolen",
         )
-        api = HostApi()
-        text = api.execute("web_search", {"query": "redirect"}, test_tools=False)
+        text = host_api.execute("web_search", {"query": "redirect"}, test_tools=False)
         payload = _load(text)
         assert payload["ok"] is False
         assert payload["error"] == "upstream"
@@ -259,13 +265,15 @@ def test_reject_fetch_url_blocks_hostname_resolving_to_loopback(
 
 
 def test_api_key_stays_on_host_and_is_redacted_from_errors(
-    keenable_mock: KeenableMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    keenable_mock: KeenableMock,
+    host_api: HostApi,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     secret = _secret()
     monkeypatch.setenv(ENV_API_KEY, secret)
     keenable_mock.enqueue("upstream", status=502)
-    api = HostApi()
-    text = api.execute("web_search", {"query": "keyed"}, test_tools=False)
+    text = host_api.execute("web_search", {"query": "keyed"}, test_tools=False)
     assert secret not in text
     recorded = keenable_mock.requests[0]
     assert recorded["path"] == "/v1/search"

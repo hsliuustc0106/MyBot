@@ -12,6 +12,7 @@ from control_store.api import ControlStore
 from host_api.api import ENV_API_KEY, ENV_BASE_URL, HostApi
 from host_mcp.api import HostMcpServer, ToolProgress
 from testing.fakes.keenable_mock import KeenableMock
+from todo_store.api import TodoStore
 
 JsonDict = dict[str, object]
 
@@ -107,14 +108,18 @@ def keenable_mock(monkeypatch: pytest.MonkeyPatch) -> Iterator[KeenableMock]:
 
 
 @pytest.fixture
-def web_mcp(store: ControlStore, keenable_mock: KeenableMock) -> Iterator[HostMcpServer]:
+def web_mcp(
+    store: ControlStore, keenable_mock: KeenableMock, tmp_path: Path
+) -> Iterator[HostMcpServer]:
     del keenable_mock
-    server = HostMcpServer(store, HostApi(), test_tools=False)
+    todos = TodoStore(tmp_path / "todos.sqlite")
+    server = HostMcpServer(store, HostApi(todos), test_tools=False)
     server.start()
     try:
         yield server
     finally:
         server.stop()
+        todos.close()
 
 
 def test_mcp_web_search_and_fetch(web_mcp: HostMcpServer, keenable_mock: KeenableMock) -> None:
@@ -141,7 +146,16 @@ def test_mcp_web_search_and_fetch(web_mcp: HostMcpServer, keenable_mock: Keenabl
         name = typed.get("name")
         if isinstance(name, str):
             names.append(name)
-    assert names == ["current_datetime", "web_search", "web_fetch"]
+    assert names == [
+        "current_datetime",
+        "web_search",
+        "web_fetch",
+        "todo_list",
+        "todo_add",
+        "todo_update",
+        "todo_done",
+        "todo_delete",
+    ]
     _status, search_body, _ = _post(
         web_mcp.url,
         {

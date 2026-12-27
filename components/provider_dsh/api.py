@@ -281,7 +281,6 @@ class DshHarness:
                 current = self._turns.get(session_id)
                 if current is slot:
                     del self._turns[session_id]
-                    self._late_updates_after_cancel = slot.late_updates_after_cancel
 
     def cancel_turn(self, session_id: str, run_id: str) -> None:
         binding_id = self._bindings.get(session_id)
@@ -307,8 +306,6 @@ class DshHarness:
 
     def late_updates_after_cancel(self) -> int:
         with self._state_lock:
-            if self._turns:
-                return sum(slot.late_updates_after_cancel for slot in self._turns.values())
             return self._late_updates_after_cancel
 
     def _terminal_event(self, slot: _TurnSlot) -> TurnEvent:
@@ -344,6 +341,7 @@ class DshHarness:
             slot = None if session_id is None else self._turns.get(session_id)
             if slot is not None and slot.cancel_returned:
                 slot.late_updates_after_cancel += 1
+                self._late_updates_after_cancel += 1
             typed_update = as_json_dict(params.get("update"))
             if (
                 slot is not None

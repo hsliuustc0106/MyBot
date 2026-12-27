@@ -93,7 +93,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 协商 `turn.queue` 后，`message.send` 可以带可选 `mode`。`mode` 为 `queue` 时，若会话正在回复，服务端把该文本放入队列并返回 `{session_id, operation_id, queue_id, status: "queued", position}`，不启动新 Run。会话空闲时，`queue` 与省略 `mode` 一样立即发送。`mode` 为 `interrupt` 时，若会话正在回复，服务端先按 Stop 规则取消当前回复，再发送新文本。取消后的助手消息不带 `text`。
 
-新增方法：`queue.list`、`queue.edit`、`queue.cancel`。新增事件：`queue.updated`，参数为 `{session_id, items}`。队列项为 `{queue_id, operation_id, text, position}`，`position` 从 1 开始。`queue.edit` 与 `queue.cancel` 必须带 `operation_id`。入队文本与 `queue.edit` 的 `text` 同样遵守 32768 字节上限，超限返回 `INVALID`。当前 Run 进入终态后，服务端按队列顺序自动拉起下一项。
+新增方法：`queue.list`、`queue.edit`、`queue.cancel`。新增事件：`queue.updated`，参数为 `{session_id, items}`。队列项为 `{queue_id, operation_id, text, position}`，`position` 从 1 开始。`queue.edit` 与 `queue.cancel` 必须带 `operation_id`。入队文本与 `queue.edit` 的 `text` 同样遵守 32768 字节上限，超限返回 `INVALID`。当前 Run 以 Final 完成后，服务端按队列顺序自动拉起下一项。`reply.stop` 取消当前回复后不自动拉起队列。
 
 未协商时，带 `mode` 的 `message.send` 与队列方法返回 `INVALID`。忙时省略 `mode` 的 `message.send` 仍返回 `BUSY`。
 

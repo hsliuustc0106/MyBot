@@ -203,30 +203,32 @@ class SessionManager:
         if mode not in {None, "queue", "interrupt"}:
             raise ControlStoreError("INVALID", "bad mode")
         self._require_live_session(session_id)
-        existing = self._store.reconcile_operation(operation_id)
-        if existing is not None and existing.kind == "message.send":
-            queued = self._queued_replay(session_id, operation_id, text, mode)
-            if queued is not None:
+        with self._session_lock(session_id):
+            existing = self._store.reconcile_operation(operation_id)
+            if existing is not None and existing.kind == "message.send":
+                queued = self._queued_replay(session_id, operation_id, text, mode)
+                if queued is not None:
+                    return queued
+            busy = self._store.has_active_run(session_id)
+            with self._lock:
+                busy = busy or session_id in self._active
+            if busy and mode == "queue":
+                queued = self._store.enqueue_send(session_id, operation_id, text)
+                if not queued.replayed:
+                    self._emit_queue(session_id)
                 return queued
-        busy = self._store.has_active_run(session_id)
-        with self._lock:
-            busy = busy or session_id in self._active
-        if busy and mode == "queue":
-            queued = self._store.enqueue_send(session_id, operation_id, text)
-            if not queued.replayed:
-                self._emit_queue(session_id)
-            return queued
-        if busy and mode == "interrupt":
-            self.stop(session_id)
-            self.wait_until_idle(timeout=5.0, session_id=session_id)
-        elif busy:
-            raise ControlStoreBusy()
-        accepted = self._store.accept_send(session_id, operation_id, text, mode=mode)
-        if accepted.replayed:
-            self._raise_if_failed_replay(accepted)
+            if busy and mode == "interrupt":
+                self._stop_locked(session_id)
+                if not self.wait_until_idle(timeout=5.0, session_id=session_id):
+                    raise ControlStoreBusy()
+            elif busy:
+                raise ControlStoreBusy()
+            accepted = self._store.accept_send(session_id, operation_id, text, mode=mode)
+            if accepted.replayed:
+                self._raise_if_failed_replay(accepted)
+                return accepted
+            self._launch_accepted(accepted, text)
             return accepted
-        self._launch_accepted(accepted, text)
-        return accepted
 
     def _launch_accepted(self, accepted: AcceptSendResult, text: str) -> None:
         try:
@@ -298,7 +300,6 @@ class SessionManager:
             active.done.wait(timeout=2)
             self._commit_if_still_active(active, TerminalOutcome(status="cancelled"))
             self._emit_terminal_if_needed(active)
-        self._drain_queue(session_id)
         return stopped
 
     def get_operation(self, session_id: str, operation_id: str) -> OperationRecord:
@@ -470,6 +471,9 @@ class SessionManager:
                 raise ControlStoreError("INVALID", str(exc)) from exc
             result_text = resolved.get("result_text")
             text = result_text if isinstance(result_text, str) else ""
+            resolved_status = resolved.get("status")
+            if resolved_status == "failed":
+                return resolved
             resolved_invocation = resolved.get("invocation_id")
             prompt_id = (
                 resolved_invocation if isinstance(resolved_invocation, str) else invocation_id
@@ -860,6 +864,7 @@ class SessionManager:
         return text
 
     def _run_turn(self, turn: _ActiveTurn) -> None:
+        finished_completed = False
         try:
             self._store.mark_running(turn.run_id)
             self._emit(
@@ -898,6 +903,7 @@ class SessionManager:
             if self._before_commit is not None:
                 self._before_commit(turn)
             self._commit_if_still_active(turn, outcome)
+            finished_completed = outcome.status == "completed"
         except Exception:
             with contextlib.suppress(Exception):
                 self._commit_if_still_active(
@@ -913,7 +919,8 @@ class SessionManager:
             turn.done.set()
             self._emit("state.changed", {"session_id": turn.session_id, "state": "idle"})
             self._emit_status(turn.session_id, self.session_list_status(turn.session_id))
-            self._drain_queue(turn.session_id)
+            if finished_completed:
+                self._drain_queue(turn.session_id)
 
     def _handle_turn_event(self, turn: _ActiveTurn, event: TurnEvent) -> TerminalOutcome | None:
         if isinstance(event, TurnChunk):

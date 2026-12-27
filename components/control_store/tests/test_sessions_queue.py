@@ -1,4 +1,4 @@
-"""Session metadata, queue persistence, delete, and v3 migration."""
+"""Session metadata, queue persistence, delete, and v4 migration."""
 
 from __future__ import annotations
 
@@ -93,14 +93,42 @@ def test_delete_busy_and_clears_queue(store: ControlStore) -> None:
     assert store.list_queue(created.session_id) == ()
 
 
-def test_v2_database_migrates_to_v3(tmp_path: Path) -> None:
+def test_v2_database_migrates_to_v4(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     apply_migrations_for_test(path, 2)
     store = ControlStore(path)
     try:
-        assert store.user_version() == 3
+        assert store.user_version() == schema_version()
         store.ensure_session("sess-1")
-        created = store.create_session("op-migrate", "迁移")
+        created = store.create_session("op-migrate-v2", "迁移")
         assert created.title == "迁移"
+        store.insert_approval("inv-v2-chain", "sess-1", "todo_delete", '{"id":"keep"}')
+        failed = store.mark_approval_terminal(
+            "inv-v2-chain",
+            "failed",
+            result_text="todo not found: missing-id",
+        )
+        assert failed.status == "failed"
+    finally:
+        store.close()
+
+
+def test_v3_database_migrates_to_v4(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    apply_migrations_for_test(path, 3)
+    store = ControlStore(path)
+    try:
+        assert store.user_version() == schema_version()
+        store.ensure_session("sess-1")
+        created = store.create_session("op-migrate-v3", "迁移")
+        assert created.title == "迁移"
+        store.insert_approval("inv-v3-chain", "sess-1", "todo_delete", '{"id":"keep"}')
+        failed = store.mark_approval_terminal(
+            "inv-v3-chain",
+            "failed",
+            result_text="todo not found: missing-id",
+        )
+        assert failed.status == "failed"
+        assert store.list_queue("sess-1") == ()
     finally:
         store.close()

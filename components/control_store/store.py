@@ -16,9 +16,9 @@ from typing import Literal, TypeVar, cast
 
 from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 APPROVAL_TERMINAL_STATUSES = frozenset(
-    {"approved", "denied", "cancelled", "timed_out", "unknown", "completed"}
+    {"approved", "denied", "cancelled", "timed_out", "unknown", "completed", "failed"}
 )
 APPROVAL_PENDING = "pending_approval"
 DRAFT_RETENTION = timedelta(hours=24)
@@ -617,7 +617,7 @@ class ControlStore:
             return
         if current < 1:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-            conn.execute("PRAGMA user_version = 3")
+            conn.execute("PRAGMA user_version = 4")
             return
         if current < 2:
             _migrate_to_v2(conn)
@@ -626,6 +626,10 @@ class ControlStore:
         if current < 3:
             _migrate_to_v3(conn)
             conn.execute("PRAGMA user_version = 3")
+            current = 3
+        if current < 4:
+            _migrate_to_v4(conn)
+            conn.execute("PRAGMA user_version = 4")
 
     def _accept_send(
         self,
@@ -2296,6 +2300,44 @@ def _migrate_to_v2(conn: sqlite3.Connection) -> None:
 
 def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = OFF")
+    conn.executescript(
+        """
+        CREATE TABLE approvals_v3 (
+            invocation_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            tool TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'pending_approval',
+                    'approved',
+                    'denied',
+                    'cancelled',
+                    'timed_out',
+                    'unknown',
+                    'completed',
+                    'failed'
+                )
+            ),
+            result_text TEXT,
+            resolve_operation_id TEXT UNIQUE,
+            resolve_payload TEXT,
+            resolve_result TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO approvals_v3 SELECT * FROM approvals;
+        DROP TABLE approvals;
+        ALTER TABLE approvals_v3 RENAME TO approvals;
+        CREATE INDEX IF NOT EXISTS idx_approvals_session_status
+            ON approvals(session_id, status);
+        """
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys = OFF")
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
     if "title" not in columns:
         conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT 'default'")
@@ -2312,7 +2354,7 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     op_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(operations)").fetchall()}
     conn.executescript(
         """
-        CREATE TABLE operations_v3 (
+        CREATE TABLE operations_v4 (
             id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL REFERENCES sessions(id),
             kind TEXT NOT NULL CHECK (
@@ -2345,11 +2387,11 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
         """
     )
     if "mode" in op_columns:
-        conn.execute("INSERT INTO operations_v3 SELECT * FROM operations")
+        conn.execute("INSERT INTO operations_v4 SELECT * FROM operations")
     else:
         conn.execute(
             """
-            INSERT INTO operations_v3 (
+            INSERT INTO operations_v4 (
                 id, session_id, kind, payload_text, status, run_id, user_message_id,
                 assistant_message_id, error_code, error_message, created_at, mode
             )
@@ -2359,7 +2401,7 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
             """
         )
     conn.execute("DROP TABLE operations")
-    conn.execute("ALTER TABLE operations_v3 RENAME TO operations")
+    conn.execute("ALTER TABLE operations_v4 RENAME TO operations")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS queue_items (
@@ -2398,6 +2440,10 @@ def apply_migrations_for_test(path: Path, target_version: int) -> None:
         if current < 3 <= target_version:
             _migrate_to_v3(conn)
             conn.execute("PRAGMA user_version = 3")
+            current = 3
+        if current < 4 <= target_version:
+            _migrate_to_v4(conn)
+            conn.execute("PRAGMA user_version = 4")
     finally:
         conn.close()
 

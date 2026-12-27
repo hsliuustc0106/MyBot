@@ -94,6 +94,11 @@ def test_tools_list_matches_test_config(mcp: HostMcpServer) -> None:
         "current_datetime",
         "web_search",
         "web_fetch",
+        "todo_list",
+        "todo_add",
+        "todo_update",
+        "todo_done",
+        "todo_delete",
         "needs_approval",
         "slow_tool",
     ]
