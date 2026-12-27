@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,10 +12,12 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 _SHA_FALLBACK = "unknown"
 _PROFILES = ("fast", "full")
+_PLAYWRIGHT_ARTIFACT = "tmp/playwright"
 
 StepRunner = Callable[[Sequence[str], Path], int]
 Clock = Callable[[], float]
@@ -30,15 +34,16 @@ class CommandSpec:
 class VerifyStep:
     name: str
     commands: tuple[CommandSpec, ...]
+    artifact_path: str | None = None
 
 
 @dataclass(frozen=True)
 class StepResult:
     name: str
-    status: str
     duration_s: float
     log_path: Path
     exit_code: int
+    artifact_path: str | None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "一条命令跑完本机 L0：ruff、pyright、comment-ban、"
             "md-guard、import-guard、archgate、注册表与 L0 用例。"
-            " --profile full 再顺序跑 L1、L2、Web UI 构建与 Playwright。"
+            " --profile full 再顺序跑 L1、L2、Web UI、Playwright 与 repo_guard。"
         ),
     )
     parser.add_argument(
@@ -70,13 +75,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile",
         choices=_PROFILES,
         default="fast",
-        help="fast 保持现有 L0 行为；full 顺序跑 L0、L1、L2、Web UI 构建与 Playwright",
+        help="fast 保持现有 L0 行为；full 顺序跑 L0、L1、L2、Web UI、Playwright 与 repo_guard",
     )
     parser.add_argument(
         "--log-dir",
         type=Path,
         default=None,
-        help="步骤日志目录；默认使用临时目录，且不得指向仓库根",
+        help="步骤日志目录；默认使用临时目录，且不得位于仓库根之内",
     )
     return parser
 
@@ -130,13 +135,33 @@ def full_steps(root: Path, *, skip_pytest: bool) -> tuple[VerifyStep, ...]:
         VerifyStep(
             name="web ui build",
             commands=(
+                CommandSpec(command=("npm", "ci"), cwd=root / "components/web_ui"),
                 CommandSpec(command=("npm", "run", "build"), cwd=root / "components/web_ui"),
             ),
         ),
         VerifyStep(
             name="playwright",
             commands=(
+                CommandSpec(command=("npm", "ci"), cwd=root / "testing/web_ui"),
                 CommandSpec(command=("npx", "playwright", "test"), cwd=root / "testing/web_ui"),
+            ),
+            artifact_path=_PLAYWRIGHT_ARTIFACT,
+        ),
+        VerifyStep(
+            name="repo guard",
+            commands=(
+                CommandSpec(
+                    command=(
+                        sys.executable,
+                        "-m",
+                        "tools.ci.repo_guard",
+                        "--base",
+                        "origin/main",
+                        "--head",
+                        ".",
+                    ),
+                    cwd=root,
+                ),
             ),
         ),
     )
@@ -208,9 +233,10 @@ def run_verify(
     clock: Clock | None = None,
     sha_reader: ShaReader | None = None,
 ) -> int:
-    resolved_log_dir = _prepare_log_dir(root, log_dir)
-    if resolved_log_dir is None:
+    prepared = _prepare_log_dir(root, log_dir)
+    if prepared is None:
         return 1
+    resolved_log_dir, ephemeral = prepared
     steps = (
         full_steps(root, skip_pytest=skip_pytest)
         if profile == "full"
@@ -218,7 +244,6 @@ def run_verify(
     )
     now = clock or time.perf_counter
     read_sha = sha_reader or git_head_sha
-    started = now()
     results: list[StepResult] = []
     failed = False
     for index, step in enumerate(steps, start=1):
@@ -231,21 +256,19 @@ def run_verify(
             clock=now,
         )
         results.append(result)
-        if result.status == "FAIL":
+        if result.exit_code != 0:
             failed = True
             if not keep_going:
                 break
-    total = now() - started
     _print_summary(
         sha=read_sha(root),
         profile=profile,
         results=results,
-        total_s=total,
-        failed=failed,
+        passed=not failed,
     )
     if profile == "fast":
         if failed:
-            failed_names = [item.name for item in results if item.status == "FAIL"]
+            failed_names = [item.name for item in results if item.exit_code != 0]
             if keep_going and failed_names:
                 print("check: L0 失败：" + ", ".join(failed_names), flush=True)
             else:
@@ -256,6 +279,8 @@ def run_verify(
         print("check: full 失败", flush=True)
     else:
         print("check: full 通过", flush=True)
+    if ephemeral and not failed:
+        shutil.rmtree(resolved_log_dir, ignore_errors=True)
     return 1 if failed else 0
 
 
@@ -275,16 +300,21 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
-def _prepare_log_dir(root: Path, log_dir: Path | None) -> Path | None:
+def _prepare_log_dir(root: Path, log_dir: Path | None) -> tuple[Path, bool] | None:
     if log_dir is None:
-        return Path(tempfile.mkdtemp(prefix="mybot-check-"))
+        created = Path(tempfile.mkdtemp(prefix="mybot-check-"))
+        if created.resolve().is_relative_to(root.resolve()):
+            shutil.rmtree(created, ignore_errors=True)
+            print("check: 默认日志目录落在仓库根之内", file=sys.stderr)
+            return None
+        return created, True
     resolved = log_dir if log_dir.is_absolute() else (Path.cwd() / log_dir)
     resolved = resolved.resolve()
-    if resolved == root.resolve():
-        print("check: --log-dir 不得指向仓库根", file=sys.stderr)
+    if resolved.is_relative_to(root.resolve()):
+        print("check: --log-dir 不得位于仓库根之内", file=sys.stderr)
         return None
     resolved.mkdir(parents=True, exist_ok=True)
-    return resolved
+    return resolved, False
 
 
 def _run_verify_step(
@@ -299,58 +329,74 @@ def _run_verify_step(
     log_path = log_dir / f"{index:02d}-{_safe_log_name(step.name)}.log"
     print(f"check: {step.name}", flush=True)
     started = clock()
-    chunks: list[str] = []
     exit_code = 0
-    for spec in step.commands:
-        command_code, output = _execute_logged(spec, runner=runner)
-        chunks.append(output)
-        if command_code != 0:
-            exit_code = command_code
-            if not keep_going:
-                break
-    log_path.write_text("".join(chunks), encoding="utf-8")
+    with log_path.open("w", encoding="utf-8") as log_file:
+        for spec in step.commands:
+            command_code = _execute_logged(spec, log_file=log_file, runner=runner)
+            if command_code != 0:
+                exit_code = command_code
+                if not keep_going:
+                    break
     duration = clock() - started
-    status = "PASS" if exit_code == 0 else "FAIL"
-    if status == "PASS":
+    if exit_code == 0:
         print(f"check: {step.name} 通过", flush=True)
     else:
         print(f"check: {step.name} 失败（退出码 {exit_code}）", flush=True)
     return StepResult(
         name=step.name,
-        status=status,
         duration_s=duration,
         log_path=log_path,
         exit_code=exit_code,
+        artifact_path=step.artifact_path,
     )
 
 
-def _execute_logged(spec: CommandSpec, *, runner: StepRunner | None) -> tuple[int, str]:
+def _execute_logged(
+    spec: CommandSpec,
+    *,
+    log_file: IO[str],
+    runner: StepRunner | None,
+) -> int:
     rendered = " ".join(spec.command)
     header = f"$ {rendered}\ncwd: {spec.cwd}\n"
+    log_file.write(header)
+    log_file.flush()
     if runner is not None:
         code = runner(spec.command, spec.cwd)
-        return code, f"{header}exit: {code}\n"
+        log_file.write(f"exit: {code}\n")
+        log_file.flush()
+        return code
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             list(spec.command),
             cwd=spec.cwd,
-            check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
+            bufsize=1,
         )
     except OSError as exc:
         detail = f"{exc}\n"
         print(detail, end="", file=sys.stderr, flush=True)
-        return 1, f"{header}{detail}exit: 1\n"
-    stdout = completed.stdout or ""
-    stderr = completed.stderr or ""
-    if stdout:
-        print(stdout, end="", flush=True)
-    if stderr:
-        print(stderr, end="", file=sys.stderr, flush=True)
-    return completed.returncode, f"{header}{stdout}{stderr}exit: {completed.returncode}\n"
+        log_file.write(detail)
+        log_file.write("exit: 1\n")
+        log_file.flush()
+        return 1
+    if process.stdout is None:
+        process.kill()
+        log_file.write("exit: 1\n")
+        log_file.flush()
+        return 1
+    for line in process.stdout:
+        print(line, end="", flush=True)
+        log_file.write(line)
+        log_file.flush()
+    code = process.wait()
+    log_file.write(f"exit: {code}\n")
+    log_file.flush()
+    return code
 
 
 def _print_summary(
@@ -358,19 +404,27 @@ def _print_summary(
     sha: str,
     profile: str,
     results: Sequence[StepResult],
-    total_s: float,
-    failed: bool,
+    passed: bool,
 ) -> None:
-    print("check: summary", flush=True)
-    print(f"head: {sha}", flush=True)
-    print(f"profile: {profile}", flush=True)
-    for item in results:
-        line = f"{item.name}: {item.status} {item.duration_s:.3f}s"
-        if item.status == "FAIL":
-            line += f" log={item.log_path}"
-        print(line, flush=True)
-    print(f"total: {total_s:.3f}s", flush=True)
-    print("result: FAIL" if failed else "result: PASS", flush=True)
+    payload = {
+        "head_sha": sha,
+        "profile": profile,
+        "passed": passed,
+        "steps": [_step_payload(item) for item in results],
+    }
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def _step_payload(item: StepResult) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": item.name,
+        "exit_code": item.exit_code,
+        "duration_s": round(item.duration_s, 3),
+        "log_path": str(item.log_path),
+    }
+    if item.artifact_path is not None:
+        payload["artifact_path"] = item.artifact_path
+    return payload
 
 
 def _safe_log_name(name: str) -> str:
