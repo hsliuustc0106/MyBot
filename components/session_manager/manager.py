@@ -93,6 +93,8 @@ class _ActiveTurn:
     draft_text: str = ""
     drop_chunks: bool = False
     terminal_emitted: bool = False
+    committed_status: str | None = None
+    committed_message_id: str | None = None
     thread: threading.Thread | None = None
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -295,6 +297,7 @@ class SessionManager:
         if active is not None and active.run_id == stopped.run_id:
             active.done.wait(timeout=2)
             self._commit_if_still_active(active, TerminalOutcome(status="cancelled"))
+            self._emit_terminal_if_needed(active)
         self._drain_queue(session_id)
         return stopped
 
@@ -896,11 +899,12 @@ class SessionManager:
                     TerminalOutcome(status="unknown", draft_text=turn.draft_text),
                 )
         finally:
-            turn.done.set()
             with self._lock:
                 current = self._active.get(turn.session_id)
                 if current is turn:
                     del self._active[turn.session_id]
+            self._emit_terminal_if_needed(turn)
+            turn.done.set()
             self._emit("state.changed", {"session_id": turn.session_id, "state": "idle"})
             self._emit_status(turn.session_id, self.session_list_status(turn.session_id))
             self._drain_queue(turn.session_id)
@@ -955,14 +959,25 @@ class SessionManager:
         with self._lock:
             if turn.terminal_emitted:
                 return
+        turn.committed_status = committed.status
+        turn.committed_message_id = committed.assistant_message_id
+
+    def _emit_terminal_if_needed(self, turn: _ActiveTurn) -> None:
+        with self._lock:
+            if turn.terminal_emitted:
+                return
+            status = turn.committed_status
+            message_id = turn.committed_message_id
+            if status is None or message_id is None:
+                return
             turn.terminal_emitted = True
-        message = self._assistant_message(turn, committed.status, committed.assistant_message_id)
+        message = self._assistant_message(turn, status, message_id)
         self._emit(
             "reply.terminal",
             {
                 "session_id": turn.session_id,
                 "run_id": turn.run_id,
-                "status": committed.status,
+                "status": status,
                 "message": message,
             },
         )
