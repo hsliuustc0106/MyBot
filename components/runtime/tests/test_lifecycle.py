@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -18,6 +19,7 @@ from runtime.children import (
     record_child,
 )
 from runtime.instance_lock import InstanceBusy, InstanceLock
+from runtime.launch import DEFAULT_DEEPSEEK_BASE_URL, LaunchOptions, start_local, stop_local
 from runtime.procinfo import identities_match, read_identity
 
 
@@ -160,3 +162,35 @@ def test_reap_ignores_dead_pid(tmp_path: Path) -> None:
     reaped = reap_recorded_children(tmp_path, grace_s=0.2)
     assert reaped == ()
     assert load_recorded(tmp_path) == ()
+
+
+def test_default_deepseek_base_url_uses_anthropic_messages_path(tmp_path: Path) -> None:
+    saved = {
+        "MYBOT_LLM_BASE_URL": os.environ.pop("MYBOT_LLM_BASE_URL", None),
+        "DEEPSEEK_BASE_URL": os.environ.pop("DEEPSEEK_BASE_URL", None),
+        "MYBOT_WEB_UI_DIR": os.environ.get("MYBOT_WEB_UI_DIR"),
+    }
+    os.environ["MYBOT_WEB_UI_DIR"] = str(write_static_ui(tmp_path / "ui"))
+    try:
+        assert DEFAULT_DEEPSEEK_BASE_URL == "https://api.deepseek.com/anthropic"
+
+        async def body() -> None:
+            server = await start_local(
+                LaunchOptions(
+                    data_dir=tmp_path / "data",
+                    open_browser=False,
+                    harness="fake",
+                )
+            )
+            try:
+                assert server.runtime.config.llm_base_url == "https://api.deepseek.com/anthropic"
+            finally:
+                await stop_local(server)
+
+        asyncio.run(body())
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
