@@ -575,6 +575,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: gateway-local-harness-errors
+    path: components/gateway_local/tests/test_harness_errors.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: host-mcp-payload-cap
     path: components/host_mcp/tests/test_payload_cap.py
     lane: L1

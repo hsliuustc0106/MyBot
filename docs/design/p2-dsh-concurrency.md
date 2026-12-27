@@ -14,6 +14,12 @@
 
 `DshHarness.start_turn` 仍按单活跃回合实现。并发探测直接走同一 ACP 客户端，避免把包装层的单回合状态误当成 DSH 能力。
 
+复现命令：
+
+```bash
+PYTHONPATH=components:. uv run python components/provider_dsh/tests/probe_dsh_concurrency.py
+```
+
 ## 用例 1：同进程双会话隔离
 
 同一 DSH 进程连续两次 `session/new`。5 次都得到两个不同的 `sessionId`。随后分别发送 `remember-alpha` 与 `remember-beta`。两次 prompt 都返回 `end_turn`。LLM mock 收到的用户文本分别包含对应提示词，没有任何一条请求同时包含两个提示词。

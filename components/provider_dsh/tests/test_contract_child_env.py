@@ -1,12 +1,26 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 from testing.fakes.llm_mock import LlmMock
 
 from provider_dsh.api import DshHarness
 from provider_dsh.setup_dsh import ensure_runtime
+
+
+def _child_environ_blob(pid: int) -> str:
+    proc_path = Path(f"/proc/{pid}/environ")
+    if proc_path.is_file():
+        return proc_path.read_bytes().decode("utf-8", "replace")
+    completed = subprocess.run(
+        ["ps", "eww", "-p", str(pid)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout
 
 
 def test_non_allowlisted_host_env_does_not_reach_dsh(
@@ -27,14 +41,11 @@ def test_non_allowlisted_host_env_does_not_reach_dsh(
     )
     try:
         harness.start()
-        environ_path = Path(f"/proc/{harness.pid}/environ")
-        raw = environ_path.read_bytes()
-        entries = [item.decode("utf-8", "replace") for item in raw.split(b"\x00") if item]
-        keys = {item.split("=", maxsplit=1)[0] for item in entries}
-        assert marker_name not in keys
-        assert marker_value not in raw.decode("utf-8", "replace")
-        assert "DEEPSEEK_API_KEY" in keys
-        assert "DSH_HOME" in keys
+        blob = _child_environ_blob(harness.pid)
+        assert marker_name not in blob
+        assert marker_value not in blob
+        assert "DEEPSEEK_API_KEY=" in blob or "DEEPSEEK_API_KEY" in blob
+        assert "DSH_HOME=" in blob or "DSH_HOME" in blob
     finally:
         harness.stop()
         if previous is None:

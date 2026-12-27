@@ -27,6 +27,8 @@ from harness.api import (
     HarnessError,
     HarnessNotFound,
     HarnessPort,
+    HarnessSessionOwned,
+    HarnessUnavailable,
     TurnCancelled,
     TurnChunk,
     TurnCompleted,
@@ -153,8 +155,13 @@ class SessionManager:
     def send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
         accepted = self._store.accept_send(session_id, operation_id, text)
         if accepted.replayed:
+            self._raise_if_failed_replay(session_id)
             return accepted
-        self._ensure_harness_session(session_id)
+        try:
+            self._ensure_harness_session(session_id)
+        except HarnessError as exc:
+            self._fail_unstarted_run(accepted.run_id, exc)
+            raise
         turn = _ActiveTurn(
             session_id=session_id,
             run_id=accepted.run_id,
@@ -254,11 +261,18 @@ class SessionManager:
             self._harness.close_session(session_id)
         with contextlib.suppress(HarnessNotFound):
             self._harness.delete_session(session_id)
-        result = self._store.history_clear(session_id, operation_id)
-        self._converge_session_tools(session_id, "cancelled")
         with self._lock:
             self._opened_sessions.discard(session_id)
-        self._ensure_harness_session(session_id)
+        binding_id = self._harness.open_session(session_id)
+        result = self._store.history_clear(session_id, operation_id)
+        self._store.save_harness_binding(
+            session_id,
+            binding_id,
+            durable=self._harness.binding_is_durable(session_id),
+        )
+        self._converge_session_tools(session_id, "cancelled")
+        with self._lock:
+            self._opened_sessions.add(session_id)
         return result
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
@@ -325,8 +339,14 @@ class SessionManager:
                 prompt = f"Host 已执行工具调用 {prompt_id}。结果：{text}"
             continuation_id = f"cont-{operation_id}"
             accepted = self._store.accept_continuation(session_id, continuation_id, prompt)
+            if accepted.replayed:
+                self._raise_if_failed_replay(session_id)
             if not accepted.replayed:
-                self._ensure_harness_session(session_id)
+                try:
+                    self._ensure_harness_session(session_id)
+                except HarnessError as exc:
+                    self._fail_unstarted_run(accepted.run_id, exc)
+                    raise
                 turn = _ActiveTurn(
                     session_id=session_id,
                     run_id=accepted.run_id,
@@ -441,6 +461,29 @@ class SessionManager:
             )
         with self._lock:
             self._opened_sessions.add(session_id)
+
+    def _fail_unstarted_run(self, run_id: str, exc: HarnessError) -> None:
+        code = "CONFLICT" if exc.code == "SESSION_ALREADY_OWNED" else "UNAVAILABLE"
+        self._store.commit_terminal(
+            run_id,
+            TerminalOutcome(
+                status="failed",
+                error_code=code,
+                error_message=exc.message,
+            ),
+        )
+
+    def _raise_if_failed_replay(self, session_id: str) -> None:
+        messages = self._store.list_visible_messages(session_id)
+        for item in reversed(messages):
+            if item.role != "assistant":
+                continue
+            if item.status != "failed":
+                return
+            if item.error_code == "CONFLICT":
+                raise HarnessSessionOwned(item.error_message or "session already owned")
+            raise HarnessUnavailable(item.error_message or "harness unavailable")
+        return
 
     def _prompt_text(self, session_id: str, text: str) -> str:
         last = self._store.last_terminal_run(session_id)

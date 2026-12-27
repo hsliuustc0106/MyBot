@@ -54,6 +54,9 @@ class LlmMock:
     def release_stall(self) -> None:
         self._stall_release.set()
 
+    def reset_stall(self) -> None:
+        self._stall_release.clear()
+
     def clear_scripts(self) -> None:
         with self._lock:
             self._scripts.clear()

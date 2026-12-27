@@ -27,6 +27,7 @@ from control_store.api import (
     OperationRecord,
     payload_exceeds_limit,
 )
+from harness.api import HarnessError
 from session_manager.api import SessionEvent, SessionManager
 
 JsonObject = dict[str, object]
@@ -192,7 +193,11 @@ class GatewayLocal:
             return
         requested = params.get("session_id")
         session_id = requested if isinstance(requested, str) and requested else None
-        opened = self._manager.open_session(session_id)
+        try:
+            opened = self._manager.open_session(session_id)
+        except HarnessError as exc:
+            await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
+            return
         self._clients[websocket] = opened
         requested = params.get("features")
         negotiated: list[str] = []
@@ -337,6 +342,9 @@ class GatewayLocal:
             )
             await self._send_error(websocket, request_id, code, exc.message)
             return
+        except HarnessError as exc:
+            await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
+            return
         await self._send_error(websocket, request_id, "INVALID", "unknown method")
 
     async def _send_message(
@@ -439,6 +447,12 @@ def origin_is_allowed(origin: str | None, *, port: int) -> bool:
 
 def origins_for_port(port: int) -> tuple[Origin, ...]:
     return (Origin(f"http://127.0.0.1:{port}"), Origin(f"http://localhost:{port}"))
+
+
+def _harness_error_code(exc: HarnessError) -> str:
+    if exc.code == "SESSION_ALREADY_OWNED":
+        return "CONFLICT"
+    return "UNAVAILABLE"
 
 
 def _token_matches(candidate: object, expected: str) -> bool:

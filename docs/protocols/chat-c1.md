@@ -8,7 +8,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 **R2.** 浏览器不能给 WebSocket 握手加自定义 `Authorization` 头。客户端在第一条请求 `session.open` 的 `params.token` 里提交握手令牌。服务端同时校验 HTTP `Origin`。未通过时返回 `UNAUTHORIZED`。
 
-**R3.** `message.send` 必须带 `operation_id`。同一 `operation_id` 且同一 payload 的重发返回第一次的结果。同一 `operation_id` 但 payload 不同时返回 `CONFLICT`。阶段一同一会话同时只允许一个进行中的回复，忙时返回 `BUSY`。
+**R3.** `message.send` 必须带 `operation_id`。同一 `operation_id` 且同一 payload 的重发返回第一次的结果。同一 `operation_id` 但 payload 不同时返回 `CONFLICT`。阶段一同一会话同时只允许一个进行中的回复，忙时返回 `BUSY`。`text` 的 UTF-8 字节数不得超过 32768，超限返回 `INVALID`。
 
 **R4.** 流式草稿通过 `message.delta` 发送。`delta` 是增量文本。`seq` 是从 1 开始、对同一 `run_id` 严格递增的整数。草稿不进入 `message.list`。
 

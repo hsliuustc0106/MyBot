@@ -29,6 +29,8 @@ DSH `dsh-mcp-client@0.4.0-alpha.1` 的 `toolCallTimeoutMs` 默认 60000。ACP �
 
 `current_datetime` 不走审批。J07 的“结果进入下一轮”指同一次用户发送内，DSH 把工具结果送回模型的下一次推理。
 
+工具输出的 UTF-8 字节数上限是 32768。超限时截断，并在末尾追加 `[truncated]`。该上限与 CHAT-C1 `message.send` 文本上限相同。
+
 ## 边界与失败
 
 - `notifications/cancelled` 或 HTTP 连接中止：该 `invocation_id` 立刻进入终态 `cancelled`。之后的 `approval.resolve` 一律拒绝。`reply.stop` 走现有 `session/cancel`，同样取消进行中的 MCP 调用。
