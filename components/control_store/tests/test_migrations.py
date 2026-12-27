@@ -40,3 +40,53 @@ def test_migrations_refuse_to_go_backwards(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert version == 1
+
+
+def test_v2_database_migrates_to_v3_without_data_loss(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    apply_migrations_for_test(path, 2)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v2", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO approvals (
+                invocation_id, session_id, tool, arguments, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "inv-v2",
+                "sess-v2",
+                "todo_delete",
+                '{"id":"keep"}',
+                "pending_approval",
+                "2026-12-27T00:00:00+00:00",
+                "2026-12-27T00:00:00+00:00",
+            ),
+        )
+        conn.commit()
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+    assert version == 2
+    migrated = ControlStore(path)
+    try:
+        assert migrated.user_version() == schema_version()
+        row = migrated.get_approval("inv-v2")
+        assert row is not None
+        assert row.session_id == "sess-v2"
+        assert row.tool == "todo_delete"
+        assert row.arguments == '{"id":"keep"}'
+        assert row.status == "pending_approval"
+        failed = migrated.mark_approval_terminal(
+            "inv-v2",
+            "failed",
+            result_text="todo not found: missing-id",
+        )
+        assert failed.status == "failed"
+        assert failed.result_text == "todo not found: missing-id"
+    finally:
+        migrated.close()

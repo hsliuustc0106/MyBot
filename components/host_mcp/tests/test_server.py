@@ -92,6 +92,13 @@ def test_tools_list_matches_test_config(mcp: HostMcpServer) -> None:
             names.append(name)
     assert names == [
         "current_datetime",
+        "web_search",
+        "web_fetch",
+        "todo_list",
+        "todo_add",
+        "todo_update",
+        "todo_done",
+        "todo_delete",
         "notes_list",
         "notes_search",
         "notes_read",
@@ -201,3 +208,93 @@ def test_concurrent_resolve_executes_tool_once(mcp: HostMcpServer, store: Contro
     assert len(results) == 1
     assert len(errors) == 1
     assert isinstance(errors[0], (ApprovalConflict, ApprovalRejected))
+
+
+def test_concurrent_notes_create_emits_matching_receipts(mcp: HostMcpServer) -> None:
+    writes: list[object] = []
+    lock = threading.Lock()
+
+    def _on_written(write: object) -> None:
+        with lock:
+            writes.append(write)
+
+    mcp.subscribe_note_written(_on_written)
+    token = mcp.issue_token("sess-1")
+    _status, _body, session = _post(
+        mcp.url,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {}},
+        },
+        token=token,
+    )
+    assert session
+    results: dict[str, JsonDict] = {}
+    errors: list[BaseException] = []
+
+    def _create(path: str, content: str, request_id: int) -> None:
+        try:
+            _status, body, _session = _post(
+                mcp.url,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "notes_create",
+                        "arguments": {"path": path, "content": content},
+                    },
+                },
+                token=token,
+                session=session,
+            )
+            assert body is not None
+            results[path] = body
+        except BaseException as exc:
+            errors.append(exc)
+
+    workers = [
+        threading.Thread(target=_create, args=("alpha.md", "alpha-body", 11)),
+        threading.Thread(target=_create, args=("beta.md", "beta-body", 12)),
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+    assert errors == []
+    payloads: dict[str, dict[str, object]] = {}
+    for path, body in results.items():
+        result = body.get("result")
+        assert isinstance(result, dict)
+        typed_result = cast(JsonDict, result)
+        content = typed_result.get("content")
+        assert isinstance(content, list)
+        first = cast(list[object], content)[0]
+        assert isinstance(first, dict)
+        typed_first = cast(JsonDict, first)
+        text = typed_first.get("text")
+        assert isinstance(text, str)
+        loaded = json.loads(text)
+        assert isinstance(loaded, dict)
+        payloads[path] = cast(JsonDict, loaded)
+    assert payloads["alpha.md"]["path"] == "notes/alpha.md"
+    assert payloads["beta.md"]["path"] == "notes/beta.md"
+    assert payloads["alpha.md"]["write_id"] != payloads["beta.md"]["write_id"]
+    assert len(writes) == 2
+    by_path = {}
+    for item in writes:
+        path = getattr(item, "path", None)
+        write_id = getattr(item, "write_id", None)
+        sha256 = getattr(item, "sha256", None)
+        assert isinstance(path, str)
+        by_path[path] = (write_id, sha256)
+    assert by_path["notes/alpha.md"] == (
+        payloads["alpha.md"]["write_id"],
+        payloads["alpha.md"]["sha256"],
+    )
+    assert by_path["notes/beta.md"] == (
+        payloads["beta.md"]["write_id"],
+        payloads["beta.md"]["sha256"],
+    )

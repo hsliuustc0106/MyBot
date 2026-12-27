@@ -11,6 +11,7 @@ from host_mcp.server import (
     ApprovalRequest,
     HostMcpServer,
     Invocation,
+    ToolProgress,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "NoteUndoConflict",
     "NoteUndoNotFound",
     "NoteWrite",
+    "ToolProgress",
 ]

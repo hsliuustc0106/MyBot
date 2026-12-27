@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 
@@ -28,13 +29,16 @@ def test_gateway_note_undo_and_feature_gate() -> None:
             plain = ChatC1Client(url, timeout=5.0)
             try:
                 assert assembled.host_mcp is not None
-                assembled.host_mcp.api.execute(
+                created = assembled.host_mcp.api.execute(
                     "notes_create",
                     {"path": "today.md", "content": "hello note"},
                     test_tools=False,
                     session_id="sess-1",
                 )
-                write = assembled.host_mcp.api.take_note_write()
+                payload = json.loads(created)
+                write_id = payload.get("write_id")
+                assert isinstance(write_id, str)
+                write = assembled.host_mcp.api.take_note_write(write_id)
                 assert write is not None
                 await featured.connect()
                 await featured.open_session(TOKEN, features=["note.undo"])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 from pathlib import Path
+from queue import Empty
 from typing import cast
 
 from pypdf import PdfReader
@@ -37,7 +38,7 @@ def _pdf_worker(path: str, start: int, end: int, queue: multiprocessing.Queue[ob
         for index in range(start - 1, last):
             extracted = reader.pages[index].extract_text() or ""
             chunks.append(f"--- page {index + 1} ---\n{extracted}")
-        queue.put(("ok", "\n".join(chunks), total))
+        queue.put(("ok", cap_text("\n".join(chunks)), total))
     except Exception as exc:
         queue.put(("err", f"pdf error: {exc}"))
 
@@ -80,14 +81,17 @@ class DocsLibrary:
             args=(str(path), start, end, queue),
         )
         worker.start()
-        worker.join(self._pdf_timeout_s)
+        try:
+            payload = queue.get(timeout=self._pdf_timeout_s)
+        except Empty:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join(1)
+            return "pdf timeout"
+        worker.join(1)
         if worker.is_alive():
             worker.terminate()
             worker.join(1)
-            return "pdf timeout"
-        if queue.empty():
-            return "pdf error: empty result"
-        payload = queue.get()
         if not isinstance(payload, tuple) or not payload:
             return "pdf error: bad result"
         items = cast(tuple[object, ...], payload)

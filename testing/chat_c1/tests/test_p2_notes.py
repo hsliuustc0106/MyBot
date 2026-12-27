@@ -393,6 +393,204 @@ def test_notes_update_deny_leaves_disk_unchanged(llm_mock: LlmMock) -> None:
     asyncio.run(body())
 
 
+def test_notes_update_approve_writes_and_snapshots(llm_mock: LlmMock) -> None:
+    async def body() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assembled = assemble(
+                RuntimeConfig(
+                    db_path=root / "control.sqlite",
+                    token=TOKEN,
+                    harness="dsh",
+                    dsh_home=root / "dsh-home",
+                    workspace=root / "workspace",
+                    llm_base_url=llm_mock.base_url,
+                )
+            )
+            url = await assembled.start()
+            notes = root / "notes"
+            notes.mkdir(parents=True, exist_ok=True)
+            (notes / "today.md").write_text("original", encoding="utf-8")
+            llm_mock.enqueue(
+                "tool_call",
+                calls=[
+                    {
+                        "id": "call_update",
+                        "name": UPDATE_TOOL,
+                        "input": {"path": "today.md", "content": "changed"},
+                    }
+                ],
+            )
+            llm_mock.enqueue("success", text="pending-update")
+            llm_mock.enqueue("success", text="updated-ack")
+            client = await _open(url)
+            try:
+                await client.request(
+                    "message.send",
+                    {
+                        "session_id": client.session_id,
+                        "operation_id": "op-update-approve",
+                        "text": "update the note",
+                    },
+                )
+                requested = await _wait_event(client, "approval.requested")
+                await _wait_terminal(client)
+                await _wait_idle(client)
+                invocation_id = requested.get("invocation_id")
+                assert isinstance(invocation_id, str)
+                assert (notes / "today.md").read_text(encoding="utf-8") == "original"
+                approved = await client.request(
+                    "approval.resolve",
+                    {
+                        "session_id": client.session_id,
+                        "invocation_id": invocation_id,
+                        "decision": "approve",
+                        "operation_id": "op-approve-update",
+                    },
+                )
+                assert approved["decision"] == "approve"
+                await _wait_terminal(client)
+                assert (notes / "today.md").read_text(encoding="utf-8") == "changed"
+                snapshots = list((root / "note-snapshots").glob("*.md"))
+                assert snapshots
+                assert any(path.read_text(encoding="utf-8") == "original" for path in snapshots)
+            finally:
+                await client.close()
+                await assembled.stop()
+
+    asyncio.run(body())
+
+
+def test_notes_update_cancel_or_clear_leaves_no_side_effects(llm_mock: LlmMock) -> None:
+    async def body() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assembled = assemble(
+                RuntimeConfig(
+                    db_path=root / "control.sqlite",
+                    token=TOKEN,
+                    harness="dsh",
+                    dsh_home=root / "dsh-home",
+                    workspace=root / "workspace",
+                    llm_base_url=llm_mock.base_url,
+                )
+            )
+            url = await assembled.start()
+            notes = root / "notes"
+            notes.mkdir(parents=True, exist_ok=True)
+            (notes / "today.md").write_text("original", encoding="utf-8")
+            llm_mock.enqueue(
+                "tool_call",
+                calls=[
+                    {
+                        "id": "call_update",
+                        "name": UPDATE_TOOL,
+                        "input": {"path": "today.md", "content": "changed"},
+                    }
+                ],
+            )
+            llm_mock.enqueue("stall", after_stall="success", text="stopped")
+            client = await _open(url)
+            try:
+                await client.request(
+                    "message.send",
+                    {
+                        "session_id": client.session_id,
+                        "operation_id": "op-update-cancel",
+                        "text": "update the note",
+                    },
+                )
+                requested = await _wait_event(client, "approval.requested")
+                invocation_id = requested.get("invocation_id")
+                assert isinstance(invocation_id, str)
+                llm_mock.wait_for_request(2, timeout_s=15.0)
+                stopped = await client.request("reply.stop", {"session_id": client.session_id})
+                assert stopped["status"] == "cancelled"
+                llm_mock.release_stall()
+                await _wait_terminal(client)
+                with pytest.raises(RpcError) as exc:
+                    await client.request(
+                        "approval.resolve",
+                        {
+                            "session_id": client.session_id,
+                            "invocation_id": invocation_id,
+                            "decision": "approve",
+                            "operation_id": "op-late-update-cancel",
+                        },
+                    )
+                assert exc.value.code in {"INVALID", "NOT_FOUND"}
+                assert (notes / "today.md").read_text(encoding="utf-8") == "original"
+                snapshots = list((root / "note-snapshots").glob("*.md"))
+                assert snapshots == []
+            finally:
+                await client.close()
+                await assembled.stop()
+
+        llm_mock.requests.clear()
+        llm_mock.clear_scripts()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assembled = assemble(
+                RuntimeConfig(
+                    db_path=root / "control.sqlite",
+                    token=TOKEN,
+                    harness="dsh",
+                    dsh_home=root / "dsh-home",
+                    workspace=root / "workspace",
+                    llm_base_url=llm_mock.base_url,
+                )
+            )
+            url = await assembled.start()
+            notes = root / "notes"
+            notes.mkdir(parents=True, exist_ok=True)
+            (notes / "today.md").write_text("original", encoding="utf-8")
+            llm_mock.enqueue(
+                "tool_call",
+                calls=[
+                    {
+                        "id": "call_update",
+                        "name": UPDATE_TOOL,
+                        "input": {"path": "today.md", "content": "changed"},
+                    }
+                ],
+            )
+            llm_mock.enqueue("success", text="pending-update")
+            client = await _open(url)
+            try:
+                await client.request(
+                    "message.send",
+                    {
+                        "session_id": client.session_id,
+                        "operation_id": "op-update-clear",
+                        "text": "update the note",
+                    },
+                )
+                requested = await _wait_event(client, "approval.requested")
+                invocation_id = requested.get("invocation_id")
+                assert isinstance(invocation_id, str)
+                await _wait_terminal(client)
+                await client.request("history.clear", {"session_id": client.session_id})
+                with pytest.raises(RpcError) as exc:
+                    await client.request(
+                        "approval.resolve",
+                        {
+                            "session_id": client.session_id,
+                            "invocation_id": invocation_id,
+                            "decision": "approve",
+                            "operation_id": "op-late-update-clear",
+                        },
+                    )
+                assert exc.value.code in {"INVALID", "NOT_FOUND"}
+                assert (notes / "today.md").read_text(encoding="utf-8") == "original"
+                snapshots = list((root / "note-snapshots").glob("*.md"))
+                assert snapshots == []
+            finally:
+                await client.close()
+                await assembled.stop()
+
+    asyncio.run(body())
+
+
 def test_doc_read_pages_pdf_via_host_tool(llm_mock: LlmMock) -> None:
     async def body() -> None:
         with tempfile.TemporaryDirectory() as tmp:

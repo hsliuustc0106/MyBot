@@ -12,24 +12,38 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from host_api.docs import PDF_TIMEOUT_S, DocsLibrary
+from host_api.keenable import web_fetch, web_search
 from host_api.notes import NotesLibrary, NoteWrite
 from host_api.paths import PathDenied
+from host_api.todos import (
+    TODO_TOOLS,
+    execute_todo_tool,
+    todo_tool_specs,
+    validate_todo_delete,
+)
+from todo_store.api import TodoStore
 
+LIBRARY_TOOLS: tuple[str, ...] = (
+    "notes_list",
+    "notes_search",
+    "notes_read",
+    "notes_create",
+    "notes_update",
+    "notes_delete",
+    "doc_list",
+    "doc_read_pages",
+)
 ToolName = Literal[
     "current_datetime",
-    "notes_list",
-    "notes_search",
-    "notes_read",
-    "notes_create",
-    "notes_update",
-    "notes_delete",
-    "doc_list",
-    "doc_read_pages",
+    "web_search",
+    "web_fetch",
     "needs_approval",
     "slow_tool",
-]
-PRODUCTION_TOOLS: tuple[str, ...] = (
-    "current_datetime",
+    "todo_list",
+    "todo_add",
+    "todo_update",
+    "todo_done",
+    "todo_delete",
     "notes_list",
     "notes_search",
     "notes_read",
@@ -38,6 +52,9 @@ PRODUCTION_TOOLS: tuple[str, ...] = (
     "notes_delete",
     "doc_list",
     "doc_read_pages",
+]
+PRODUCTION_TOOLS: tuple[str, ...] = (
+    ("current_datetime", "web_search", "web_fetch") + TODO_TOOLS + LIBRARY_TOOLS
 )
 TEST_TOOLS: tuple[str, ...] = ("needs_approval", "slow_tool")
 SLOW_TOOL_SECONDS = 70.0
@@ -64,6 +81,7 @@ class HostApi:
 
     def __init__(
         self,
+        todo_store: TodoStore,
         data_dir: Path | None = None,
         *,
         pdf_timeout_s: float = PDF_TIMEOUT_S,
@@ -73,11 +91,16 @@ class HostApi:
         self._needs_approval_runs = 0
         self._slow_started = threading.Event()
         self._slow_cancel = threading.Event()
-        self._pending_write: NoteWrite | None = None
+        self._todos = todo_store
+        self._pending_writes: dict[str, NoteWrite] = {}
         self._notes = NotesLibrary(data_dir) if data_dir is not None else None
         self._docs = (
             DocsLibrary(data_dir, pdf_timeout_s=pdf_timeout_s) if data_dir is not None else None
         )
+
+    @property
+    def todos(self) -> TodoStore:
+        return self._todos
 
     def current_datetime(self, timezone: str | None = None) -> str:
         if timezone is None or timezone == "":
@@ -112,94 +135,160 @@ class HostApi:
                 requires_approval=False,
             ),
             ToolSpec(
-                name="notes_list",
-                description="List Markdown notes under data_dir/notes.",
-                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-                requires_approval=False,
-            ),
-            ToolSpec(
-                name="notes_search",
-                description="Search Markdown notes by substring.",
+                name="web_search",
+                description=(
+                    "Search the public web. Optional site, published_after, "
+                    "published_before, and max_results."
+                ),
                 input_schema={
                     "type": "object",
-                    "properties": {"query": {"type": "string"}},
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query."},
+                        "site": {"type": "string", "description": "Restrict results to one site."},
+                        "published_after": {
+                            "type": "string",
+                            "description": "Keep pages published at or after this time.",
+                        },
+                        "published_before": {
+                            "type": "string",
+                            "description": "Keep pages published at or before this time.",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum results, from 1 to 10.",
+                        },
+                    },
                     "required": ["query"],
                     "additionalProperties": False,
                 },
                 requires_approval=False,
             ),
             ToolSpec(
-                name="notes_read",
-                description="Read one Markdown note by relative path.",
-                input_schema={
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"],
-                    "additionalProperties": False,
-                },
-                requires_approval=False,
-            ),
-            ToolSpec(
-                name="notes_create",
-                description="Create a new Markdown note. Fails if the path already exists.",
+                name="web_fetch",
+                description="Fetch a public http or https URL and return extracted Markdown.",
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string"},
-                        "content": {"type": "string"},
+                        "url": {
+                            "type": "string",
+                            "description": "Public http or https URL to fetch.",
+                        }
                     },
-                    "required": ["path", "content"],
-                    "additionalProperties": False,
-                },
-                requires_approval=False,
-            ),
-            ToolSpec(
-                name="notes_update",
-                description="Overwrite an existing Markdown note. Requires Host approval.",
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string"},
-                        "content": {"type": "string"},
-                    },
-                    "required": ["path", "content"],
-                    "additionalProperties": False,
-                },
-                requires_approval=True,
-            ),
-            ToolSpec(
-                name="notes_delete",
-                description="Delete an existing Markdown note. Requires Host approval.",
-                input_schema={
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"],
-                    "additionalProperties": False,
-                },
-                requires_approval=True,
-            ),
-            ToolSpec(
-                name="doc_list",
-                description="List readable documents under data_dir/docs.",
-                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-                requires_approval=False,
-            ),
-            ToolSpec(
-                name="doc_read_pages",
-                description="Read a page range from a .md, .txt, or .pdf document.",
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string"},
-                        "start": {"type": "integer"},
-                        "end": {"type": "integer"},
-                    },
-                    "required": ["path"],
+                    "required": ["url"],
                     "additionalProperties": False,
                 },
                 requires_approval=False,
             ),
         ]
+        for name, description, schema, requires_approval in todo_tool_specs():
+            tools.append(
+                ToolSpec(
+                    name=name,
+                    description=description,
+                    input_schema=schema,
+                    requires_approval=requires_approval,
+                )
+            )
+        tools.extend(
+            [
+                ToolSpec(
+                    name="notes_list",
+                    description="List Markdown notes under data_dir/notes.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_search",
+                    description="Search Markdown notes by substring.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_read",
+                    description="Read one Markdown note by relative path.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_create",
+                    description="Create a new Markdown note. Fails if the path already exists.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_update",
+                    description="Overwrite an existing Markdown note. Requires Host approval.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=True,
+                ),
+                ToolSpec(
+                    name="notes_delete",
+                    description="Delete an existing Markdown note. Requires Host approval.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=True,
+                ),
+                ToolSpec(
+                    name="doc_list",
+                    description="List readable documents under data_dir/docs.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="doc_read_pages",
+                    description="Read a page range from a .md, .txt, or .pdf document.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "start": {"type": "integer"},
+                            "end": {"type": "integer"},
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+            ]
+        )
         if test_tools:
             tools.append(
                 ToolSpec(
@@ -233,6 +322,18 @@ class HostApi:
                 return spec.requires_approval
         return False
 
+    def validate_call(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        test_tools: bool,
+    ) -> None:
+        if name not in self.tool_names(test_tools=test_tools):
+            raise ValueError(f"unknown tool: {name}")
+        if name == "todo_delete":
+            validate_todo_delete(arguments)
+
     def execute(
         self,
         name: str,
@@ -248,6 +349,14 @@ class HostApi:
         if name == "current_datetime":
             timezone = arguments.get("timezone")
             text = self.current_datetime(timezone if isinstance(timezone, str) else None)
+        elif name == "web_search":
+            text = web_search(arguments)
+        elif name == "web_fetch":
+            text = web_fetch(arguments)
+        elif name in TODO_TOOLS:
+            if name == "todo_delete":
+                validate_todo_delete(arguments)
+            text = execute_todo_tool(self._todos, name, arguments)
         elif name == "needs_approval":
             note = arguments.get("note")
             suffix = note if isinstance(note, str) and note else "ok"
@@ -260,7 +369,7 @@ class HostApi:
             waiter = cancel_event if cancel_event is not None else self._slow_cancel
             finished = waiter.wait(SLOW_TOOL_SECONDS)
             text = "slow_tool:cancelled" if finished else "slow_tool:done"
-        elif name in PRODUCTION_TOOLS:
+        elif name in LIBRARY_TOOLS:
             text = self._execute_library(name, arguments, session_id=session_id or "local")
         else:
             raise ValueError(f"unknown tool: {name}")
@@ -271,11 +380,9 @@ class HostApi:
             )
         return text
 
-    def take_note_write(self) -> NoteWrite | None:
+    def take_note_write(self, write_id: str) -> NoteWrite | None:
         with self._lock:
-            write = self._pending_write
-            self._pending_write = None
-            return write
+            return self._pending_writes.pop(write_id, None)
 
     def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
         notes = self._require_notes()
@@ -331,7 +438,7 @@ class HostApi:
                     session_id=session_id,
                 )
                 with self._lock:
-                    self._pending_write = write
+                    self._pending_writes[write.write_id] = write
                 return json.dumps(
                     {
                         "write_id": write.write_id,

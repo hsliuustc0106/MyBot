@@ -7,6 +7,14 @@ from pathlib import Path
 import pytest
 
 from host_api.api import HostApi
+from todo_store.api import TodoStore
+
+
+def _api(tmp_path: Path, *, pdf_timeout_s: float | None = None) -> HostApi:
+    store = TodoStore(tmp_path / "todos.sqlite")
+    if pdf_timeout_s is None:
+        return HostApi(store, tmp_path)
+    return HostApi(store, tmp_path, pdf_timeout_s=pdf_timeout_s)
 
 
 def _write_pdf(path: Path, text: str) -> None:
@@ -42,7 +50,7 @@ def test_doc_read_pages_text_and_pdf(tmp_path: Path) -> None:
     docs.mkdir()
     (docs / "notes.txt").write_text("page-one\fpage-two", encoding="utf-8")
     _write_pdf(docs / "sample.pdf", "HelloPDF")
-    api = HostApi(tmp_path)
+    api = _api(tmp_path)
     listed = api.execute("doc_list", {}, test_tools=False)
     assert "notes.txt" in listed
     assert "sample.pdf" in listed
@@ -65,7 +73,7 @@ def test_doc_read_rejects_escape_and_truncates(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "long.txt").write_text("x" * 25000, encoding="utf-8")
-    api = HostApi(tmp_path)
+    api = _api(tmp_path)
     with pytest.raises(ValueError):
         api.execute(
             "doc_read_pages",
@@ -85,7 +93,7 @@ def test_malformed_pdf_returns_error_text(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "bad.pdf").write_bytes(b"%PDF-1.4\nthis is not a pdf")
-    api = HostApi(tmp_path)
+    api = _api(tmp_path)
     text = api.execute(
         "doc_read_pages",
         {"path": "bad.pdf", "start": 1, "end": 1},
@@ -98,10 +106,26 @@ def test_pdf_timeout_returns_stable_text(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
     _write_pdf(docs / "sample.pdf", "HelloPDF")
-    api = HostApi(tmp_path, pdf_timeout_s=0.0001)
+    api = _api(tmp_path, pdf_timeout_s=0.0001)
     text = api.execute(
         "doc_read_pages",
         {"path": "sample.pdf", "start": 1, "end": 1},
         test_tools=False,
     )
     assert text == "pdf timeout"
+
+
+def test_large_pdf_output_is_truncated_not_timeout(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    _write_pdf(docs / "large.pdf", "A" * 80000)
+    api = _api(tmp_path)
+    text = api.execute(
+        "doc_read_pages",
+        {"path": "large.pdf", "start": 1, "end": 1},
+        test_tools=False,
+    )
+    assert text != "pdf timeout"
+    assert text.endswith("[truncated]")
+    assert len(text) <= 20000
+    assert "A" in text

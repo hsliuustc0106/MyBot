@@ -8,7 +8,7 @@ from testing.fakes.harness_fake import FakeHarness
 
 from control_store.api import ControlStore
 from harness.api import HarnessNotFound, HarnessSessionOwned, HarnessUnavailable
-from host_api.api import HostApi
+from host_api.api import open_host_api
 from host_mcp.api import HostMcpServer
 from session_manager.api import SessionManager
 from session_manager.tests.conftest import start_manager
@@ -157,7 +157,7 @@ def test_send_resume_unavailable_fails_run_and_unblocks_session(store: ControlSt
 
 def test_continuation_resume_failure_fails_run(tmp_path: Path) -> None:
     store = ControlStore(tmp_path / "control.sqlite")
-    mcp = HostMcpServer(store, HostApi(), test_tools=True)
+    mcp = HostMcpServer(store, open_host_api(tmp_path / "todos.sqlite"), test_tools=True)
     mcp.start()
     harness = _FlipHarness()
     manager = SessionManager(store, harness, host_mcp=mcp)
@@ -179,6 +179,7 @@ def test_continuation_resume_failure_fails_run(tmp_path: Path) -> None:
     finally:
         manager.close()
         mcp.stop()
+        mcp.api.todos.close()
         store.close()
 
 

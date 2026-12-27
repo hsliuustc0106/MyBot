@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -19,11 +20,13 @@ from control_store.api import (
     truncate_payload,
 )
 from host_api.api import HostApi, NoteWrite
+from todo_store.api import TodoNotFound
 
 LOOPBACK_HOST = "127.0.0.1"
 MCP_PATH = "/mcp"
 ApprovalListener = Callable[["ApprovalRequest"], None]
 NoteWriteListener = Callable[[NoteWrite], None]
+ProgressListener = Callable[["ToolProgress"], None]
 JsonDict = dict[str, object]
 
 
@@ -33,6 +36,16 @@ class ApprovalRequest:
     invocation_id: str
     tool: str
     arguments: dict[str, object]
+
+
+@dataclass(frozen=True)
+class ToolProgress:
+    session_id: str
+    invocation_id: str
+    tool: str
+    status: str
+    elapsed_ms: int | None = None
+    summary: str | None = None
 
 
 @dataclass
@@ -73,6 +86,7 @@ class HostMcpServer:
         self._session_order: dict[str, list[str]] = {}
         self._listeners: list[ApprovalListener] = []
         self._note_listeners: list[NoteWriteListener] = []
+        self._progress_listeners: list[ProgressListener] = []
         self._resolve_lock = threading.Lock()
         self._port = port
         self._httpd: ThreadingHTTPServer | None = None
@@ -122,6 +136,19 @@ class HostMcpServer:
 
     def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
         return self._api.undo_note(session_id, write_id, operation_id)
+
+    def subscribe_progress(self, listener: ProgressListener) -> None:
+        with self._lock:
+            self._progress_listeners.append(listener)
+
+    def _emit_progress(self, event: ToolProgress) -> None:
+        with self._lock:
+            listeners = list(self._progress_listeners)
+        for listener in listeners:
+            try:
+                listener(event)
+            except Exception:
+                continue
 
     def issue_token(self, session_id: str) -> str:
         self.revoke_session(session_id, converge_status=None)
@@ -253,15 +280,19 @@ class HostMcpServer:
             else:
                 arguments = json.loads(row.arguments)
                 typed_args = _as_object_dict(arguments)
-                result_text = truncate_payload(
-                    self._api.execute(
-                        row.tool,
-                        typed_args,
-                        test_tools=self._test_tools,
-                        session_id=session_id,
+                try:
+                    result_text = truncate_payload(
+                        self._api.execute(
+                            row.tool,
+                            typed_args,
+                            test_tools=self._test_tools,
+                            session_id=session_id,
+                        )
                     )
-                )
-                terminal = "completed"
+                    terminal = "completed"
+                except Exception as exc:
+                    result_text = truncate_payload(_approval_failure_text(exc))
+                    terminal = "failed"
             result: dict[str, object] = {
                 "session_id": session_id,
                 "invocation_id": invocation_id,
@@ -390,6 +421,31 @@ class HostMcpServer:
         with self._lock:
             self._invocations[invocation_id] = item
             self._session_order.setdefault(session_id, []).append(invocation_id)
+        try:
+            self._api.validate_call(name, arguments, test_tools=self._test_tools)
+        except Exception as exc:
+            item.status = "completed"
+            return (
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": str(exc)}],
+                        "isError": True,
+                    },
+                },
+                mcp_session_id,
+            )
+        started = time.monotonic()
+        self._emit_progress(
+            ToolProgress(
+                session_id=session_id,
+                invocation_id=invocation_id,
+                tool=name,
+                status="running",
+            )
+        )
         if self._api.requires_approval(name, test_tools=self._test_tools):
             self._store.insert_approval(
                 invocation_id,
@@ -408,6 +464,15 @@ class HostMcpServer:
                 listeners = list(self._listeners)
             for listener in listeners:
                 listener(request)
+            self._emit_progress(
+                ToolProgress(
+                    session_id=session_id,
+                    invocation_id=invocation_id,
+                    tool=name,
+                    status="pending_approval",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            )
             body = {
                 "status": "pending_approval",
                 "invocation_id": invocation_id,
@@ -432,7 +497,7 @@ class HostMcpServer:
                 cancel_event=item.cancel_event,
                 session_id=session_id,
             )
-            written = self._api.take_note_write()
+            written = _note_write_from_result(self._api, name, text)
             if written is not None:
                 with self._lock:
                     listeners = list(self._note_listeners)
@@ -440,6 +505,16 @@ class HostMcpServer:
                     listener(written)
         except Exception as exc:
             item.status = "completed"
+            self._emit_progress(
+                ToolProgress(
+                    session_id=session_id,
+                    invocation_id=invocation_id,
+                    tool=name,
+                    status="failed",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                    summary=str(exc)[:200],
+                )
+            )
             return (
                 200,
                 {
@@ -454,6 +529,15 @@ class HostMcpServer:
             )
         if item.cancel_event.is_set() or item.status in {"cancelled", "timed_out", "unknown"}:
             item.status = item.status if item.status != "running" else "cancelled"
+            self._emit_progress(
+                ToolProgress(
+                    session_id=session_id,
+                    invocation_id=invocation_id,
+                    tool=name,
+                    status=item.status,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
+            )
             return (
                 200,
                 {
@@ -469,6 +553,16 @@ class HostMcpServer:
         item.status = "completed"
         capped = truncate_payload(text)
         item.result_text = capped
+        self._emit_progress(
+            ToolProgress(
+                session_id=session_id,
+                invocation_id=invocation_id,
+                tool=name,
+                status="completed",
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                summary=capped[:200],
+            )
+        )
         return (
             200,
             {
@@ -529,6 +623,26 @@ class ApprovalNotFound(Exception):
 
 class ApprovalRejected(Exception):
     pass
+
+
+def _approval_failure_text(exc: BaseException) -> str:
+    if isinstance(exc, TodoNotFound):
+        return f"todo not found: {exc.todo_id}"
+    return "internal error"
+
+
+def _note_write_from_result(api: HostApi, name: str, text: str) -> NoteWrite | None:
+    if name != "notes_create":
+        return None
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    typed = _as_object_dict(cast(object, loaded))
+    write_id = typed.get("write_id")
+    if not isinstance(write_id, str) or write_id == "":
+        return None
+    return api.take_note_write(write_id)
 
 
 def _as_object_dict(value: object) -> dict[str, object]:
