@@ -631,10 +631,16 @@ class SessionManager:
         return tuple(listed)
 
     def session_list_status(self, session_id: str) -> str:
-        if self._store.has_pending_approval(session_id):
-            return "pending_approval"
-        if self._store.has_active_run(session_id):
-            return "running"
+        with self._lock:
+            if self._closed:
+                return "idle"
+        try:
+            if self._store.has_pending_approval(session_id):
+                return "pending_approval"
+            if self._store.has_active_run(session_id):
+                return "running"
+        except Exception:
+            return "idle"
         with self._lock:
             if session_id in self._active:
                 return "running"
