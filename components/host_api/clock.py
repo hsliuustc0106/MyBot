@@ -51,22 +51,17 @@ class ToolExecution:
 class HostApi:
     """Sole implementation of Host tools. Callers do not reimplement the clock."""
 
-    def __init__(self, todo_store: TodoStore | None = None) -> None:
+    def __init__(self, todo_store: TodoStore) -> None:
         self._lock = threading.Lock()
         self._executions: list[ToolExecution] = []
         self._needs_approval_runs = 0
         self._slow_started = threading.Event()
         self._slow_cancel = threading.Event()
-        self._owns_todos = todo_store is None
-        self._todos = todo_store if todo_store is not None else TodoStore(":memory:")
+        self._todos = todo_store
 
     @property
     def todos(self) -> TodoStore:
         return self._todos
-
-    def close(self) -> None:
-        if self._owns_todos:
-            self._todos.close()
 
     def current_datetime(self, timezone: str | None = None) -> str:
         if timezone is None or timezone == "":

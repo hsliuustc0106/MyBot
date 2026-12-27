@@ -123,7 +123,21 @@ def test_todo_add_list_done_passthrough(
     todo_id = created["id"]
     listed = json.loads(_result_text(_call(mcp, token, session, "todo_list", {}, 3)))
     assert listed["items"][0]["id"] == todo_id
-    done = json.loads(_result_text(_call(mcp, token, session, "todo_done", {"id": todo_id}, 4)))
+    updated = json.loads(
+        _result_text(
+            _call(
+                mcp,
+                token,
+                session,
+                "todo_update",
+                {"id": todo_id, "title": "write-report-v2", "notes": "edited"},
+                4,
+            )
+        )
+    )
+    assert updated["title"] == "write-report-v2"
+    assert updated["notes"] == "edited"
+    done = json.loads(_result_text(_call(mcp, token, session, "todo_done", {"id": todo_id}, 5)))
     assert done["status"] == "done"
     loaded = todos.get(todo_id)
     assert loaded is not None

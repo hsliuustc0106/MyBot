@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,8 +11,15 @@ from host_api.api import PRODUCTION_TOOLS, HostApi
 from todo_store.api import TodoStore
 
 
+def test_host_api_requires_explicit_todo_store() -> None:
+    params = inspect.signature(HostApi.__init__).parameters
+    assert "todo_store" in params
+    assert params["todo_store"].default is inspect.Parameter.empty
+
+
 def test_production_tools_include_todo_set() -> None:
-    api = HostApi()
+    store = TodoStore(":memory:")
+    api = HostApi(store)
     try:
         assert api.tool_names(test_tools=False) == PRODUCTION_TOOLS
         names = tuple(spec.name for spec in api.list_tools(test_tools=False))
@@ -23,7 +31,7 @@ def test_production_tools_include_todo_set() -> None:
             spec = next(item for item in api.list_tools(test_tools=False) if item.name == name)
             assert spec.requires_approval is False
     finally:
-        api.close()
+        store.close()
 
 
 def test_todo_tools_add_list_update_done_and_filters(tmp_path: Path) -> None:

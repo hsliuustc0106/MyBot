@@ -170,44 +170,51 @@ class TodoStore:
         priority: TodoPriority | None = None,
         now: datetime | None = None,
     ) -> TodoItem:
-        current = self.get(todo_id)
-        if current is None:
-            raise TodoNotFound(todo_id)
-        next_title = current.title if title is None else title.strip()
-        if next_title == "":
-            raise TodoStoreError("title must be a non-empty string")
-        next_notes = current.notes if notes is None else notes
-        next_status = current.status if status is None else status
-        next_due = current.due_at if due_at is ... else cast(str | None, due_at)
-        next_priority = current.priority if priority is None else priority
-        stamp = (now or utc_now()).astimezone(UTC).isoformat()
-        updated = TodoItem(
-            id=current.id,
-            title=next_title,
-            notes=next_notes,
-            status=next_status,
-            due_at=next_due,
-            priority=next_priority,
-            created_at=current.created_at,
-            updated_at=stamp,
-        )
         with self._lock:
-            self._conn.execute(
-                """
-                UPDATE todos
-                SET title = ?, notes = ?, status = ?, due_at = ?, priority = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    updated.title,
-                    updated.notes,
-                    updated.status,
-                    updated.due_at,
-                    updated.priority,
-                    updated.updated_at,
-                    updated.id,
-                ),
-            )
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+                if row is None:
+                    raise TodoNotFound(todo_id)
+                current = _row_to_item(row)
+                next_title = current.title if title is None else title.strip()
+                if next_title == "":
+                    raise TodoStoreError("title must be a non-empty string")
+                next_notes = current.notes if notes is None else notes
+                next_status = current.status if status is None else status
+                next_due = current.due_at if due_at is ... else cast(str | None, due_at)
+                next_priority = current.priority if priority is None else priority
+                stamp = (now or utc_now()).astimezone(UTC).isoformat()
+                updated = TodoItem(
+                    id=current.id,
+                    title=next_title,
+                    notes=next_notes,
+                    status=next_status,
+                    due_at=next_due,
+                    priority=next_priority,
+                    created_at=current.created_at,
+                    updated_at=stamp,
+                )
+                self._conn.execute(
+                    """
+                    UPDATE todos
+                    SET title = ?, notes = ?, status = ?, due_at = ?, priority = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        updated.title,
+                        updated.notes,
+                        updated.status,
+                        updated.due_at,
+                        updated.priority,
+                        updated.updated_at,
+                        updated.id,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
         return updated
 
     def mark_done(self, todo_id: str, *, now: datetime | None = None) -> TodoItem:
@@ -223,16 +230,26 @@ class TodoStore:
             unique.append(todo_id)
         if not unique:
             raise TodoStoreError("todo_delete requires id or ids")
-        deleted: list[str] = []
         with self._lock:
-            for todo_id in unique:
-                cursor = self._conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
-                if cursor.rowcount > 0:
-                    deleted.append(todo_id)
-        missing = [todo_id for todo_id in unique if todo_id not in deleted]
-        if missing:
-            raise TodoNotFound(missing[0])
-        return tuple(deleted)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                missing = [
+                    todo_id
+                    for todo_id in unique
+                    if self._conn.execute(
+                        "SELECT id FROM todos WHERE id = ?", (todo_id,)
+                    ).fetchone()
+                    is None
+                ]
+                if missing:
+                    raise TodoNotFound(missing[0])
+                for todo_id in unique:
+                    self._conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return tuple(unique)
 
     def list_todos(
         self,

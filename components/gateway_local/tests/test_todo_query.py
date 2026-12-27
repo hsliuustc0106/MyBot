@@ -53,12 +53,16 @@ def test_todo_http_query_requires_token_and_filters(tmp_path: Path) -> None:
             assert due_status == 200
             due_payload = json.loads(due_raw.decode("utf-8"))
             assert [item["id"] for item in due_payload["items"]] == [overdue.id]
-            query_status, query_raw = await asyncio.to_thread(
+            query_status, _query_raw = await asyncio.to_thread(
                 fetch, "/todos?token=local-dev-token&overdue=true", None
             )
-            assert query_status == 200
-            query_payload = json.loads(query_raw.decode("utf-8"))
-            assert [item["id"] for item in query_payload["items"]] == [overdue.id]
+            assert query_status == 401
+            overdue_status, overdue_raw = await asyncio.to_thread(
+                fetch, "/todos?overdue=true", "local-dev-token"
+            )
+            assert overdue_status == 200
+            overdue_payload = json.loads(overdue_raw.decode("utf-8"))
+            assert [item["id"] for item in overdue_payload["items"]] == [overdue.id]
         finally:
             await gateway.stop()
             todos.close()

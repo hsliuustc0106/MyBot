@@ -74,3 +74,21 @@ def test_delete_removes_rows_and_missing_id_fails(tmp_path: Path) -> None:
         raise AssertionError("expected empty title rejection")
     finally:
         store.close()
+
+
+def test_batch_delete_missing_id_rolls_back(tmp_path: Path) -> None:
+    store = TodoStore(tmp_path / "todos.sqlite")
+    try:
+        kept = store.add("keep-me")
+        try:
+            store.delete((kept.id, "missing-id"))
+        except TodoNotFound as exc:
+            assert exc.todo_id == "missing-id"
+        else:
+            raise AssertionError("expected missing todo")
+        loaded = store.get(kept.id)
+        assert loaded is not None
+        assert loaded.title == "keep-me"
+        assert [item.id for item in store.list_todos()] == [kept.id]
+    finally:
+        store.close()

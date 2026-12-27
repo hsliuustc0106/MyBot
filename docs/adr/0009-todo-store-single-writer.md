@@ -13,7 +13,7 @@
 - 新建组件 `todo_store`，作为 `data_dir/todos.sqlite` 里 `todos` 表的唯一写者。
 - 字段为 `id`、`title`、`notes`、`status`（`open` 或 `done`）、可选 `due_at`、`priority`（`low`、`normal`、`high`）、`created_at`、`updated_at`。
 - `host_api` 通过 `todo_store.api` 实现 `todo_list`、`todo_add`、`todo_update`、`todo_done`、`todo_delete`。前四个直通。`todo_delete` 走现有 `host.approval`，未批准前不删行。
-- Gateway 提供只读 HTTP 查询 `GET /todos` 与 `GET /todos/due`，用与 CHAT-C1 相同的本机令牌校验。本切片不改 CHAT-C1 schema。
+- Gateway 提供只读 HTTP 查询 `GET /todos` 与 `GET /todos/due`。这两条路径在 `_process_request` 里先于 WebSocket Origin 检查返回，只接受 `Authorization: Bearer` 本机令牌，不接受查询参数里的 token。本切片不改 CHAT-C1 schema。
 - Web UI 渲染留给 P2-6。
 
 ## 后果

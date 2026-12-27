@@ -110,30 +110,41 @@ def assemble(
 ) -> Runtime:
     if config.host != LOOPBACK_HOST:
         raise HarnessUnavailable("gateway_local 只能绑定 127.0.0.1")
-    store = ControlStore(config.db_path)
-    todo_store = TodoStore(store_path_for(config.db_path.parent))
+    store: ControlStore | None = None
+    todo_store: TodoStore | None = None
     host_mcp: HostMcpServer | None = None
-    if config.enable_host_mcp:
-        host_mcp = HostMcpServer(store, HostApi(todo_store), test_tools=config.test_tools)
-    harness = _build_harness(config, host_mcp)
-    manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
-    gateway = GatewayLocal(
-        manager,
-        token=config.token,
-        host=config.host,
-        port=config.port,
-        static_dir=config.static_dir,
-        todos=todo_store,
-    )
-    return Runtime(
-        config=config,
-        store=store,
-        harness=harness,
-        manager=manager,
-        gateway=gateway,
-        host_mcp=host_mcp,
-        todo_store=todo_store,
-    )
+    try:
+        store = ControlStore(config.db_path)
+        todo_store = TodoStore(store_path_for(config.db_path.parent))
+        if config.enable_host_mcp:
+            host_mcp = HostMcpServer(store, HostApi(todo_store), test_tools=config.test_tools)
+        harness = _build_harness(config, host_mcp)
+        manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
+        gateway = GatewayLocal(
+            manager,
+            token=config.token,
+            host=config.host,
+            port=config.port,
+            static_dir=config.static_dir,
+            todos=todo_store,
+        )
+        return Runtime(
+            config=config,
+            store=store,
+            harness=harness,
+            manager=manager,
+            gateway=gateway,
+            host_mcp=host_mcp,
+            todo_store=todo_store,
+        )
+    except Exception:
+        if host_mcp is not None:
+            host_mcp.stop()
+        if todo_store is not None:
+            todo_store.close()
+        if store is not None:
+            store.close()
+        raise
 
 
 def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -> None:

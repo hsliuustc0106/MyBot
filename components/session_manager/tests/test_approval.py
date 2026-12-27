@@ -11,11 +11,12 @@ from control_store.api import ControlStore, ControlStoreConflict
 from host_api.api import HostApi
 from host_mcp.api import HostMcpServer
 from session_manager.api import SessionManager
+from todo_store.api import TodoStore
 
 
 def _manager(tmp_path: Path) -> tuple[SessionManager, HostMcpServer, ControlStore]:
     store = ControlStore(tmp_path / "control.sqlite")
-    mcp = HostMcpServer(store, HostApi(), test_tools=True)
+    mcp = HostMcpServer(store, HostApi(TodoStore(tmp_path / "todos.sqlite")), test_tools=True)
     mcp.start()
     manager = SessionManager(store, FakeHarness("reply"), host_mcp=mcp)
     manager.start()
@@ -46,6 +47,7 @@ def test_approval_resolve_replay_keeps_run_id_and_conflict(tmp_path: Path) -> No
     finally:
         manager.close()
         mcp.stop()
+        mcp.api.todos.close()
         store.close()
 
 
@@ -79,4 +81,5 @@ def test_concurrent_approval_resolve_executes_once(tmp_path: Path) -> None:
     finally:
         manager.close()
         mcp.stop()
+        mcp.api.todos.close()
         store.close()

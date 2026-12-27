@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Protocol
+
 from todo_store.store import (
     PRIORITIES,
     STATUSES,
@@ -18,6 +21,25 @@ from todo_store.store import (
     store_path_for,
 )
 
+
+class TodoQuery(Protocol):
+    def list_todos(
+        self,
+        *,
+        status: TodoStatus | None = None,
+        due: bool | None = None,
+        overdue: bool | None = None,
+        now: datetime | None = None,
+    ) -> tuple[TodoItem, ...]: ...
+
+    def list_due(
+        self,
+        *,
+        overdue_only: bool = False,
+        now: datetime | None = None,
+    ) -> tuple[TodoItem, ...]: ...
+
+
 __all__ = [
     "PRIORITIES",
     "STATUSES",
@@ -25,6 +47,7 @@ __all__ = [
     "TodoItem",
     "TodoNotFound",
     "TodoPriority",
+    "TodoQuery",
     "TodoStatus",
     "TodoStore",
     "TodoStoreError",

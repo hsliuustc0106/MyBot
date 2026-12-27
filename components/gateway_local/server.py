@@ -30,7 +30,7 @@ from control_store.api import (
 )
 from harness.api import HarnessError
 from session_manager.api import SessionEvent, SessionManager, client_error_message
-from todo_store.api import TodoStatus, TodoStore, TodoStoreError, parse_status
+from todo_store.api import TodoQuery, TodoStatus, TodoStoreError, parse_status
 
 JsonObject = dict[str, object]
 LOOPBACK_HOST = "127.0.0.1"
@@ -61,7 +61,7 @@ class GatewayLocal:
         host: str = LOOPBACK_HOST,
         port: int = 0,
         static_dir: Path | None = None,
-        todos: TodoStore | None = None,
+        todos: TodoQuery | None = None,
     ) -> None:
         if host != LOOPBACK_HOST:
             raise ValueError("gateway_local 只能绑定 127.0.0.1")
@@ -510,9 +510,6 @@ def _http_token(request: Request) -> str | None:
     if isinstance(header, str) and header.startswith("Bearer "):
         token = header[len("Bearer ") :]
         return token if token else None
-    values = parse_qs(urlparse(request.path).query).get("token")
-    if values:
-        return values[0]
     return None
 
 
