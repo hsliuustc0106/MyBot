@@ -1,0 +1,14 @@
+{
+  "id": "req-qlist",
+  "result": {
+    "session_id": "sess-1",
+    "items": [
+      {
+        "queue_id": "q-1",
+        "operation_id": "op-queue-1",
+        "text": "queued hello",
+        "position": 1
+      }
+    ]
+  }
+}

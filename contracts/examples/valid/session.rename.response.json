@@ -1,0 +1,8 @@
+{
+  "id": "req-srename",
+  "result": {
+    "session_id": "sess-2",
+    "title": "日记",
+    "status": "idle"
+  }
+}

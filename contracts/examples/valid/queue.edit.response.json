@@ -1,0 +1,12 @@
+{
+  "id": "req-qedit",
+  "result": {
+    "session_id": "sess-1",
+    "item": {
+      "queue_id": "q-1",
+      "operation_id": "op-queue-1",
+      "text": "edited hello",
+      "position": 1
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "req-qlist",
+  "method": "queue.list",
+  "params": {
+    "session_id": "sess-1"
+  }
+}

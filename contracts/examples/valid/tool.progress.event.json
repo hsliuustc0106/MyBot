@@ -1,0 +1,15 @@
+{
+  "event": "tool.progress",
+  "params": {
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "invocation_id": "inv-1",
+    "tool": "notes_create",
+    "status": "completed",
+    "elapsed_ms": 12,
+    "arguments": {
+      "path": "notes/today.md"
+    },
+    "result_summary": "wrote notes/today.md"
+  }
+}

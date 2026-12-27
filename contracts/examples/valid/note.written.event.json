@@ -1,0 +1,10 @@
+{
+  "event": "note.written",
+  "params": {
+    "session_id": "sess-1",
+    "write_id": "write-1",
+    "path": "notes/today.md",
+    "summary": "today note",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

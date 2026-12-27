@@ -1,0 +1,8 @@
+{
+  "id": "req-undo",
+  "method": "note.undo",
+  "params": {
+    "session_id": "sess-1",
+    "write_id": "write-1"
+  }
+}

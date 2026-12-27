@@ -1,0 +1,12 @@
+{
+  "event": "tool.progress",
+  "params": {
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "invocation_id": "inv-1",
+    "status": "started",
+    "elapsed_ms": 0,
+    "arguments": {},
+    "result_summary": ""
+  }
+}

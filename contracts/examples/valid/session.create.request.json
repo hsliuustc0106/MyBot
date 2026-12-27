@@ -1,0 +1,8 @@
+{
+  "id": "req-screate",
+  "method": "session.create",
+  "params": {
+    "operation_id": "op-create-1",
+    "title": "笔记"
+  }
+}

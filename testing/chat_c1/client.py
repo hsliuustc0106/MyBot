@@ -53,6 +53,7 @@ class ChatC1Client:
         self._next_id = 1
         self._last_seq: dict[str, int] = {}
         self.session_id: str | None = None
+        self.features: list[str] = []
         self.seq_gaps: list[SeqGapError] = []
 
     async def connect(self) -> None:
@@ -106,6 +107,12 @@ class ChatC1Client:
         if not isinstance(opened, str) or opened == "":
             raise ProtocolError("session.open 结果缺少 session_id")
         self.session_id = opened
+        raw_features = result.get("features")
+        if isinstance(raw_features, list):
+            typed_features = cast(list[object], raw_features)
+            self.features = [item for item in typed_features if isinstance(item, str)]
+        else:
+            self.features = []
         return result
 
     async def request(
@@ -181,7 +188,15 @@ class ChatC1Client:
                 continue
             if name == "reply.terminal":
                 return result, deltas, event
-            if name in {"run.started", "state.changed", "approval.requested"}:
+            if name in {
+                "run.started",
+                "state.changed",
+                "approval.requested",
+                "session.status",
+                "queue.updated",
+                "tool.progress",
+                "note.written",
+            }:
                 continue
             raise ProtocolError(f"未预期的事件 {name!r}")
 
@@ -252,3 +267,109 @@ class ChatC1Client:
         if self.session_id is None:
             raise ProtocolError("尚未 session.open")
         return self.session_id
+
+    def _session(self, session_id: str | None) -> str:
+        if session_id is not None:
+            return session_id
+        return self._require_session()
+
+    async def list_sessions(self) -> JsonObject:
+        return await self.request("session.list", {})
+
+    async def create_session(
+        self,
+        operation_id: str,
+        *,
+        title: str | None = None,
+    ) -> JsonObject:
+        params: JsonObject = {"operation_id": operation_id}
+        if title is not None:
+            params["title"] = title
+        return await self.request("session.create", params)
+
+    async def rename_session(
+        self,
+        session_id: str,
+        title: str,
+        operation_id: str,
+    ) -> JsonObject:
+        return await self.request(
+            "session.rename",
+            {"session_id": session_id, "title": title, "operation_id": operation_id},
+        )
+
+    async def delete_session(self, session_id: str, operation_id: str) -> JsonObject:
+        return await self.request(
+            "session.delete",
+            {"session_id": session_id, "operation_id": operation_id},
+        )
+
+    async def send_message(
+        self,
+        text: str,
+        operation_id: str,
+        *,
+        session_id: str | None = None,
+        mode: str | None = None,
+    ) -> JsonObject:
+        params: JsonObject = {
+            "session_id": self._session(session_id),
+            "operation_id": operation_id,
+            "text": text,
+        }
+        if mode is not None:
+            params["mode"] = mode
+        return await self.request("message.send", params)
+
+    async def list_queue(self, session_id: str | None = None) -> JsonObject:
+        return await self.request("queue.list", {"session_id": self._session(session_id)})
+
+    async def edit_queue_item(
+        self,
+        queue_id: str,
+        text: str,
+        operation_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> JsonObject:
+        return await self.request(
+            "queue.edit",
+            {
+                "session_id": self._session(session_id),
+                "queue_id": queue_id,
+                "operation_id": operation_id,
+                "text": text,
+            },
+        )
+
+    async def cancel_queue_item(
+        self,
+        queue_id: str,
+        operation_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> JsonObject:
+        return await self.request(
+            "queue.cancel",
+            {
+                "session_id": self._session(session_id),
+                "queue_id": queue_id,
+                "operation_id": operation_id,
+            },
+        )
+
+    async def undo_note(
+        self,
+        write_id: str,
+        operation_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> JsonObject:
+        return await self.request(
+            "note.undo",
+            {
+                "session_id": self._session(session_id),
+                "write_id": write_id,
+                "operation_id": operation_id,
+            },
+        )

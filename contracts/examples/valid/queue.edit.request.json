@@ -1,0 +1,10 @@
+{
+  "id": "req-qedit",
+  "method": "queue.edit",
+  "params": {
+    "session_id": "sess-1",
+    "queue_id": "q-1",
+    "operation_id": "op-qedit-1",
+    "text": "edited hello"
+  }
+}

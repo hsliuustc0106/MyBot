@@ -1,0 +1,8 @@
+{
+  "id": "req-screate",
+  "result": {
+    "session_id": "sess-2",
+    "title": "笔记",
+    "status": "idle"
+  }
+}

@@ -68,6 +68,75 @@
     },
     "assistant.unknown.message.json": {
       "$ref": "#/$defs/Message"
+    },
+    "session.list.request.json": {
+      "$ref": "#/$defs/SessionListRequest"
+    },
+    "session.list.response.json": {
+      "result": "#/$defs/SessionListResult"
+    },
+    "session.create.request.json": {
+      "$ref": "#/$defs/SessionCreateRequest"
+    },
+    "session.create.response.json": {
+      "result": "#/$defs/SessionCreateResult"
+    },
+    "session.rename.request.json": {
+      "$ref": "#/$defs/SessionRenameRequest"
+    },
+    "session.rename.response.json": {
+      "result": "#/$defs/SessionRenameResult"
+    },
+    "session.delete.request.json": {
+      "$ref": "#/$defs/SessionDeleteRequest"
+    },
+    "session.delete.response.json": {
+      "result": "#/$defs/SessionDeleteResult"
+    },
+    "session.status.event.json": {
+      "$ref": "#/$defs/SessionStatusEvent"
+    },
+    "message.send.queue.request.json": {
+      "$ref": "#/$defs/MessageSendRequest"
+    },
+    "message.send.queue.response.json": {
+      "result": "#/$defs/MessageSendResult"
+    },
+    "message.send.interrupt.request.json": {
+      "$ref": "#/$defs/MessageSendRequest"
+    },
+    "queue.list.request.json": {
+      "$ref": "#/$defs/QueueListRequest"
+    },
+    "queue.list.response.json": {
+      "result": "#/$defs/QueueListResult"
+    },
+    "queue.edit.request.json": {
+      "$ref": "#/$defs/QueueEditRequest"
+    },
+    "queue.edit.response.json": {
+      "result": "#/$defs/QueueEditResult"
+    },
+    "queue.cancel.request.json": {
+      "$ref": "#/$defs/QueueCancelRequest"
+    },
+    "queue.cancel.response.json": {
+      "result": "#/$defs/QueueCancelResult"
+    },
+    "queue.updated.event.json": {
+      "$ref": "#/$defs/QueueUpdatedEvent"
+    },
+    "tool.progress.event.json": {
+      "$ref": "#/$defs/ToolProgressEvent"
+    },
+    "note.written.event.json": {
+      "$ref": "#/$defs/NoteWrittenEvent"
+    },
+    "note.undo.request.json": {
+      "$ref": "#/$defs/NoteUndoRequest"
+    },
+    "note.undo.response.json": {
+      "result": "#/$defs/NoteUndoResult"
     }
   },
   "invalid": {
@@ -114,6 +183,66 @@
     "missing-session-id.json": {
       "$ref": "#/$defs/MessageListRequest",
       "reason": "session_id"
+    },
+    "session-status-bad-enum.json": {
+      "$ref": "#/$defs/SessionStatusEvent",
+      "reason": "busy"
+    },
+    "queue-missing-session-id.json": {
+      "$ref": "#/$defs/QueueListRequest",
+      "reason": "session_id"
+    },
+    "note-undo-missing-operation-id.json": {
+      "$ref": "#/$defs/NoteUndoRequest",
+      "reason": "operation_id"
+    },
+    "tool-progress-missing-tool.json": {
+      "$ref": "#/$defs/ToolProgressEvent",
+      "reason": "tool"
+    },
+    "bad-send-mode.json": {
+      "$ref": "#/$defs/MessageSendRequest",
+      "reason": "queue"
+    },
+    "note-written-bad-sha256.json": {
+      "$ref": "#/$defs/NoteWrittenEvent",
+      "reason": "does not match"
+    },
+    "session-create-missing-operation-id.json": {
+      "$ref": "#/$defs/SessionCreateRequest",
+      "reason": "operation_id"
+    },
+    "session-list-unknown-field.json": {
+      "$ref": "#/$defs/SessionListRequest",
+      "reason": "extra"
+    },
+    "session-rename-missing-title.json": {
+      "$ref": "#/$defs/SessionRenameRequest",
+      "reason": "title"
+    },
+    "session-delete-missing-operation-id.json": {
+      "$ref": "#/$defs/SessionDeleteRequest",
+      "reason": "operation_id"
+    },
+    "queue-edit-missing-text.json": {
+      "$ref": "#/$defs/QueueEditRequest",
+      "reason": "text"
+    },
+    "queue-cancel-missing-queue-id.json": {
+      "$ref": "#/$defs/QueueCancelRequest",
+      "reason": "queue_id"
+    },
+    "queue-updated-missing-items.json": {
+      "$ref": "#/$defs/QueueUpdatedEvent",
+      "reason": "items"
+    },
+    "tool-progress-result-summary-too-long.json": {
+      "$ref": "#/$defs/ToolProgressEvent",
+      "reason": "too long"
+    },
+    "tool-progress-too-many-arguments.json": {
+      "$ref": "#/$defs/ToolProgressEvent",
+      "reason": "16"
     }
   }
 }

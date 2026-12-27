@@ -1,0 +1,7 @@
+{
+  "id": "req-sdelete",
+  "method": "session.delete",
+  "params": {
+    "session_id": "sess-2"
+  }
+}
