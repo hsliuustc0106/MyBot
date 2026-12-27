@@ -39,7 +39,7 @@ uv run python -m tools.ci.lane validate
 
 导入门禁见 [`tools/ci/import_guard.py`](../../tools/ci/import_guard.py)。生产代码 `components/` 不得导入 `testing` 或 `tools`。`mybot/` 只能导入 `mybot.*`、标准库、第三方与 `components.runtime.api`。`tools/` 不得导入 `components.*`、组件包或 `mybot.*`。`components/` 与 `mybot/` 禁止 `importlib.import_module`、`__import__`、`spec_from_file_location` 与 `exec_module`。`components/web_ui/` 只能导入自身与 `contracts/generated/ts/`。`testing/web_ui/` 不得导入 `components/web_ui/src/`。相对导入不得逃出仓库根。ruff 启用 `TID252`（`ban-relative-imports = "parents"`）与 `PLC0415`。
 
-`.github/workflows/pr.yml` 在拉取请求上跑必过作业 `ruff, pyright, pytest`。`.github/workflows/main.yml` 在 `main` 上先跑 L0，再跑 L1。削弱检测与 `MYBOT_REPO_ROOT` 结构测试见 [ADR-0007](../adr/0007-automated-merge-policy.md)。本机对应命令：
+`.github/workflows/pr.yml` 在拉取请求上跑必过作业 `L0`、`L1`、`L2`、`L3`。`L0` 执行 `uv run python -m tools.ci.check`。`L1` 执行 `uv run python -m tools.ci.lane run --lane L1`。`L2` 执行 `uv run python -m tools.ci.lane run --lane L2`。`L3` 执行 Web UI 构建与 Playwright。`.github/workflows/main.yml` 在 `main` 上跑作业 `L0 + L1`。削弱检测与 `MYBOT_REPO_ROOT` 结构测试见 [ADR-0007](../adr/0007-automated-merge-policy.md)。本机对应命令：
 
 ```bash
 uv run python -m tools.ci.repo_guard --base origin/main --head .

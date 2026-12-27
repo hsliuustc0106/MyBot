@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  l0:
-    name: L0
+  l0-l1:
+    name: L0 + L1
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
