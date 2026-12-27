@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from testing.chat_c1.client import ChatC1Client
@@ -322,7 +323,7 @@ def test_send_runtime_error_returns_internal_and_keeps_socket(tmp_path: Path) ->
             binding = store.get_harness_binding("sess-1")
             assert binding is not None and binding.binding_id
             _drop_opened(manager)
-            harness.fail_resume = RuntimeError("ensure boom")
+            harness.fail_resume = RuntimeError("failed to read /home/x/secret")
             try:
                 await client.request(
                     "message.send",
@@ -338,6 +339,19 @@ def test_send_runtime_error_returns_internal_and_keeps_socket(tmp_path: Path) ->
                 raise AssertionError("expected INTERNAL")
             run = store.get_run("run-op-boom")
             assert run.status == "failed"
+            listed = await client.request("message.list", {"session_id": client.session_id})
+            blob = json.dumps(listed)
+            assert "failed to read /home/x/secret" not in blob
+            assert "/home/x/secret" not in blob
+            assert "internal error" in blob
+            stored = [
+                item
+                for item in store.list_visible_messages("sess-1")
+                if item.role == "assistant" and item.status == "failed"
+            ]
+            assert stored
+            assert stored[-1].error_code == "INTERNAL"
+            assert stored[-1].error_message == "unstarted:internal error"
             harness.fail_resume = None
             result = await client.request(
                 "message.send",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,7 @@ class _MissingHarness(FakeHarness):
 class _FlipHarness(FakeHarness):
     def __init__(self) -> None:
         super().__init__("reply")
-        self.fail_resume: Exception | None = None
+        self.fail_resume: BaseException | None = None
         self.fail_open = False
         self._opens = 0
 
@@ -254,14 +255,60 @@ def test_send_runtime_error_fails_run_and_unblocks_session(store: ControlStore) 
         binding = store.get_harness_binding("sess-1")
         assert binding is not None and binding.binding_id
         _drop_opened(manager)
-        harness.fail_resume = RuntimeError("ensure boom")
-        with pytest.raises(RuntimeError, match="ensure boom"):
+        secret = "failed to read /home/x/secret"
+        harness.fail_resume = RuntimeError(secret)
+        with pytest.raises(RuntimeError, match="failed to read"):
             manager.send("sess-1", "op-boom", "hello")
         failed = store.get_run("run-op-boom")
         assert failed.status == "failed"
+        failed_messages = [
+            item
+            for item in store.list_visible_messages("sess-1")
+            if item.role == "assistant" and item.status == "failed"
+        ]
+        assert failed_messages
+        assert failed_messages[-1].error_code == "INTERNAL"
+        assert failed_messages[-1].error_message == "unstarted:internal error"
+        assert secret not in (failed_messages[-1].error_message or "")
         harness.fail_resume = None
         accepted = manager.send("sess-1", "op-after-boom", "again")
         assert accepted.replayed is False
+        assert manager.wait_until_idle()
+        assert store.get_run(accepted.run_id).status == "completed"
+    finally:
+        manager.close()
+
+
+def test_send_keyboard_interrupt_fails_run_and_reraises(store: ControlStore) -> None:
+    harness = _FlipHarness()
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        _drop_opened(manager)
+        harness.fail_resume = KeyboardInterrupt()
+        with pytest.raises(KeyboardInterrupt):
+            manager.send("sess-1", "op-kb", "hello")
+        assert store.get_run("run-op-kb").status == "failed"
+        harness.fail_resume = None
+        accepted = manager.send("sess-1", "op-after-kb", "again")
+        assert manager.wait_until_idle()
+        assert store.get_run(accepted.run_id).status == "completed"
+    finally:
+        manager.close()
+
+
+def test_send_cancelled_error_fails_run_and_reraises(store: ControlStore) -> None:
+    harness = _FlipHarness()
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        _drop_opened(manager)
+        harness.fail_resume = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            manager.send("sess-1", "op-cancel-ensure", "hello")
+        assert store.get_run("run-op-cancel-ensure").status == "failed"
+        harness.fail_resume = None
+        accepted = manager.send("sess-1", "op-after-cancel-ensure", "again")
         assert manager.wait_until_idle()
         assert store.get_run(accepted.run_id).status == "completed"
     finally:

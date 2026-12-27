@@ -199,17 +199,17 @@ class FakeHarness:
         return binding_id
 
     def resume_session(self, session_id: str, binding_id: str) -> None:
-        current = self._bindings.get(session_id)
-        if current is None:
+        owner = self._owners.get(binding_id)
+        if owner is None:
             raise HarnessNotFound()
-        if current != binding_id:
+        if owner != session_id:
             raise HarnessInvalid("binding mismatch")
-        if session_id in self._closed or binding_id in self._closed_bindings:
+        if binding_id in self._closed_bindings:
             raise HarnessNotFound("session is closed")
-        if binding_id not in self._owners:
-            raise HarnessNotFound()
         if not self._durable.get(session_id, False):
             raise HarnessNotFound("binding is not durable")
+        self._bindings[session_id] = binding_id
+        self._closed.discard(session_id)
 
     def close_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)
@@ -241,8 +241,9 @@ class FakeHarness:
         self._closed_bindings.discard(binding_id)
         if self._bindings.get(session_id) == binding_id:
             self._bindings.pop(session_id, None)
-            self._durable.pop(session_id, None)
             self._closed.discard(session_id)
+        if session_id not in self._owners.values():
+            self._durable.pop(session_id, None)
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         if session_id not in self._bindings or session_id in self._closed:

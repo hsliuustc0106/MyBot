@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 import os
 import secrets
@@ -32,6 +33,7 @@ from session_manager.api import SessionEvent, SessionManager, client_error_messa
 
 JsonObject = dict[str, object]
 LOOPBACK_HOST = "127.0.0.1"
+LOGGER = logging.getLogger("gateway_local")
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_STATIC_DIR = _REPO_ROOT / "tmp" / "web-ui"
 _STATIC_MIME = {
@@ -199,6 +201,7 @@ class GatewayLocal:
             await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
             return
         except Exception:
+            LOGGER.exception("session.open failed")
             await self._send_error(websocket, request_id, "INTERNAL", "internal error")
             return
         self._clients[websocket] = opened
@@ -349,6 +352,7 @@ class GatewayLocal:
             await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
             return
         except Exception:
+            LOGGER.exception("request failed")
             await self._send_error(websocket, request_id, "INTERNAL", "internal error")
             return
         await self._send_error(websocket, request_id, "INVALID", "unknown method")

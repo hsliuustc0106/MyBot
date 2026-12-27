@@ -5,6 +5,7 @@ from __future__ import annotations
 from session_manager.manager import (
     CANCEL_NOTICE,
     DEFAULT_SESSION_ID,
+    INTERNAL_ERROR_MESSAGE,
     RECOVERY_NOTICE,
     EventListener,
     SessionEvent,
@@ -16,6 +17,7 @@ from session_manager.manager import (
 __all__ = [
     "CANCEL_NOTICE",
     "DEFAULT_SESSION_ID",
+    "INTERNAL_ERROR_MESSAGE",
     "RECOVERY_NOTICE",
     "EventListener",
     "SessionEvent",

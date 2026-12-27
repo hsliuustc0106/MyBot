@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from control_store.api import (
     ControlStoreConflict,
     ControlStoreError,
     ControlStoreNotFound,
+    HarnessBinding,
     HistoryClearResult,
     MessageRecord,
     OperationRecord,
@@ -47,6 +49,8 @@ DEFAULT_SESSION_ID = "sess-1"
 CANCEL_NOTICE = "上一轮已被用户取消，其部分输出未向用户展示"
 RECOVERY_NOTICE = "上一轮运行结果未知，上下文可能不完整"
 UNSTARTED_FAILURE_PREFIX = "unstarted:"
+INTERNAL_ERROR_MESSAGE = "internal error"
+LOGGER = logging.getLogger("session_manager")
 EventListener = Callable[["SessionEvent"], None]
 
 
@@ -270,19 +274,51 @@ class SessionManager:
         old_row = self._store.get_harness_binding(session_id)
         old_binding = None if old_row is None else old_row.binding_id
         binding_id = self._harness.open_session(session_id)
-        result = self._store.history_clear(session_id, operation_id)
-        self._store.save_harness_binding(
-            session_id,
-            binding_id,
-            durable=self._harness.binding_is_durable(session_id),
-        )
+        try:
+            result = self._store.history_clear(session_id, operation_id)
+            self._store.save_harness_binding(
+                session_id,
+                binding_id,
+                durable=self._harness.binding_is_durable(session_id),
+            )
+        except BaseException:
+            self._discard_uncommitted_binding(session_id, binding_id, old_binding)
+            self._restore_store_binding(session_id, old_row)
+            raise
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
             self._opened_sessions.add(session_id)
         if old_binding is not None and old_binding != binding_id:
-            self._harness.close_binding(old_binding)
-            self._harness.delete_binding(old_binding)
+            with contextlib.suppress(HarnessNotFound):
+                self._harness.close_binding(old_binding)
+                self._harness.delete_binding(old_binding)
         return result
+
+    def _discard_uncommitted_binding(
+        self,
+        session_id: str,
+        new_binding: str,
+        old_binding: str | None,
+    ) -> None:
+        with contextlib.suppress(HarnessError):
+            self._harness.close_binding(new_binding)
+        with contextlib.suppress(HarnessError):
+            self._harness.delete_binding(new_binding)
+        if old_binding is not None:
+            with contextlib.suppress(HarnessError):
+                self._harness.resume_session(session_id, old_binding)
+
+    def _restore_store_binding(self, session_id: str, old_row: HarnessBinding | None) -> None:
+        if old_row is None or old_row.binding_id is None:
+            return
+        current = self._store.get_harness_binding(session_id)
+        if current is not None and current.binding_id == old_row.binding_id:
+            return
+        self._store.save_harness_binding(
+            session_id,
+            old_row.binding_id,
+            durable=old_row.durable,
+        )
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
         rows = self._store.list_pending_approvals(session_id)
@@ -477,7 +513,8 @@ class SessionManager:
             detail = exc.message
         else:
             code = "INTERNAL"
-            detail = str(exc) or type(exc).__name__
+            detail = INTERNAL_ERROR_MESSAGE
+            LOGGER.error("unstarted run failed", exc_info=exc)
         self._store.commit_terminal(
             run_id,
             TerminalOutcome(
