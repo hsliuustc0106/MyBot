@@ -155,6 +155,14 @@ def test_mcp_web_search_and_fetch(web_mcp: HostMcpServer, keenable_mock: Keenabl
         "todo_update",
         "todo_done",
         "todo_delete",
+        "notes_list",
+        "notes_search",
+        "notes_read",
+        "notes_create",
+        "notes_update",
+        "notes_delete",
+        "doc_list",
+        "doc_read_pages",
     ]
     _status, search_body, _ = _post(
         web_mcp.url,
