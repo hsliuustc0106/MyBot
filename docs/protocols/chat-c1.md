@@ -85,7 +85,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 `session.create` 必须带 `operation_id`，可以带 `title`。`session.rename` 必须带 `session_id`、`title` 与 `operation_id`。`session.delete` 必须带 `session_id` 与 `operation_id`。同一 `operation_id` 重发返回第一次结果。
 
-协商后，后续方法可以用任意已存在的 `session_id`。`session.open` 把焦点会话设为打开的会话。之后一次带 `session_id` 的成功方法把焦点改到该会话。完整流式事件只发给焦点会话：`run.started`、`message.delta`、`reply.terminal`、`state.changed`，以及该会话上的 `queue.updated`、`tool.progress`、`note.written`。跨会话只推送轻量事件 `session.status`。`session.status` 的 `status` 为 `running`、`pending_approval`、`idle`、`renamed` 或 `deleted`。`renamed` 必须带 `title`。`pending_approval` 的产生留给后续切片。
+协商后，后续方法可以用任意已存在的 `session_id`。`session.open` 把焦点会话设为打开的会话。之后一次带 `session_id` 的成功方法把焦点改到该会话。完整流式事件只发给焦点会话：`run.started`、`message.delta`、`reply.terminal`、`state.changed`，以及该会话上的 `queue.updated`、`tool.progress`、`note.written`。跨会话只推送轻量事件 `session.status`。`session.status` 的 `status` 为 `running`、`pending_approval`、`idle`、`renamed` 或 `deleted`。`renamed` 必须带 `title`。会话出现待审批时，`session.list` 与 `session.status` 置为 `pending_approval`。协商 `session.multi` 的连接若焦点不在该会话，只收到 `session.status`，不收到该会话的 `approval.requested`。
 
 未协商时，请求其他 `session_id` 仍返回 `NOT_FOUND`，新方法返回 `INVALID`，也不接收 `session.status`。若绑定会话（包括 `sess-1`）被删除，旧客户端之后对该 `session_id` 的方法返回 `NOT_FOUND`，连接保持打开，且收不到该会话的流式事件。
 

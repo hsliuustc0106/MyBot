@@ -20,6 +20,7 @@ from websockets.http11 import Request, Response
 from websockets.typing import Origin
 
 from control_store.api import (
+    AcceptQueueResult,
     ControlStoreBusy,
     ControlStoreConflict,
     ControlStoreError,
@@ -72,6 +73,7 @@ class GatewayLocal:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: dict[ServerConnection, str | None] = {}
         self._features: dict[ServerConnection, frozenset[str]] = {}
+        self._focus: dict[ServerConnection, str] = {}
         self.url = ""
         self.http_url = ""
         self._listen_port_value: int | None = None
@@ -152,6 +154,7 @@ class GatewayLocal:
         finally:
             self._clients.pop(websocket, None)
             self._features.pop(websocket, None)
+            self._focus.pop(websocket, None)
 
     async def _handle_frame(self, websocket: ServerConnection, raw: str) -> None:
         try:
@@ -200,15 +203,22 @@ class GatewayLocal:
         except HarnessError as exc:
             await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
             return
+        except ControlStoreNotFound as exc:
+            await self._send_error(websocket, request_id, "NOT_FOUND", exc.message)
+            return
         except Exception:
             LOGGER.exception("session.open failed")
             await self._send_error(websocket, request_id, "INTERNAL", "internal error")
             return
         self._clients[websocket] = opened
+        self._focus[websocket] = opened
         requested = params.get("features")
         negotiated: list[str] = []
-        if isinstance(requested, list) and "host.approval" in requested:
-            negotiated.append("host.approval")
+        known = ("host.approval", "session.multi", "turn.queue", "tool.progress", "note.undo")
+        if isinstance(requested, list):
+            for feature in known:
+                if feature in requested:
+                    negotiated.append(feature)
         self._features[websocket] = frozenset(negotiated)
         await self._send_json(
             websocket,
@@ -230,51 +240,98 @@ class GatewayLocal:
         params: JsonObject,
         opened_session: str,
     ) -> None:
+        features = self._features.get(websocket, frozenset())
+        multi = "session.multi" in features
         session_id = params.get("session_id")
-        if session_id != opened_session:
-            await self._send_error(websocket, request_id, "NOT_FOUND", "unknown session")
+        if method == "session.list":
+            if not multi:
+                await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                return
+            await self._send_result(
+                websocket,
+                request_id,
+                {"sessions": list(self._manager.list_sessions())},
+            )
             return
+        if method == "session.create":
+            if not multi:
+                await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                return
+            await self._create_session(websocket, request_id, params)
+            return
+        target = opened_session
+        if method not in {"session.list", "session.create"}:
+            if multi:
+                if method in {"session.rename", "session.delete"} or isinstance(session_id, str):
+                    if not isinstance(session_id, str) or session_id == "":
+                        await self._send_error(websocket, request_id, "INVALID", "bad session_id")
+                        return
+                    target = session_id
+                try:
+                    self._manager.require_live_session(target)
+                except ControlStoreNotFound:
+                    await self._send_error(websocket, request_id, "NOT_FOUND", "unknown session")
+                    return
+            elif session_id != opened_session:
+                await self._send_error(websocket, request_id, "NOT_FOUND", "unknown session")
+                return
+            else:
+                try:
+                    self._manager.require_live_session(opened_session)
+                except ControlStoreNotFound:
+                    await self._send_error(websocket, request_id, "NOT_FOUND", "unknown session")
+                    return
+        succeeded = False
         try:
-            if method == "message.list":
-                messages = [
-                    _message_payload(item) for item in self._manager.list_messages(opened_session)
-                ]
+            if method == "session.rename":
+                if not multi:
+                    await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                    return
+                succeeded = await self._rename_session(websocket, request_id, params, target)
+            elif method == "session.delete":
+                if not multi:
+                    await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                    return
+                succeeded = await self._delete_session(websocket, request_id, params, target)
+            elif method == "message.list":
+                messages = [_message_payload(item) for item in self._manager.list_messages(target)]
                 await self._send_result(
                     websocket,
                     request_id,
-                    {"session_id": opened_session, "messages": messages},
+                    {"session_id": target, "messages": messages},
                 )
-                return
-            if method == "message.send":
-                await self._send_message(websocket, request_id, params, opened_session)
-                return
-            if method == "reply.stop":
+                succeeded = True
+            elif method == "message.send":
+                succeeded = await self._send_message(
+                    websocket, request_id, params, target, features
+                )
+            elif method == "reply.stop":
                 run_id = params.get("run_id")
                 stopped = await asyncio.to_thread(
                     self._manager.stop,
-                    opened_session,
+                    target,
                     run_id if isinstance(run_id, str) else None,
                 )
                 await self._send_result(
                     websocket,
                     request_id,
                     {
-                        "session_id": opened_session,
+                        "session_id": target,
                         "run_id": stopped.run_id,
                         "status": stopped.status,
                     },
                 )
-                return
-            if method == "operation.get":
+                succeeded = True
+            elif method == "operation.get":
                 operation_id = params.get("operation_id")
                 if not isinstance(operation_id, str) or operation_id == "":
                     await self._send_error(websocket, request_id, "INVALID", "bad operation_id")
                     return
-                record = self._manager.get_operation(opened_session, operation_id)
+                record = self._manager.get_operation(target, operation_id)
                 await self._send_result(websocket, request_id, _operation_payload(record))
-                return
-            if method == "state.sync":
-                snapshot = self._manager.sync_state(opened_session)
+                succeeded = True
+            elif method == "state.sync":
+                snapshot = self._manager.sync_state(target)
                 await self._send_result(
                     websocket,
                     request_id,
@@ -285,51 +342,64 @@ class GatewayLocal:
                         "last_message_id": snapshot.last_message_id,
                     },
                 )
-                return
-            if method in {"approval.list", "approval.resolve"}:
-                features = self._features.get(websocket, frozenset())
+                succeeded = True
+            elif method in {"approval.list", "approval.resolve"}:
                 if "host.approval" not in features:
                     await self._send_error(
                         websocket, request_id, "INVALID", "host.approval required"
                     )
                     return
                 if method == "approval.list":
-                    approvals = list(self._manager.list_approvals(opened_session))
+                    approvals = list(self._manager.list_approvals(target))
                     await self._send_result(
                         websocket,
                         request_id,
-                        {"session_id": opened_session, "approvals": approvals},
+                        {"session_id": target, "approvals": approvals},
                     )
-                    return
-                invocation_id = params.get("invocation_id")
-                decision = params.get("decision")
-                operation_id = params.get("operation_id")
-                if (
-                    not isinstance(invocation_id, str)
-                    or invocation_id == ""
-                    or not isinstance(decision, str)
-                    or decision not in {"approve", "deny"}
-                    or not isinstance(operation_id, str)
-                    or operation_id == ""
-                ):
-                    await self._send_error(websocket, request_id, "INVALID", "bad approval.resolve")
-                    return
-                resolved = await asyncio.to_thread(
-                    self._manager.resolve_approval,
-                    opened_session,
-                    invocation_id,
-                    decision,
-                    operation_id,
-                )
-                await self._send_result(websocket, request_id, resolved)
-                return
-            if method == "history.clear":
+                    succeeded = True
+                else:
+                    invocation_id = params.get("invocation_id")
+                    decision = params.get("decision")
+                    operation_id = params.get("operation_id")
+                    if (
+                        not isinstance(invocation_id, str)
+                        or invocation_id == ""
+                        or not isinstance(decision, str)
+                        or decision not in {"approve", "deny"}
+                        or not isinstance(operation_id, str)
+                        or operation_id == ""
+                    ):
+                        await self._send_error(
+                            websocket, request_id, "INVALID", "bad approval.resolve"
+                        )
+                        return
+                    resolved = await asyncio.to_thread(
+                        self._manager.resolve_approval,
+                        target,
+                        invocation_id,
+                        decision,
+                        operation_id,
+                    )
+                    await self._send_result(websocket, request_id, resolved)
+                    succeeded = True
+            elif method == "history.clear":
                 operation_id = params.get("operation_id")
                 self._manager.clear_history(
-                    opened_session,
+                    target,
                     operation_id if isinstance(operation_id, str) else None,
                 )
-                await self._send_result(websocket, request_id, {"session_id": opened_session})
+                await self._send_result(websocket, request_id, {"session_id": target})
+                succeeded = True
+            elif method in {"queue.list", "queue.edit", "queue.cancel"}:
+                if "turn.queue" not in features:
+                    await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                    return
+                succeeded = await self._queue_method(websocket, request_id, method, params, target)
+            elif method == "note.undo":
+                await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                return
+            else:
+                await self._send_error(websocket, request_id, "INVALID", "unknown method")
                 return
         except ControlStoreBusy as exc:
             await self._send_error(websocket, request_id, "BUSY", exc.message)
@@ -355,7 +425,131 @@ class GatewayLocal:
             LOGGER.exception("request failed")
             await self._send_error(websocket, request_id, "INTERNAL", "internal error")
             return
-        await self._send_error(websocket, request_id, "INVALID", "unknown method")
+        if succeeded and multi:
+            self._focus[websocket] = target
+            self._clients[websocket] = target
+
+    async def _create_session(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+    ) -> None:
+        operation_id = params.get("operation_id")
+        title = params.get("title")
+        if not isinstance(operation_id, str) or operation_id == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad create params")
+            return
+        if title is not None and (not isinstance(title, str) or title == ""):
+            await self._send_error(websocket, request_id, "INVALID", "bad title")
+            return
+        try:
+            created = self._manager.create_session(
+                operation_id,
+                title if isinstance(title, str) else None,
+            )
+        except ControlStoreConflict as exc:
+            await self._send_error(websocket, request_id, "CONFLICT", exc.message)
+            return
+        except ControlStoreError as exc:
+            await self._send_error(websocket, request_id, exc.code, exc.message)
+            return
+        except Exception:
+            LOGGER.exception("session.create failed")
+            await self._send_error(websocket, request_id, "INTERNAL", "internal error")
+            return
+        await self._send_result(
+            websocket,
+            request_id,
+            {
+                "session_id": created.session_id,
+                "title": created.title,
+                "status": "idle",
+            },
+        )
+
+    async def _rename_session(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session_id: str,
+    ) -> bool:
+        operation_id = params.get("operation_id")
+        title = params.get("title")
+        if (
+            not isinstance(operation_id, str)
+            or operation_id == ""
+            or not isinstance(title, str)
+            or title == ""
+        ):
+            await self._send_error(websocket, request_id, "INVALID", "bad rename params")
+            return False
+        renamed = self._manager.rename_session(session_id, title, operation_id)
+        await self._send_result(
+            websocket,
+            request_id,
+            {
+                "session_id": renamed.session_id,
+                "title": renamed.title,
+                "status": self._manager.session_list_status(session_id),
+            },
+        )
+        return True
+
+    async def _delete_session(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session_id: str,
+    ) -> bool:
+        operation_id = params.get("operation_id")
+        if not isinstance(operation_id, str) or operation_id == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad delete params")
+            return False
+        deleted = self._manager.delete_session(session_id, operation_id)
+        await self._send_result(websocket, request_id, {"session_id": deleted.session_id})
+        return True
+
+    async def _queue_method(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        method: str,
+        params: JsonObject,
+        session_id: str,
+    ) -> bool:
+        if method == "queue.list":
+            items = list(self._manager.list_queue(session_id))
+            await self._send_result(
+                websocket,
+                request_id,
+                {"session_id": session_id, "items": items},
+            )
+            return True
+        operation_id = params.get("operation_id")
+        queue_id = params.get("queue_id")
+        if not isinstance(operation_id, str) or operation_id == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad operation_id")
+            return False
+        if not isinstance(queue_id, str) or queue_id == "":
+            await self._send_error(websocket, request_id, "INVALID", "bad queue_id")
+            return False
+        if method == "queue.edit":
+            text = params.get("text")
+            if not isinstance(text, str) or text == "":
+                await self._send_error(websocket, request_id, "INVALID", "bad text")
+                return False
+            if payload_exceeds_limit(text):
+                await self._send_error(websocket, request_id, "INVALID", "text exceeds byte limit")
+                return False
+            edited = self._manager.edit_queue_item(session_id, queue_id, text, operation_id)
+            await self._send_result(websocket, request_id, edited)
+            return True
+        cancelled = self._manager.cancel_queue_item(session_id, queue_id, operation_id)
+        await self._send_result(websocket, request_id, cancelled)
+        return True
 
     async def _send_message(
         self,
@@ -363,19 +557,46 @@ class GatewayLocal:
         request_id: str,
         params: JsonObject,
         session_id: str,
-    ) -> None:
+        features: frozenset[str],
+    ) -> bool:
         operation_id = params.get("operation_id")
         text = params.get("text")
+        mode = params.get("mode")
         if not isinstance(operation_id, str) or operation_id == "":
             await self._send_error(websocket, request_id, "INVALID", "bad operation_id")
-            return
+            return False
         if not isinstance(text, str) or text == "":
             await self._send_error(websocket, request_id, "INVALID", "bad text")
-            return
+            return False
         if payload_exceeds_limit(text):
             await self._send_error(websocket, request_id, "INVALID", "text exceeds byte limit")
-            return
-        accepted = self._manager.send(session_id, operation_id, text)
+            return False
+        if mode is not None:
+            if "turn.queue" not in features:
+                await self._send_error(websocket, request_id, "INVALID", "unknown method")
+                return False
+            if mode not in {"queue", "interrupt"}:
+                await self._send_error(websocket, request_id, "INVALID", "bad mode")
+                return False
+        accepted = self._manager.submit(
+            session_id,
+            operation_id,
+            text,
+            mode=mode if isinstance(mode, str) else None,
+        )
+        if isinstance(accepted, AcceptQueueResult):
+            await self._send_result(
+                websocket,
+                request_id,
+                {
+                    "session_id": accepted.session_id,
+                    "operation_id": accepted.operation_id,
+                    "queue_id": accepted.queue_id,
+                    "status": "queued",
+                    "position": accepted.position,
+                },
+            )
+            return True
         await self._send_result(
             websocket,
             request_id,
@@ -386,6 +607,7 @@ class GatewayLocal:
                 "run_id": accepted.run_id,
             },
         )
+        return True
 
     def _on_session_event(self, event: SessionEvent) -> None:
         loop = self._loop
@@ -396,15 +618,43 @@ class GatewayLocal:
     async def _broadcast(self, event: SessionEvent) -> None:
         frame: JsonObject = {"event": event.event, "params": event.params}
         stale: list[ServerConnection] = []
-        for websocket, session_id in list(self._clients.items()):
-            if session_id is None:
+        event_session = event.params.get("session_id")
+        stream_events = {
+            "run.started",
+            "message.delta",
+            "reply.terminal",
+            "state.changed",
+            "queue.updated",
+            "tool.progress",
+            "note.written",
+            "approval.requested",
+        }
+        feature_for_event = {
+            "session.status": "session.multi",
+            "queue.updated": "turn.queue",
+            "tool.progress": "tool.progress",
+            "note.written": "note.undo",
+            "approval.requested": "host.approval",
+        }
+        for websocket, bound in list(self._clients.items()):
+            if bound is None:
                 continue
-            if event.params.get("session_id") not in {None, session_id}:
+            features = self._features.get(websocket, frozenset())
+            required = feature_for_event.get(event.event)
+            if required is not None and required not in features:
                 continue
-            if event.event == "approval.requested":
-                features = self._features.get(websocket, frozenset())
-                if "host.approval" not in features:
+            focus = self._focus.get(websocket, bound)
+            if event.event == "session.status":
+                if "session.multi" not in features:
                     continue
+            elif event.event in stream_events:
+                if "session.multi" in features:
+                    if event_session != focus:
+                        continue
+                elif event_session not in {None, bound}:
+                    continue
+            elif event_session not in {None, bound}:
+                continue
             try:
                 await self._send_json(websocket, frame)
             except Exception:
@@ -412,6 +662,8 @@ class GatewayLocal:
         for websocket in stale:
             self._clients.pop(websocket, None)
             self._features.pop(websocket, None)
+            self._focus.pop(websocket, None)
+            self._focus.pop(websocket, None)
 
     async def _send_result(
         self,
