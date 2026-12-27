@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ToolName = Literal["current_datetime", "needs_approval", "slow_tool"]
-PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime",)
+from host_api.keenable import web_fetch, web_search
+
+ToolName = Literal["current_datetime", "web_search", "web_fetch", "needs_approval", "slow_tool"]
+PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime", "web_search", "web_fetch")
 TEST_TOOLS: tuple[str, ...] = ("needs_approval", "slow_tool")
 SLOW_TOOL_SECONDS = 70.0
 
@@ -74,6 +76,55 @@ class HostApi:
                 requires_approval=False,
             )
         ]
+        tools.append(
+            ToolSpec(
+                name="web_search",
+                description=(
+                    "Search the public web. Optional site, published_after, "
+                    "published_before, and max_results."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query."},
+                        "site": {"type": "string", "description": "Restrict results to one site."},
+                        "published_after": {
+                            "type": "string",
+                            "description": "Keep pages published at or after this time.",
+                        },
+                        "published_before": {
+                            "type": "string",
+                            "description": "Keep pages published at or before this time.",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum results, from 1 to 10.",
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+                requires_approval=False,
+            )
+        )
+        tools.append(
+            ToolSpec(
+                name="web_fetch",
+                description="Fetch a public http or https URL and return extracted Markdown.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Public http or https URL to fetch.",
+                        }
+                    },
+                    "required": ["url"],
+                    "additionalProperties": False,
+                },
+                requires_approval=False,
+            )
+        )
         if test_tools:
             tools.append(
                 ToolSpec(
@@ -121,6 +172,10 @@ class HostApi:
         if name == "current_datetime":
             timezone = arguments.get("timezone")
             text = self.current_datetime(timezone if isinstance(timezone, str) else None)
+        elif name == "web_search":
+            text = web_search(arguments)
+        elif name == "web_fetch":
+            text = web_fetch(arguments)
         elif name == "needs_approval":
             note = arguments.get("note")
             suffix = note if isinstance(note, str) and note else "ok"

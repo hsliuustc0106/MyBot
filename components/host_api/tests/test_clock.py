@@ -26,15 +26,17 @@ def test_current_datetime_honors_iana_timezone() -> None:
 
 def test_production_tool_list_is_exactly_current_datetime() -> None:
     api = HostApi()
-    assert api.tool_names(test_tools=False) == ("current_datetime",)
+    assert api.tool_names(test_tools=False) == ("current_datetime", "web_search", "web_fetch")
     names = tuple(spec.name for spec in api.list_tools(test_tools=False))
-    assert names == ("current_datetime",)
+    assert names == ("current_datetime", "web_search", "web_fetch")
 
 
 def test_test_tools_extend_the_exact_set() -> None:
     api = HostApi()
     assert api.tool_names(test_tools=True) == (
         "current_datetime",
+        "web_search",
+        "web_fetch",
         "needs_approval",
         "slow_tool",
     )
