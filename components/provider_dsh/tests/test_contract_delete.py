@@ -99,3 +99,17 @@ def test_delete_current_binding_after_failed_close_keeps_disk(
     with pytest.raises(HarnessInvalid):
         harness.delete_binding(binding)
     assert find_session_dir(harness.dsh_home, binding) is not None
+
+
+def test_resume_deleted_binding_raises_not_found(
+    harness: DshHarness,
+    llm_mock: LlmMock,
+) -> None:
+    llm_mock.enqueue("success", text="bye")
+    binding = harness.open_session("sess-del")
+    collect_turn(harness, "sess-del", "run-1", "hello")
+    harness.close_session("sess-del")
+    harness.delete_session("sess-del")
+    assert find_session_dir(harness.dsh_home, binding) is None
+    with pytest.raises(HarnessNotFound):
+        harness.resume_session("sess-del", binding)

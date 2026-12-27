@@ -138,6 +138,14 @@ class DshHarness:
             raise HarnessNotFound()
         if current is not None and current != binding_id:
             raise HarnessInvalid("binding mismatch")
+        self.adopt_binding(session_id, binding_id)
+
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
+        if (
+            binding_id not in self._live_bindings
+            and find_session_dir(self.dsh_home, binding_id) is None
+        ):
+            raise HarnessNotFound()
         cwd = self._cwds.get(session_id, self.workspace)
         if binding_id not in self._live_bindings:
             client = self._require_client()

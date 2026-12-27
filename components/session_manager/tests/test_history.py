@@ -180,6 +180,10 @@ def test_history_clear_store_failure_restores_old_binding(tmp_path: Path) -> Non
         after = store.get_harness_binding("sess-1")
         assert after is not None
         assert after.binding_id == old_binding
+        manager.start()
+        restarted = manager.send("sess-1", "op-after-clear-boom-restart", "restart")
+        assert manager.wait_until_idle()
+        assert store.get_run(restarted.run_id).status == "completed"
     finally:
         manager.close()
         store.close()
@@ -206,6 +210,10 @@ def test_history_clear_success_replay_keeps_new_binding(store: ControlStore) -> 
         accepted = manager.send("sess-1", "op-after-success-clear", "again")
         assert manager.wait_until_idle()
         assert store.get_run(accepted.run_id).status == "completed"
+        manager.start()
+        restarted = manager.send("sess-1", "op-after-success-clear-restart", "restart")
+        assert manager.wait_until_idle()
+        assert store.get_run(restarted.run_id).status == "completed"
     finally:
         manager.close()
 
@@ -305,6 +313,49 @@ def test_history_clear_approval_txn_failure_keeps_old_binding(tmp_path: Path) ->
         pending = store.list_pending_approvals("sess-1")
         assert len(pending) == 1
         harness.resume_session("sess-1", old_binding)
+        manager.start()
+        restarted = manager.send("sess-1", "op-after-approval-boom-restart", "restart")
+        assert manager.wait_until_idle()
+        assert store.get_run(restarted.run_id).status == "completed"
+    finally:
+        manager.close()
+        store.close()
+
+
+class _DiscardFailHarness(FakeHarness):
+    def close_binding(self, binding_id: str) -> None:
+        if binding_id != "fake-sess-1":
+            raise HarnessUnavailable("close new failed")
+        super().close_binding(binding_id)
+
+    def delete_binding(self, binding_id: str) -> None:
+        if binding_id != "fake-sess-1":
+            raise HarnessUnavailable("delete new failed")
+        super().delete_binding(binding_id)
+
+
+def test_history_clear_discard_failure_restores_current_binding(tmp_path: Path) -> None:
+    store = _ClearBoomStore(tmp_path / "control.sqlite")
+    harness = _DiscardFailHarness("reply")
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        binding = store.get_harness_binding("sess-1")
+        assert binding is not None and binding.binding_id == "fake-sess-1"
+        try:
+            manager.clear_history("sess-1", "op-clear-discard-fail")
+        except RuntimeError as exc:
+            assert str(exc) == "clear boom"
+        else:
+            raise AssertionError("expected store failure")
+        restored = store.get_harness_binding("sess-1")
+        assert restored is not None
+        assert restored.binding_id == "fake-sess-1"
+        harness.resume_session("sess-1", "fake-sess-1")
+        manager.start()
+        accepted = manager.send("sess-1", "op-after-discard-fail", "again")
+        assert manager.wait_until_idle()
+        assert store.get_run(accepted.run_id).status == "completed"
     finally:
         manager.close()
         store.close()

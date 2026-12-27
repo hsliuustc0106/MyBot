@@ -48,7 +48,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 同一 `operation_id` 的重放只看该操作自己的第一次结果。若第一次结果是 ensure 失败的错误帧，重放返回同一错误。若第一次结果是 `accepted`，即使该 Run 随后在异步执行中失败，重放仍返回第一次的 `accepted` 结果。之后另一个操作失败，不得改变先前已成功或已接受操作的重放结果。
 
-`history.clear` 在会话忙碌时返回 `BUSY`。打开新 harness 会话失败时返回 `UNAVAILABLE` 或 `INTERNAL`，并保留原可见历史与原 binding。只有新会话打开且 store 切换成功后，才关闭并删除旧 harness 会话。
+`history.clear` 在会话忙碌时返回 `BUSY`。打开新 harness 会话失败时返回 `UNAVAILABLE` 或 `INTERNAL`，并保留原可见历史与原 binding。只有新会话打开且 store 切换成功后，才关闭并删除旧 harness 会话。`history.clear` 提交成功后，关闭或删除旧 binding 的失败只记日志，不向调用方传播。
 
 ## `message.list` 可见性
 

@@ -26,6 +26,9 @@ class _StubHarness:
     def resume_session(self, session_id: str, binding_id: str) -> None:
         del session_id, binding_id
 
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
+        del session_id, binding_id
+
     def close_session(self, session_id: str) -> None:
         del session_id
 

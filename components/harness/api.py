@@ -98,6 +98,10 @@ class HarnessPort(Protocol):
         """Resume a previously opened binding."""
         ...
 
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
+        """Point the session mapping at a still-live binding."""
+        ...
+
     def close_session(self, session_id: str) -> None:
         """Release the binding for ``session_id``."""
         ...
@@ -202,6 +206,9 @@ class FakeHarness:
         current = self._bindings.get(session_id)
         if current is not None and current != binding_id:
             raise HarnessInvalid("binding mismatch")
+        self.adopt_binding(session_id, binding_id)
+
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
         owner = self._owners.get(binding_id)
         if owner is None:
             raise HarnessNotFound()

@@ -26,6 +26,7 @@ from control_store.api import (
 )
 from harness.api import (
     HarnessError,
+    HarnessInvalid,
     HarnessNotFound,
     HarnessPort,
     HarnessSessionOwned,
@@ -309,20 +310,27 @@ class SessionManager:
             LOGGER.exception("uncommitted harness binding already missing on close")
         except HarnessError:
             LOGGER.exception("failed to close uncommitted harness binding")
-        discarded = False
         try:
             self._harness.delete_binding(new_binding)
-            discarded = True
         except HarnessNotFound:
-            discarded = True
+            LOGGER.exception("uncommitted harness binding already missing on delete")
         except HarnessError:
             LOGGER.exception("failed to delete uncommitted harness binding")
-        if old_binding is None or not discarded:
+        if old_binding is None:
             return
         try:
             self._harness.resume_session(session_id, old_binding)
+        except HarnessInvalid:
+            self._adopt_store_binding(session_id, old_binding)
         except HarnessError:
             LOGGER.exception("failed to restore previous harness binding")
+            self._adopt_store_binding(session_id, old_binding)
+
+    def _adopt_store_binding(self, session_id: str, binding_id: str) -> None:
+        try:
+            self._harness.adopt_binding(session_id, binding_id)
+        except HarnessError:
+            LOGGER.exception("failed to adopt store harness binding")
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
         rows = self._store.list_pending_approvals(session_id)
