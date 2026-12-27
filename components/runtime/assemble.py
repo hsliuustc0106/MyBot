@@ -15,6 +15,7 @@ from host_mcp.api import HostMcpServer
 from provider_dsh.api import DshHarness, ensure_runtime
 from runtime.children import identity_for_pid, record_child, unregister_child
 from session_manager.api import SessionManager
+from todo_store.api import TodoStore, store_path_for
 
 HarnessName = Literal["dsh", "fake"]
 DEFAULT_HARNESS: HarnessName = "dsh"
@@ -58,6 +59,7 @@ class Runtime:
     manager: SessionManager
     gateway: GatewayLocal
     host_mcp: HostMcpServer | None = None
+    todo_store: TodoStore | None = None
     recovered: RecoverResult | None = None
 
     async def start(self) -> str:
@@ -76,6 +78,8 @@ class Runtime:
         self._unregister_harness_child()
         if self.host_mcp is not None:
             self.host_mcp.stop()
+        if self.todo_store is not None:
+            self.todo_store.close()
         self.store.close()
 
     def _record_harness_child(self) -> None:
@@ -106,27 +110,41 @@ def assemble(
 ) -> Runtime:
     if config.host != LOOPBACK_HOST:
         raise HarnessUnavailable("gateway_local 只能绑定 127.0.0.1")
-    store = ControlStore(config.db_path)
+    store: ControlStore | None = None
+    todo_store: TodoStore | None = None
     host_mcp: HostMcpServer | None = None
-    if config.enable_host_mcp:
-        host_mcp = HostMcpServer(store, HostApi(), test_tools=config.test_tools)
-    harness = _build_harness(config, host_mcp)
-    manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
-    gateway = GatewayLocal(
-        manager,
-        token=config.token,
-        host=config.host,
-        port=config.port,
-        static_dir=config.static_dir,
-    )
-    return Runtime(
-        config=config,
-        store=store,
-        harness=harness,
-        manager=manager,
-        gateway=gateway,
-        host_mcp=host_mcp,
-    )
+    try:
+        store = ControlStore(config.db_path)
+        todo_store = TodoStore(store_path_for(config.db_path.parent))
+        if config.enable_host_mcp:
+            host_mcp = HostMcpServer(store, HostApi(todo_store), test_tools=config.test_tools)
+        harness = _build_harness(config, host_mcp)
+        manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
+        gateway = GatewayLocal(
+            manager,
+            token=config.token,
+            host=config.host,
+            port=config.port,
+            static_dir=config.static_dir,
+            todos=todo_store,
+        )
+        return Runtime(
+            config=config,
+            store=store,
+            harness=harness,
+            manager=manager,
+            gateway=gateway,
+            host_mcp=host_mcp,
+            todo_store=todo_store,
+        )
+    except Exception:
+        if host_mcp is not None:
+            host_mcp.stop()
+        if todo_store is not None:
+            todo_store.close()
+        if store is not None:
+            store.close()
+        raise
 
 
 def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -> None:

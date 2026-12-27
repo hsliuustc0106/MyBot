@@ -1,0 +1,17 @@
+name = "todo_store"
+kind = "library"
+language = "python"
+owner = "mybot"
+summary = "data_dir 内自管待办的唯一写者，与 control_store 会话历史分离。"
+
+[interfaces]
+public = ["api"]
+
+[state]
+sole_writer = ["todos"]
+
+[dependencies]
+allowed = ["pytest"]
+
+[tests]
+roots = ["tests"]

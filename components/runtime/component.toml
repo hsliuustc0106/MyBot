@@ -20,6 +20,7 @@ allowed = [
     "host_api",
     "host_mcp",
     "testing",
+    "todo_store",
 ]
 
 [tests]

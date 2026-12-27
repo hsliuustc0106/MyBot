@@ -20,6 +20,7 @@ from control_store.api import (
     truncate_payload,
 )
 from host_api.api import HostApi
+from todo_store.api import TodoNotFound
 
 LOOPBACK_HOST = "127.0.0.1"
 MCP_PATH = "/mcp"
@@ -270,14 +271,18 @@ class HostMcpServer:
             else:
                 arguments = json.loads(row.arguments)
                 typed_args = _as_object_dict(arguments)
-                result_text = truncate_payload(
-                    self._api.execute(
-                        row.tool,
-                        typed_args,
-                        test_tools=self._test_tools,
+                try:
+                    result_text = truncate_payload(
+                        self._api.execute(
+                            row.tool,
+                            typed_args,
+                            test_tools=self._test_tools,
+                        )
                     )
-                )
-                terminal = "completed"
+                    terminal = "completed"
+                except Exception as exc:
+                    result_text = truncate_payload(_approval_failure_text(exc))
+                    terminal = "failed"
             result: dict[str, object] = {
                 "session_id": session_id,
                 "invocation_id": invocation_id,
@@ -406,6 +411,22 @@ class HostMcpServer:
         with self._lock:
             self._invocations[invocation_id] = item
             self._session_order.setdefault(session_id, []).append(invocation_id)
+        try:
+            self._api.validate_call(name, arguments, test_tools=self._test_tools)
+        except Exception as exc:
+            item.status = "completed"
+            return (
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": str(exc)}],
+                        "isError": True,
+                    },
+                },
+                mcp_session_id,
+            )
         started = time.monotonic()
         self._emit_progress(
             ToolProgress(
@@ -585,6 +606,12 @@ class ApprovalNotFound(Exception):
 
 class ApprovalRejected(Exception):
     pass
+
+
+def _approval_failure_text(exc: BaseException) -> str:
+    if isinstance(exc, TodoNotFound):
+        return f"todo not found: {exc.todo_id}"
+    return "internal error"
 
 
 def _as_object_dict(value: object) -> dict[str, object]:

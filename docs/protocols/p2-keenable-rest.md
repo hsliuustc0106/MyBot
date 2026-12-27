@@ -21,7 +21,7 @@
 
 ## Host 封装
 
-不把 `https://api.keenable.ai/mcp` 挂进 DSH `mcpServers`。`host_api` 用上述 REST 调用 Keenable。`HostMcpServer` 仍是唯一工具面。生产工具为 `current_datetime`、`web_search`、`web_fetch`。二者只读，不走审批。
+不把 `https://api.keenable.ai/mcp` 挂进 DSH `mcpServers`。`host_api` 用上述 REST 调用 Keenable。`HostMcpServer` 仍是唯一工具面。生产工具为 `current_datetime`、`web_search`、`web_fetch`，以及自管待办工具 `todo_list`、`todo_add`、`todo_update`、`todo_done`、`todo_delete`。`web_search` 与 `web_fetch` 只读，不走审批。
 
 `KEENABLE_API_KEY` 只在 Host 进程读取，经 `X-API-Key` 发给 Keenable。禁止写入 DSH 环境、日志、SQLite 与工具返回。`MYBOT_KEENABLE_BASE_URL` 可把基址指到本机 mock，供 CI 离线测试。未设置时使用官方基址。
 
