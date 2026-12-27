@@ -8,7 +8,7 @@ Host 在 `127.0.0.1` 上提供唯一的 Streamable HTTP MCP 服务器，实现 P
 
 每会话一枚不透明令牌，由 Host 在打开或恢复绑定时生成，经 ACP `mcpServers[].headers` 以 `Authorization: Bearer <token>` 传入。`session/close`、`history.clear` 触发的 `delete_session`、以及进程退出时吊销。恢复会话时签发新令牌。令牌只存在于 Host 进程内存与 ACP 请求参数，禁止写入 `DSH_HOME`、SQLite、`control_store` 事件与任何日志。DSH resume 会按当次请求重新挂载 MCP，不会从会话目录恢复 headers。
 
-`current_datetime`（可选 IANA 时区）只通过新建组件 `host_api` 的公开接口取时，`host_mcp` 不另写时钟。DSH 把 MCP 工具登记为 `mcp__<serverName>__<rawName>`。ACP 服务器名固定为 `host`，因此模型看到的生产工具名是 `mcp__host__current_datetime`。Issue 中的 `{current_datetime}` 指 Host `tools/list` 的原始名集合。测试工具 `needs_approval` 与 `slow_tool` 仅当 `RuntimeConfig.test_tools=True` 时注册，禁止用环境变量打开生产后门。
+`current_datetime`（可选 IANA 时区）只通过新建组件 `host_api` 的公开接口取时，`host_mcp` 不另写时钟。P2-4 起生产工具还包括 `web_search` 与 `web_fetch`，见 [`p2-keenable-rest.md`](p2-keenable-rest.md)。DSH 把 MCP 工具登记为 `mcp__<serverName>__<rawName>`。ACP 服务器名固定为 `host`，因此模型看到的生产工具名形如 `mcp__host__current_datetime`。测试工具 `needs_approval` 与 `slow_tool` 仅当 `RuntimeConfig.test_tools=True` 时注册，禁止用环境变量打开生产后门。
 
 S3 已用 profile patch 禁用内置工具。`dsh --profile acp` 仍加载 `dsh-base` 的 `agent-instructions`。它向提示词注入 `AGENTS.md` 链，模型工具列表保持不变。S6 把它留在锁定清单之外，工具列表用例继续锁工具名。
 
@@ -53,5 +53,5 @@ DSH `dsh-mcp-client@0.4.0-alpha.1` 的 `toolCallTimeoutMs` 默认 60000。ACP �
 | 会话 404 | 吊销令牌后调用返回 404，处理器计数为 0；随后合法重试只执行一次 |
 | 60 秒超时 | `slow_tool` 超过 60 秒，模型侧出现超时错误，迟到批准失败 |
 | 令牌扫描 | 跑完打开、调用、关闭、清空后，在 `DSH_HOME` 与 SQLite 文件中搜不到令牌原文 |
-| 工具列表 | 生产配置下 Host `tools/list` 含 `current_datetime` 与 `todo_list` / `todo_add` / `todo_update` / `todo_done` / `todo_delete`；模型列表为对应的 `mcp__host__*` 名。`test_tools=True` 时再包含两个测试工具。去掉 Host MCP 后模型列表为空 |
+| 工具列表 | 生产配置下 Host `tools/list` 恰好 `{current_datetime, web_search, web_fetch, todo_list, todo_add, todo_update, todo_done, todo_delete}`，模型列表恰好对应的 `mcp__host__*` 名；`test_tools=True` 时再包含两个测试工具。去掉 Host MCP 后模型列表为空 |
 | 非阻塞审批 | `needs_approval` 在 60 秒内返回 pending；`approval.resolve(approve)` 后出现 continuation 助手回复，且其中含工具结果 |

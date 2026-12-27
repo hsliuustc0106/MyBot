@@ -92,6 +92,8 @@ def test_tools_list_matches_test_config(mcp: HostMcpServer) -> None:
             names.append(name)
     assert names == [
         "current_datetime",
+        "web_search",
+        "web_fetch",
         "todo_list",
         "todo_add",
         "todo_update",

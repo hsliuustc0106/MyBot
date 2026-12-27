@@ -1,0 +1,5 @@
+{
+  "id": "req-slist",
+  "method": "session.list",
+  "params": {}
+}

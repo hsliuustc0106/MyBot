@@ -1,0 +1,9 @@
+{
+  "id": "req-srename",
+  "method": "session.rename",
+  "params": {
+    "session_id": "sess-2",
+    "title": "日记",
+    "operation_id": "op-rename-1"
+  }
+}

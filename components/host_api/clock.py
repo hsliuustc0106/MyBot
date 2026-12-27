@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from host_api.keenable import web_fetch, web_search
 from host_api.todos import (
     TODO_TOOLS,
     execute_todo_tool,
@@ -19,6 +20,8 @@ from todo_store.api import TodoStore
 
 ToolName = Literal[
     "current_datetime",
+    "web_search",
+    "web_fetch",
     "needs_approval",
     "slow_tool",
     "todo_list",
@@ -27,7 +30,7 @@ ToolName = Literal[
     "todo_done",
     "todo_delete",
 ]
-PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime",) + TODO_TOOLS
+PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime", "web_search", "web_fetch") + TODO_TOOLS
 TEST_TOOLS: tuple[str, ...] = ("needs_approval", "slow_tool")
 SLOW_TOOL_SECONDS = 70.0
 
@@ -96,6 +99,55 @@ class HostApi:
                 requires_approval=False,
             )
         ]
+        tools.append(
+            ToolSpec(
+                name="web_search",
+                description=(
+                    "Search the public web. Optional site, published_after, "
+                    "published_before, and max_results."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query."},
+                        "site": {"type": "string", "description": "Restrict results to one site."},
+                        "published_after": {
+                            "type": "string",
+                            "description": "Keep pages published at or after this time.",
+                        },
+                        "published_before": {
+                            "type": "string",
+                            "description": "Keep pages published at or before this time.",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum results, from 1 to 10.",
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+                requires_approval=False,
+            )
+        )
+        tools.append(
+            ToolSpec(
+                name="web_fetch",
+                description="Fetch a public http or https URL and return extracted Markdown.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Public http or https URL to fetch.",
+                        }
+                    },
+                    "required": ["url"],
+                    "additionalProperties": False,
+                },
+                requires_approval=False,
+            )
+        )
         for name, description, schema, requires_approval in todo_tool_specs():
             tools.append(
                 ToolSpec(
@@ -164,6 +216,10 @@ class HostApi:
         if name == "current_datetime":
             timezone = arguments.get("timezone")
             text = self.current_datetime(timezone if isinstance(timezone, str) else None)
+        elif name == "web_search":
+            text = web_search(arguments)
+        elif name == "web_fetch":
+            text = web_fetch(arguments)
         elif name in TODO_TOOLS:
             if name == "todo_delete":
                 validate_todo_delete(arguments)

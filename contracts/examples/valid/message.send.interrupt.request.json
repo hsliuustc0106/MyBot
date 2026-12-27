@@ -1,0 +1,10 @@
+{
+  "id": "req-interrupt",
+  "method": "message.send",
+  "params": {
+    "session_id": "sess-1",
+    "operation_id": "op-int-1",
+    "text": "interrupt hello",
+    "mode": "interrupt"
+  }
+}

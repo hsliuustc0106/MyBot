@@ -39,6 +39,26 @@ def test_child_env_drops_non_allowlisted_host_secret(tmp_path: Path) -> None:
     assert env["LC_ALL"] == "C.UTF-8"
 
 
+def test_child_env_drops_keenable_api_key(tmp_path: Path) -> None:
+    secret = "keen" + "_child_" + "fixture" + "value"
+    source = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/tester",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "KEENABLE_API_KEY": secret,
+    }
+    env = build_child_env(
+        dsh_home=tmp_path / "dsh-home",
+        llm_base_url="http://127.0.0.1:9",
+        api_key="dummy-dsh-key",
+        node=tmp_path / "node",
+        source=source,
+    )
+    assert "KEENABLE_API_KEY" not in env
+    assert secret not in env.values()
+
+
 def test_stderr_ring_is_bounded_and_redacts_api_key() -> None:
     secret = "sk-" + "live-" + "not-a-real-key"
     noisy = ("head-" + secret + "-tail\n") * 400

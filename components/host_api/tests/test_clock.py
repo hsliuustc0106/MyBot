@@ -39,6 +39,8 @@ def test_production_tool_list_is_exactly_current_datetime() -> None:
     try:
         expected = (
             "current_datetime",
+            "web_search",
+            "web_fetch",
             "todo_list",
             "todo_add",
             "todo_update",
@@ -58,6 +60,8 @@ def test_test_tools_extend_the_exact_set() -> None:
     try:
         assert api.tool_names(test_tools=True) == (
             "current_datetime",
+            "web_search",
+            "web_fetch",
             "todo_list",
             "todo_add",
             "todo_update",

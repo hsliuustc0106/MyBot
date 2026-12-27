@@ -650,6 +650,8 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                 await _wait_terminal(client)
                 assert set(_tool_names(llm_mock.requests[-1])) == {
                     TOOL_NAME,
+                    "mcp__host__web_search",
+                    "mcp__host__web_fetch",
                     "mcp__host__todo_list",
                     "mcp__host__todo_add",
                     "mcp__host__todo_update",
@@ -659,6 +661,8 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                 assert assembled.host_mcp is not None
                 assert assembled.host_mcp.list_tool_names() == (
                     "current_datetime",
+                    "web_search",
+                    "web_fetch",
                     "todo_list",
                     "todo_add",
                     "todo_update",
@@ -699,6 +703,8 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                 await _wait_terminal(client)
                 assert set(_tool_names(llm_mock.requests[-1])) == {
                     TOOL_NAME,
+                    "mcp__host__web_search",
+                    "mcp__host__web_fetch",
                     "mcp__host__todo_list",
                     "mcp__host__todo_add",
                     "mcp__host__todo_update",

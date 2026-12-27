@@ -1,0 +1,7 @@
+{
+  "event": "session.status",
+  "params": {
+    "session_id": "sess-1",
+    "status": "busy"
+  }
+}
