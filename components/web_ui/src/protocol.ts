@@ -235,7 +235,14 @@ function asMessage(value: unknown): Message {
   throw new Error("unknown assistant status");
 }
 
-type MessageFailedCode = "BUSY" | "CONFLICT" | "NOT_FOUND" | "UNAVAILABLE" | "UNAUTHORIZED" | "INVALID";
+type MessageFailedCode =
+  | "BUSY"
+  | "CONFLICT"
+  | "NOT_FOUND"
+  | "UNAVAILABLE"
+  | "UNAUTHORIZED"
+  | "INVALID"
+  | "INTERNAL";
 
 function asStop(result: Record<string, unknown>): ReplyStopResult {
   if (typeof result.session_id !== "string") {

@@ -14,6 +14,8 @@ from pathlib import Path
 from queue import Queue
 from typing import Literal, TypeVar, cast
 
+from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
+
 SCHEMA_VERSION = 2
 APPROVAL_TERMINAL_STATUSES = frozenset(
     {"approved", "denied", "cancelled", "timed_out", "unknown", "completed"}
@@ -184,10 +186,12 @@ class ControlStore:
         *,
         crash_after_clear_phase: int | None = None,
         on_clear_phase: ClearPhaseHook | None = None,
+        crash_during_rebind: bool = False,
     ) -> None:
         self._path = path
         self._crash_after_clear_phase = crash_after_clear_phase
         self._on_clear_phase = on_clear_phase
+        self._crash_during_rebind = crash_during_rebind
         self._writer = _WriteExecutor()
         self._write_conn = self._connect()
         self._migrate(self._write_conn)
@@ -220,6 +224,23 @@ class ControlStore:
         operation_id: str | None = None,
     ) -> HistoryClearResult:
         return self._writer.submit(lambda: self._history_clear(session_id, operation_id))
+
+    def history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None = None,
+        *,
+        durable: bool = True,
+    ) -> HistoryClearResult:
+        return self._writer.submit(
+            lambda: self._history_clear_and_rebind(
+                session_id,
+                new_binding,
+                operation_id,
+                durable=durable,
+            )
+        )
 
     def reconcile_operation(self, operation_id: str) -> OperationRecord | None:
         return self._read(lambda conn: self._operation(conn, operation_id))
@@ -487,6 +508,8 @@ class ControlStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             existing = self._operation(conn, operation_id)
+            if existing is None and payload_exceeds_limit(text):
+                raise ControlStoreError("INVALID", "message text exceeds byte limit")
             if existing is not None:
                 if (
                     existing.kind != "message.send"
@@ -741,6 +764,7 @@ class ControlStore:
             resumed.append(session_id)
         self._converge_pending_approvals(None, "unknown")
         self._purge_expired_drafts()
+        self._purge_expired_events()
         return RecoverResult(unknown_run_ids=tuple(unknown_ids), resumed_clears=tuple(resumed))
 
     def _history_clear(
@@ -789,6 +813,70 @@ class ControlStore:
         if phase == 2:
             self._clear_phase_3(session_id, operation_id)
             self._maybe_crash(3)
+        return HistoryClearResult(session_id=session_id, operation_id=operation_id, cleared=True)
+
+    def _history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None,
+        *,
+        durable: bool,
+    ) -> HistoryClearResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_session(conn, session_id)
+            if self._active_run(conn, session_id) is not None:
+                raise ControlStoreBusy()
+            if operation_id is not None:
+                existing = self._operation(conn, operation_id)
+                if existing is not None:
+                    if existing.kind != "history.clear" or existing.session_id != session_id:
+                        raise ControlStoreConflict()
+                    if existing.status == "completed":
+                        conn.execute("COMMIT")
+                        return HistoryClearResult(
+                            session_id=session_id,
+                            operation_id=operation_id,
+                            cleared=True,
+                        )
+            now = _now()
+            conn.execute(
+                "UPDATE messages SET visible = 0 WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO harness_bindings (session_id, binding_id, durable, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    binding_id = excluded.binding_id,
+                    durable = excluded.durable,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, new_binding, 1 if durable else 0, now),
+            )
+            conn.execute("DELETE FROM tombstones WHERE session_id = ?", (session_id,))
+            conn.execute("UPDATE sessions SET clear_phase = 0 WHERE id = ?", (session_id,))
+            if operation_id is not None:
+                conn.execute(
+                    """
+                    INSERT INTO operations (
+                        id, session_id, kind, payload_text, status, created_at
+                    ) VALUES (?, ?, 'history.clear', NULL, 'completed', ?)
+                    ON CONFLICT(id) DO UPDATE SET status = 'completed'
+                    """,
+                    (operation_id, session_id, now),
+                )
+            self._append_event(conn, session_id, None, "history.clear.phase3", {})
+            self._cancel_pending_approvals_locked(conn, session_id, "cancelled")
+            if self._crash_during_rebind:
+                raise RuntimeError("injected crash during history.clear_and_rebind")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
         return HistoryClearResult(session_id=session_id, operation_id=operation_id, cleared=True)
 
     def _clear_phase_1(self, session_id: str, operation_id: str | None) -> None:
@@ -887,6 +975,31 @@ class ControlStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DELETE FROM run_drafts WHERE expires_at < ?", (_now(),))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _purge_expired_events(self) -> None:
+        cutoff = (datetime.now(UTC) - timedelta(days=EVENT_RETENTION_DAYS)).isoformat()
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                DELETE FROM events
+                WHERE created_at < ?
+                  AND NOT (
+                    kind = 'history.clear.phase3'
+                    AND id IN (
+                      SELECT MAX(id) FROM events
+                      WHERE kind = 'history.clear.phase3'
+                      GROUP BY session_id
+                    )
+                  )
+                """,
+                (cutoff,),
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
@@ -1079,6 +1192,30 @@ class ControlStore:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def _cancel_pending_approvals_locked(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        status: str,
+    ) -> None:
+        rows = conn.execute(
+            """
+            SELECT invocation_id FROM approvals
+            WHERE session_id = ? AND status = ?
+            """,
+            (session_id, APPROVAL_PENDING),
+        ).fetchall()
+        now = _now()
+        for row in rows:
+            conn.execute(
+                """
+                UPDATE approvals
+                SET status = ?, updated_at = ?
+                WHERE invocation_id = ? AND status = ?
+                """,
+                (status, now, str(row["invocation_id"]), APPROVAL_PENDING),
+            )
 
     def _converge_pending_approvals(self, session_id: str | None, status: str) -> tuple[str, ...]:
         if status not in APPROVAL_TERMINAL_STATUSES:

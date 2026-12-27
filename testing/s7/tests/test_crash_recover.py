@@ -162,8 +162,9 @@ def test_restart_reaps_stopped_dsh_orphan_and_resumes(tmp_path: Path) -> None:
         loaded = json.loads((data_dir / "children.json").read_text(encoding="utf-8"))
         registry = cast(dict[str, object], loaded)
         children = registry["children"]
-        assert isinstance(children, list) and children
-        first = cast(object, children[0])
+        assert isinstance(children, dict) and children
+        typed_children = cast(dict[str, object], children)
+        first = typed_children.get("dsh")
         assert isinstance(first, dict)
         typed_first = cast(dict[str, object], first)
         pid_value = typed_first["pid"]

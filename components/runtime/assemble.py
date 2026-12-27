@@ -13,6 +13,7 @@ from harness.api import FakeHarness, HarnessPort, HarnessUnavailable
 from host_api.api import HostApi
 from host_mcp.api import HostMcpServer
 from provider_dsh.api import DshHarness, ensure_runtime
+from runtime.children import identity_for_pid, record_child, unregister_child
 from session_manager.api import SessionManager
 
 HarnessName = Literal["dsh", "fake"]
@@ -46,6 +47,7 @@ class RuntimeConfig:
     static_dir: Path | None = None
     test_tools: bool = False
     enable_host_mcp: bool = True
+    children_dir: Path | None = None
 
 
 @dataclass
@@ -63,6 +65,7 @@ class Runtime:
         if self.host_mcp is not None:
             self.host_mcp.start()
         start_harness(self.harness, harness_name=self.config.harness)
+        self._record_harness_child()
         return await self.gateway.start(recover=False)
 
     async def stop(self) -> None:
@@ -70,9 +73,30 @@ class Runtime:
         stop = getattr(self.harness, "stop", None)
         if callable(stop):
             stop()
+        self._unregister_harness_child()
         if self.host_mcp is not None:
             self.host_mcp.stop()
         self.store.close()
+
+    def _record_harness_child(self) -> None:
+        children_dir = self.config.children_dir
+        if children_dir is None:
+            return
+        pid = getattr(self.harness, "pid", None)
+        if not isinstance(pid, int):
+            unregister_child(children_dir)
+            return
+        identity = identity_for_pid(pid)
+        if identity is None:
+            unregister_child(children_dir)
+            return
+        record_child(children_dir, identity, kind="dsh", key="dsh")
+
+    def _unregister_harness_child(self) -> None:
+        children_dir = self.config.children_dir
+        if children_dir is None:
+            return
+        unregister_child(children_dir, "dsh")
 
 
 def assemble(

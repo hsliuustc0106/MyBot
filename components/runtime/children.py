@@ -10,37 +10,62 @@ from pathlib import Path
 from typing import cast
 
 from runtime.procinfo import ProcessIdentity, identities_match, read_identity
+from runtime.trust import require_trusted_file
 
 REGISTRY_NAME = "children.json"
 DEFAULT_GRACE_S = 2.0
+DEFAULT_CHILD_KEY = "dsh"
 
 
 def registry_path(data_dir: Path) -> Path:
     return data_dir / REGISTRY_NAME
 
 
-def record_child(data_dir: Path, identity: ProcessIdentity, *, kind: str = "dsh") -> None:
-    payload: dict[str, object] = {
-        "children": [
-            {
-                "kind": kind,
-                "pid": identity.pid,
-                "start_time": identity.start_time,
-                "cmdline": identity.cmdline,
-            }
-        ]
+def record_child(
+    data_dir: Path,
+    identity: ProcessIdentity,
+    *,
+    kind: str = "dsh",
+    key: str | None = None,
+) -> None:
+    child_key = kind if key is None else key
+    path = registry_path(data_dir)
+    require_trusted_file(path)
+    children = _load_child_map(path)
+    children[child_key] = {
+        "kind": kind,
+        "pid": identity.pid,
+        "start_time": identity.start_time,
+        "cmdline": identity.cmdline,
     }
-    _write_registry(registry_path(data_dir), payload)
+    _write_registry(path, {"children": children})
+
+
+def unregister_child(data_dir: Path, key: str = DEFAULT_CHILD_KEY) -> None:
+    path = registry_path(data_dir)
+    if not path.exists() and not path.is_symlink():
+        return
+    require_trusted_file(path)
+    children = _load_child_map(path)
+    children.pop(key, None)
+    if not children:
+        path.unlink()
+        return
+    _write_registry(path, {"children": children})
 
 
 def clear_registry(data_dir: Path) -> None:
     path = registry_path(data_dir)
-    if path.exists():
+    if path.exists() or path.is_symlink():
+        require_trusted_file(path)
         path.unlink()
 
 
 def load_recorded(data_dir: Path) -> tuple[ProcessIdentity, ...]:
     path = registry_path(data_dir)
+    if not path.exists() and not path.is_symlink():
+        return ()
+    require_trusted_file(path)
     if not path.is_file():
         return ()
     try:
@@ -51,11 +76,17 @@ def load_recorded(data_dir: Path) -> tuple[ProcessIdentity, ...]:
         return ()
     typed = cast(dict[str, object], loaded)
     raw_children = typed.get("children")
+    recorded: list[ProcessIdentity] = []
+    if isinstance(raw_children, dict):
+        items = cast(dict[object, object], raw_children)
+        for item in items.values():
+            identity = _parse_identity(item)
+            if identity is not None:
+                recorded.append(identity)
+        return tuple(recorded)
     if not isinstance(raw_children, list):
         return ()
-    recorded: list[ProcessIdentity] = []
-    items = cast(list[object], raw_children)
-    for item in items:
+    for item in cast(list[object], raw_children):
         identity = _parse_identity(item)
         if identity is not None:
             recorded.append(identity)
@@ -122,6 +153,35 @@ def _parse_identity(item: object) -> ProcessIdentity | None:
     if not isinstance(cmdline, str) or cmdline == "":
         return None
     return ProcessIdentity(pid=pid, start_time=start_time, cmdline=cmdline)
+
+
+def _load_child_map(path: Path) -> dict[str, dict[str, object]]:
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    typed = cast(dict[str, object], loaded)
+    raw_children = typed.get("children")
+    mapped: dict[str, dict[str, object]] = {}
+    if isinstance(raw_children, dict):
+        items = cast(dict[object, object], raw_children)
+        for key, item in items.items():
+            if isinstance(key, str) and isinstance(item, dict):
+                mapped[key] = cast(dict[str, object], item)
+        return mapped
+    if isinstance(raw_children, list):
+        for index, item in enumerate(cast(list[object], raw_children)):
+            if not isinstance(item, dict):
+                continue
+            typed_item = cast(dict[str, object], item)
+            kind = typed_item.get("kind")
+            child_key = kind if isinstance(kind, str) and kind else f"child-{index}"
+            mapped[child_key] = typed_item
+    return mapped
 
 
 def _write_registry(path: Path, payload: dict[str, object]) -> None:

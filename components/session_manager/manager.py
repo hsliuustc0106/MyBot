@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -25,8 +26,11 @@ from control_store.api import (
 )
 from harness.api import (
     HarnessError,
+    HarnessInvalid,
     HarnessNotFound,
     HarnessPort,
+    HarnessSessionOwned,
+    HarnessUnavailable,
     TurnCancelled,
     TurnChunk,
     TurnCompleted,
@@ -44,7 +48,19 @@ from host_mcp.api import (
 DEFAULT_SESSION_ID = "sess-1"
 CANCEL_NOTICE = "上一轮已被用户取消，其部分输出未向用户展示"
 RECOVERY_NOTICE = "上一轮运行结果未知，上下文可能不完整"
+UNSTARTED_FAILURE_PREFIX = "unstarted:"
+INTERNAL_ERROR_MESSAGE = "internal error"
+LOGGER = logging.getLogger("session_manager")
 EventListener = Callable[["SessionEvent"], None]
+
+
+def client_error_message(message: str | None, fallback: str = "harness failed") -> str:
+    if message is None or message == "":
+        return fallback
+    if message.startswith(UNSTARTED_FAILURE_PREFIX):
+        stripped = message[len(UNSTARTED_FAILURE_PREFIX) :]
+        return stripped if stripped else fallback
+    return message
 
 
 @dataclass(frozen=True)
@@ -153,8 +169,13 @@ class SessionManager:
     def send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
         accepted = self._store.accept_send(session_id, operation_id, text)
         if accepted.replayed:
+            self._raise_if_failed_replay(accepted)
             return accepted
-        self._ensure_harness_session(session_id)
+        try:
+            self._ensure_harness_session(session_id)
+        except BaseException as exc:
+            self._fail_unstarted_run(accepted.run_id, exc)
+            raise
         turn = _ActiveTurn(
             session_id=session_id,
             run_id=accepted.run_id,
@@ -250,16 +271,66 @@ class SessionManager:
                         operation_id=operation_id,
                         cleared=True,
                     )
-        with contextlib.suppress(HarnessNotFound):
-            self._harness.close_session(session_id)
-        with contextlib.suppress(HarnessNotFound):
-            self._harness.delete_session(session_id)
-        result = self._store.history_clear(session_id, operation_id)
+        old_row = self._store.get_harness_binding(session_id)
+        old_binding = None if old_row is None else old_row.binding_id
+        binding_id = self._harness.open_session(session_id)
+        try:
+            result = self._store.history_clear_and_rebind(
+                session_id,
+                binding_id,
+                operation_id,
+                durable=self._harness.binding_is_durable(session_id),
+            )
+        except BaseException:
+            self._discard_uncommitted_binding(session_id, binding_id, old_binding)
+            raise
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
-            self._opened_sessions.discard(session_id)
-        self._ensure_harness_session(session_id)
+            self._opened_sessions.add(session_id)
+        if old_binding is not None and old_binding != binding_id:
+            try:
+                self._harness.close_binding(old_binding)
+            except HarnessError:
+                LOGGER.exception("failed to close previous harness binding")
+            try:
+                self._harness.delete_binding(old_binding)
+            except HarnessError:
+                LOGGER.exception("failed to delete previous harness binding")
         return result
+
+    def _discard_uncommitted_binding(
+        self,
+        session_id: str,
+        new_binding: str,
+        old_binding: str | None,
+    ) -> None:
+        try:
+            self._harness.close_binding(new_binding)
+        except HarnessNotFound:
+            LOGGER.exception("uncommitted harness binding already missing on close")
+        except HarnessError:
+            LOGGER.exception("failed to close uncommitted harness binding")
+        try:
+            self._harness.delete_binding(new_binding)
+        except HarnessNotFound:
+            LOGGER.exception("uncommitted harness binding already missing on delete")
+        except HarnessError:
+            LOGGER.exception("failed to delete uncommitted harness binding")
+        if old_binding is None:
+            return
+        try:
+            self._harness.resume_session(session_id, old_binding)
+        except HarnessInvalid:
+            self._adopt_store_binding(session_id, old_binding)
+        except HarnessError:
+            LOGGER.exception("failed to restore previous harness binding")
+            self._adopt_store_binding(session_id, old_binding)
+
+    def _adopt_store_binding(self, session_id: str, binding_id: str) -> None:
+        try:
+            self._harness.adopt_binding(session_id, binding_id)
+        except HarnessError:
+            LOGGER.exception("failed to adopt store harness binding")
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
         rows = self._store.list_pending_approvals(session_id)
@@ -325,8 +396,14 @@ class SessionManager:
                 prompt = f"Host 已执行工具调用 {prompt_id}。结果：{text}"
             continuation_id = f"cont-{operation_id}"
             accepted = self._store.accept_continuation(session_id, continuation_id, prompt)
+            if accepted.replayed:
+                self._raise_if_failed_replay(accepted)
             if not accepted.replayed:
-                self._ensure_harness_session(session_id)
+                try:
+                    self._ensure_harness_session(session_id)
+                except BaseException as exc:
+                    self._fail_unstarted_run(accepted.run_id, exc)
+                    raise
                 turn = _ActiveTurn(
                     session_id=session_id,
                     run_id=accepted.run_id,
@@ -421,7 +498,7 @@ class SessionManager:
         if binding is not None and binding.binding_id:
             try:
                 self._harness.resume_session(session_id, binding.binding_id)
-            except HarnessError:
+            except HarnessNotFound:
                 binding_id = self._harness.open_session(session_id)
                 self._store.save_harness_binding(
                     session_id,
@@ -441,6 +518,45 @@ class SessionManager:
             )
         with self._lock:
             self._opened_sessions.add(session_id)
+
+    def _fail_unstarted_run(self, run_id: str, exc: BaseException) -> None:
+        if isinstance(exc, HarnessError):
+            code = "CONFLICT" if exc.code == "SESSION_ALREADY_OWNED" else "UNAVAILABLE"
+            detail = exc.message
+        else:
+            code = "INTERNAL"
+            detail = INTERNAL_ERROR_MESSAGE
+            LOGGER.error("unstarted run failed", exc_info=exc)
+        self._store.commit_terminal(
+            run_id,
+            TerminalOutcome(
+                status="failed",
+                error_code=code,
+                error_message=f"{UNSTARTED_FAILURE_PREFIX}{detail}",
+            ),
+        )
+
+    def _raise_if_failed_replay(self, accepted: AcceptSendResult) -> None:
+        run = self._store.get_run(accepted.run_id)
+        if run.status != "failed":
+            return
+        operation = self._store.reconcile_operation(accepted.operation_id)
+        if operation is None or operation.assistant_message_id is None:
+            return
+        target_id = operation.assistant_message_id
+        for item in self._store.list_visible_messages(accepted.session_id):
+            if item.id != target_id:
+                continue
+            marker = item.error_message or ""
+            if not marker.startswith(UNSTARTED_FAILURE_PREFIX):
+                return
+            detail = client_error_message(marker, "harness unavailable")
+            if item.error_code == "CONFLICT":
+                raise HarnessSessionOwned(detail)
+            if item.error_code == "INTERNAL":
+                raise RuntimeError(detail)
+            raise HarnessUnavailable(detail)
+        return
 
     def _prompt_text(self, session_id: str, text: str) -> str:
         last = self._store.last_terminal_run(session_id)
@@ -593,7 +709,7 @@ class SessionManager:
                     if record.error_code:
                         error_code = record.error_code
                     if record.error_message:
-                        error_message = record.error_message
+                        error_message = client_error_message(record.error_message)
                     break
             return {
                 "id": message_id,

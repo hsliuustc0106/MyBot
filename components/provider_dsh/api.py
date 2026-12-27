@@ -11,6 +11,7 @@ from pathlib import Path
 from harness.api import (
     HarnessInvalid,
     HarnessNotFound,
+    HarnessSessionOwned,
     HarnessUnavailable,
     TurnCancelled,
     TurnChunk,
@@ -56,6 +57,8 @@ class DshHarness:
         self._bindings: dict[str, str] = {}
         self._cwds: dict[str, Path] = {}
         self._closed: set[str] = set()
+        self._closed_bindings: set[str] = set()
+        self._live_bindings: set[str] = set()
         self._durable: dict[str, bool] = {}
         self._active_run: str | None = None
         self._active_session: str | None = None
@@ -120,29 +123,58 @@ class DshHarness:
         client = self._require_client()
         binding_id = client.new_session(self.workspace, self._mcp_servers(session_id))
         self._bindings[session_id] = binding_id
+        self._live_bindings.add(binding_id)
         self._cwds[session_id] = self.workspace
         self._closed.discard(session_id)
         self._durable[session_id] = True
         return binding_id
 
     def resume_session(self, session_id: str, binding_id: str) -> None:
-        client = self._require_client()
+        current = self._bindings.get(session_id)
+        if (
+            binding_id not in self._live_bindings
+            and find_session_dir(self.dsh_home, binding_id) is None
+        ):
+            raise HarnessNotFound()
+        if current is not None and current != binding_id:
+            raise HarnessInvalid("binding mismatch")
+        self.adopt_binding(session_id, binding_id)
+
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
+        if (
+            binding_id not in self._live_bindings
+            and find_session_dir(self.dsh_home, binding_id) is None
+        ):
+            raise HarnessNotFound()
         cwd = self._cwds.get(session_id, self.workspace)
-        client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
+        if binding_id not in self._live_bindings:
+            client = self._require_client()
+            client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
+            self._live_bindings.add(binding_id)
         self._bindings[session_id] = binding_id
         self._cwds[session_id] = cwd
         self._closed.discard(session_id)
+        self._closed_bindings.discard(binding_id)
         self._durable[session_id] = True
 
     def close_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
+        self.close_binding(binding_id)
+
+    def close_binding(self, binding_id: str) -> None:
         client = self._require_client()
         client.close_session(binding_id)
-        self._closed.add(session_id)
-        if self._on_session_end is not None:
-            self._on_session_end(session_id)
+        self._closed_bindings.add(binding_id)
+        self._live_bindings.discard(binding_id)
+        for session_id, current in self._bindings.items():
+            if current != binding_id:
+                continue
+            self._closed.add(session_id)
+            if self._on_session_end is not None:
+                self._on_session_end(session_id)
+            break
 
     def list_bindings(self) -> list[str]:
         return self._require_client().list_sessions()
@@ -151,13 +183,33 @@ class DshHarness:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
-        if session_id not in self._closed:
+        self.delete_binding(binding_id)
+
+    def delete_binding(self, binding_id: str) -> None:
+        current_ids = [
+            session_id for session_id, current in self._bindings.items() if current == binding_id
+        ]
+        if current_ids and binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
-        delete_closed_session(self.dsh_home, binding_id)
-        self._bindings.pop(session_id, None)
-        self._durable.pop(session_id, None)
-        if self._on_session_end is not None:
-            self._on_session_end(session_id)
+        try:
+            delete_closed_session(self.dsh_home, binding_id)
+        except HarnessSessionOwned:
+            if current_ids:
+                raise
+            self._require_client().close_session(binding_id)
+            self._closed_bindings.add(binding_id)
+            delete_closed_session(self.dsh_home, binding_id)
+        self._closed_bindings.discard(binding_id)
+        self._live_bindings.discard(binding_id)
+        for session_id, current in list(self._bindings.items()):
+            if current != binding_id:
+                continue
+            self._bindings.pop(session_id, None)
+            self._durable.pop(session_id, None)
+            self._closed.discard(session_id)
+            if self._on_session_end is not None:
+                self._on_session_end(session_id)
+            break
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         binding_id = self._bindings.get(session_id)

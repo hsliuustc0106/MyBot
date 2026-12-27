@@ -14,7 +14,7 @@ export type MessageId = NonEmptyString;
 
 export type FeatureName = NonEmptyString;
 
-export type ErrorCode = "BUSY" | "CONFLICT" | "NOT_FOUND" | "UNAVAILABLE" | "UNAUTHORIZED" | "INVALID";
+export type ErrorCode = "BUSY" | "CONFLICT" | "NOT_FOUND" | "UNAVAILABLE" | "UNAUTHORIZED" | "INVALID" | "INTERNAL";
 
 export interface ErrorObject {
   code: ErrorCode;

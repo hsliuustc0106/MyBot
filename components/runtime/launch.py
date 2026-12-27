@@ -17,11 +17,10 @@ from gateway_local.api import LOOPBACK_HOST
 from runtime.assemble import FakeScript, HarnessName, Runtime, RuntimeConfig, assemble
 from runtime.children import (
     clear_registry,
-    identity_for_pid,
     reap_recorded_children,
-    record_child,
 )
 from runtime.instance_lock import InstanceLock
+from runtime.trust import require_trusted_dir, require_trusted_file
 
 LOGGER = logging.getLogger("mybot")
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic"
@@ -61,9 +60,10 @@ def default_data_dir() -> Path:
 
 
 def resolve_data_dir(explicit: Path | None) -> Path:
-    if explicit is not None:
-        return explicit.expanduser().resolve()
-    return default_data_dir().expanduser().resolve()
+    raw = explicit.expanduser() if explicit is not None else default_data_dir().expanduser()
+    if raw.exists() or raw.is_symlink():
+        require_trusted_dir(raw)
+    return raw.resolve()
 
 
 def browser_disabled(flag: bool) -> bool:
@@ -95,7 +95,6 @@ async def start_local(options: LaunchOptions) -> LaunchedServer:
         config = _runtime_config(options, data_dir, token)
         runtime = assemble(config)
         await runtime.start()
-        _record_harness_child(data_dir, runtime)
         http_url = runtime.gateway.http_url
         launch_url = f"{http_url}/?token={token}"
         LOGGER.info("listening on %s:%s", LOOPBACK_HOST, _port_of(http_url))
@@ -143,12 +142,19 @@ async def serve_until_stopped(options: LaunchOptions) -> None:
 
 
 def _prepare_data_dir(data_dir: Path) -> None:
+    if data_dir.exists() or data_dir.is_symlink():
+        require_trusted_dir(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    require_trusted_dir(data_dir)
     os.chmod(data_dir, 0o700)
     dsh_home = data_dir / "dsh-home"
+    if dsh_home.exists() or dsh_home.is_symlink():
+        require_trusted_dir(dsh_home)
     dsh_home.mkdir(parents=True, exist_ok=True)
+    require_trusted_dir(dsh_home)
     os.chmod(dsh_home, 0o700)
     (data_dir / "workspace").mkdir(parents=True, exist_ok=True)
+    require_trusted_file(data_dir / "children.json")
 
 
 def _configure_logging(data_dir: Path) -> None:
@@ -182,6 +188,7 @@ def _runtime_config(options: LaunchOptions, data_dir: Path, token: str) -> Runti
         llm_base_url=llm_base_url,
         api_key=api_key or "dummy-dsh-key",
         static_dir=_static_dir(),
+        children_dir=data_dir,
     )
 
 
@@ -224,18 +231,6 @@ def _build_web_ui() -> None:
     if not (ui_dir / "node_modules").is_dir():
         subprocess.run([npm, "ci"], cwd=ui_dir, check=False)
     subprocess.run([npm, "run", "build"], cwd=ui_dir, check=False)
-
-
-def _record_harness_child(data_dir: Path, runtime: Runtime) -> None:
-    pid = getattr(runtime.harness, "pid", None)
-    if not isinstance(pid, int):
-        clear_registry(data_dir)
-        return
-    identity = identity_for_pid(pid)
-    if identity is None:
-        clear_registry(data_dir)
-        return
-    record_child(data_dir, identity)
 
 
 def _port_of(http_url: str) -> str:

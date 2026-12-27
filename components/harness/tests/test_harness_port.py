@@ -26,11 +26,20 @@ class _StubHarness:
     def resume_session(self, session_id: str, binding_id: str) -> None:
         del session_id, binding_id
 
+    def adopt_binding(self, session_id: str, binding_id: str) -> None:
+        del session_id, binding_id
+
     def close_session(self, session_id: str) -> None:
         del session_id
 
     def delete_session(self, session_id: str) -> None:
         del session_id
+
+    def close_binding(self, binding_id: str) -> None:
+        del binding_id
+
+    def delete_binding(self, binding_id: str) -> None:
+        del binding_id
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         del session_id, text

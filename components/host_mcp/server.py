@@ -12,7 +12,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from urllib.parse import urlparse
 
-from control_store.api import ControlStore, ControlStoreConflict, ControlStoreError
+from control_store.api import (
+    ControlStore,
+    ControlStoreConflict,
+    ControlStoreError,
+    truncate_payload,
+)
 from host_api.api import HostApi
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -239,10 +244,12 @@ class HostMcpServer:
             else:
                 arguments = json.loads(row.arguments)
                 typed_args = _as_object_dict(arguments)
-                result_text = self._api.execute(
-                    row.tool,
-                    typed_args,
-                    test_tools=self._test_tools,
+                result_text = truncate_payload(
+                    self._api.execute(
+                        row.tool,
+                        typed_args,
+                        test_tools=self._test_tools,
+                    )
                 )
                 terminal = "completed"
             result: dict[str, object] = {
@@ -443,13 +450,14 @@ class HostMcpServer:
                 mcp_session_id,
             )
         item.status = "completed"
-        item.result_text = text
+        capped = truncate_payload(text)
+        item.result_text = capped
         return (
             200,
             {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": {"content": [{"type": "text", "text": text}]},
+                "result": {"content": [{"type": "text", "text": capped}]},
             },
             mcp_session_id,
         )

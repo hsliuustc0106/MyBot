@@ -12,12 +12,25 @@ from harness.api import HarnessInvalid, HarnessNotFound, HarnessSessionOwned
 
 
 def prepare_dsh_home(path: Path) -> Path:
+    if path.exists() or path.is_symlink():
+        _require_trusted_home(path)
     path.mkdir(parents=True, exist_ok=True)
+    _require_trusted_home(path)
     os.chmod(path, stat.S_IRWXU)
     mode = path.stat().st_mode & 0o777
     if mode != 0o700:
         raise HarnessInvalid("dsh home permissions must be 0700")
     return path
+
+
+def _require_trusted_home(path: Path) -> None:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise HarnessInvalid("dsh home must not be a symlink")
+    if not stat.S_ISDIR(info.st_mode):
+        raise HarnessInvalid("dsh home must be a directory")
+    if info.st_uid != os.getuid():
+        raise HarnessInvalid("dsh home owner must be the current user")
 
 
 def encode_segment(raw: str) -> str:

@@ -69,7 +69,8 @@ def test_seven_methods_round_trip() -> None:
     async def body(client: ChatC1Client, server: FakeChatServer) -> None:
         opened = await client.open_session("local-dev-token")
         assert opened["session_id"] == "sess-1"
-        assert server.origin == "http://127.0.0.1"
+        assert server.origin is not None
+        assert server.origin.startswith("http://127.0.0.1:")
         assert server.received[0]["params"] == {
             "protocol": "CHAT-C1/v0",
             "token": "local-dev-token",

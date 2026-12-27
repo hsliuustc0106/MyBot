@@ -128,7 +128,8 @@
         "NOT_FOUND",
         "UNAVAILABLE",
         "UNAUTHORIZED",
-        "INVALID"
+        "INVALID",
+        "INTERNAL"
       ]
     },
     "ErrorObject": {

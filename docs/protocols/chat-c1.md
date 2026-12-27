@@ -8,7 +8,7 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 **R2.** 浏览器不能给 WebSocket 握手加自定义 `Authorization` 头。客户端在第一条请求 `session.open` 的 `params.token` 里提交握手令牌。服务端同时校验 HTTP `Origin`。未通过时返回 `UNAUTHORIZED`。
 
-**R3.** `message.send` 必须带 `operation_id`。同一 `operation_id` 且同一 payload 的重发返回第一次的结果。同一 `operation_id` 但 payload 不同时返回 `CONFLICT`。阶段一同一会话同时只允许一个进行中的回复，忙时返回 `BUSY`。
+**R3.** `message.send` 必须带 `operation_id`。同一 `operation_id` 且同一 payload 的重发返回第一次的结果。同一 `operation_id` 但 payload 不同时返回 `CONFLICT`。阶段一同一会话同时只允许一个进行中的回复，忙时返回 `BUSY`。`text` 的 UTF-8 字节数不得超过 32768，超限返回 `INVALID`。
 
 **R4.** 流式草稿通过 `message.delta` 发送。`delta` 是增量文本。`seq` 是从 1 开始、对同一 `run_id` 严格递增的整数。草稿不进入 `message.list`。
 
@@ -35,11 +35,20 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 | 代码 | 含义 |
 | --- | --- |
 | `BUSY` | 会话已有进行中的回复 |
-| `CONFLICT` | 同一 `operation_id` 对应了不同 payload |
+| `CONFLICT` | 同一 `operation_id` 对应了不同 payload，或 harness 会话已被占用 |
 | `NOT_FOUND` | 会话、操作或消息不存在 |
 | `UNAVAILABLE` | 服务端或 harness 暂时不可用 |
 | `UNAUTHORIZED` | 令牌或 `Origin` 校验失败 |
 | `INVALID` | 请求不符合本契约 |
+| `INTERNAL` | 服务端遇到未分类的内部错误 |
+
+`session.open` 在令牌或 `Origin` 失败时返回 `UNAUTHORIZED`。协议版本无法识别时返回 `INVALID`。打开或恢复 harness 会话失败时，占用映射为 `CONFLICT`，其余 harness 错误映射为 `UNAVAILABLE`。未分类异常返回 `INTERNAL`，并且不关闭 WebSocket。
+
+`message.send` 在会话忙碌时返回 `BUSY`。同一 `operation_id` 但 payload 不同时返回 `CONFLICT`。`text` 超限返回 `INVALID`。发送前 ensure 失败时，占用返回 `CONFLICT`，harness 不可用返回 `UNAVAILABLE`，未分类异常返回 `INTERNAL`。ensure 失败会把对应 Run 标为 `failed`，会话不再保持忙碌。
+
+同一 `operation_id` 的重放只看该操作自己的第一次结果。若第一次结果是 ensure 失败的错误帧，重放返回同一错误。若第一次结果是 `accepted`，即使该 Run 随后在异步执行中失败，重放仍返回第一次的 `accepted` 结果。之后另一个操作失败，不得改变先前已成功或已接受操作的重放结果。
+
+`history.clear` 在会话忙碌时返回 `BUSY`。打开新 harness 会话失败时返回 `UNAVAILABLE` 或 `INTERNAL`，并保留原可见历史与原 binding。只有新会话打开且 store 切换成功后，才关闭并删除旧 harness 会话。`history.clear` 提交成功后，关闭或删除旧 binding 的失败只记日志，不向调用方传播。
 
 ## `message.list` 可见性
 

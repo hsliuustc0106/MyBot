@@ -200,7 +200,11 @@ def _python_type(schema: dict[str, object], defs: dict[str, dict[str, object]]) 
     enum = schema.get("enum")
     if isinstance(enum, list):
         rendered = ", ".join(json.dumps(item) for item in cast(list[object], enum))
-        return f"Literal[{rendered}]"
+        literal = f"Literal[{rendered}]"
+        if len(literal) <= 88:
+            return literal
+        inner = ",\n    ".join(json.dumps(item) for item in cast(list[object], enum))
+        return f"Literal[\n    {inner},\n]"
     one_of = schema.get("oneOf")
     if isinstance(one_of, list):
         parts = [_python_type(_as_schema(item), defs) for item in cast(list[object], one_of)]
