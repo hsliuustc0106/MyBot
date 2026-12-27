@@ -11,6 +11,7 @@ from pathlib import Path
 from harness.api import (
     HarnessInvalid,
     HarnessNotFound,
+    HarnessSessionOwned,
     HarnessUnavailable,
     TurnCancelled,
     TurnChunk,
@@ -172,7 +173,14 @@ class DshHarness:
         ]
         if current_ids and binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
-        delete_closed_session(self.dsh_home, binding_id)
+        try:
+            delete_closed_session(self.dsh_home, binding_id)
+        except HarnessSessionOwned:
+            if current_ids:
+                raise
+            self._require_client().close_session(binding_id)
+            self._closed_bindings.add(binding_id)
+            delete_closed_session(self.dsh_home, binding_id)
         self._closed_bindings.discard(binding_id)
         for session_id, current in list(self._bindings.items()):
             if current != binding_id:

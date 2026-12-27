@@ -301,17 +301,24 @@ class SessionManager:
     ) -> None:
         try:
             self._harness.close_binding(new_binding)
+        except HarnessNotFound:
+            LOGGER.exception("uncommitted harness binding already missing on close")
         except HarnessError:
             LOGGER.exception("failed to close uncommitted harness binding")
+        discarded = False
         try:
             self._harness.delete_binding(new_binding)
+            discarded = True
+        except HarnessNotFound:
+            discarded = True
         except HarnessError:
             LOGGER.exception("failed to delete uncommitted harness binding")
-        if old_binding is not None:
-            try:
-                self._harness.resume_session(session_id, old_binding)
-            except HarnessError:
-                LOGGER.exception("failed to restore previous harness binding")
+        if old_binding is None or not discarded:
+            return
+        try:
+            self._harness.resume_session(session_id, old_binding)
+        except HarnessError:
+            LOGGER.exception("failed to restore previous harness binding")
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
         rows = self._store.list_pending_approvals(session_id)
