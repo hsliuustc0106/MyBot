@@ -90,6 +90,60 @@ def test_session_create_rename_delete_replay_and_conflict() -> None:
     asyncio.run(body())
 
 
+def test_failed_method_does_not_switch_focus() -> None:
+    async def body() -> None:
+        async with reference_pair(features=["session.multi"]) as (server, focused):
+            created = await focused.create_session("op-fail-focus", title="另一会话")
+            other_id = created["session_id"]
+            assert isinstance(other_id, str)
+            await focused.request("message.list", {"session_id": "sess-1"})
+            try:
+                await focused.request("message.send", {"session_id": other_id})
+            except RpcError as exc:
+                assert exc.code == "INVALID"
+            else:
+                raise AssertionError("缺 text 的 message.send 应当失败")
+            other = ChatC1Client(server.url, timeout=2.0)
+            try:
+                await other.connect()
+                await other.open_session(TOKEN, features=["session.multi"], session_id=other_id)
+                server.pause_streams()
+                await other.send_message("hello", "op-fail-focus-run", session_id=other_id)
+                saw_status = False
+                deadline = asyncio.get_running_loop().time() + 2.0
+                while asyncio.get_running_loop().time() < deadline:
+                    event = await focused.next_event(timeout=1.0)
+                    name = event.get("event")
+                    params = event.get("params")
+                    assert isinstance(params, dict)
+                    typed_params = cast(JsonObject, params)
+                    if name != "session.status":
+                        raise AssertionError(f"失败方法后焦点泄漏 {name}")
+                    if typed_params.get("session_id") == other_id:
+                        saw_status = True
+                        if typed_params.get("status") == "running":
+                            break
+                assert saw_status
+                server.resume_streams()
+                other_terminal = None
+                while other_terminal is None:
+                    event = await other.next_event(timeout=2.0)
+                    if event.get("event") == "reply.terminal":
+                        other_terminal = event
+                leaked = None
+                try:
+                    leaked = await focused.next_event(timeout=0.3)
+                except RequestTimeoutError:
+                    leaked = None
+                if leaked is not None:
+                    assert leaked.get("event") == "session.status"
+            finally:
+                server.resume_streams()
+                await other.close()
+
+    asyncio.run(body())
+
+
 def test_session_multi_cross_session_gets_status_only() -> None:
     async def body() -> None:
         async with reference_pair(features=["session.multi"]) as (server, focused):

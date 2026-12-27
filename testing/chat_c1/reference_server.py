@@ -212,8 +212,8 @@ class ReferenceChatServer:
                 "tool": tool,
                 "status": status,
                 "elapsed_ms": elapsed_ms,
-                "arguments": arguments,
-                "result_summary": result_summary,
+                "arguments": self._cap_tool_arguments(arguments),
+                "result_summary": result_summary[:512],
             },
             required_feature="tool.progress",
         )
@@ -367,8 +367,7 @@ class ReferenceChatServer:
         if session is None:
             await self._error(websocket, request_id, "NOT_FOUND", "unknown session")
             return
-        if "session.multi" in connection.features:
-            connection.session_id = session.session_id
+        succeeded = False
         if method == "message.list":
             await send_json(
                 websocket,
@@ -380,14 +379,12 @@ class ReferenceChatServer:
                     },
                 },
             )
-            return
-        if method == "message.send":
-            await self._send(websocket, request_id, params, session, connection)
-            return
-        if method == "reply.stop":
-            await self._stop(websocket, request_id, session)
-            return
-        if method == "operation.get":
+            succeeded = True
+        elif method == "message.send":
+            succeeded = await self._send(websocket, request_id, params, session, connection)
+        elif method == "reply.stop":
+            succeeded = await self._stop(websocket, request_id, session)
+        elif method == "operation.get":
             operation_id = params.get("operation_id")
             if not isinstance(operation_id, str) or operation_id not in session.operations:
                 await self._error(websocket, request_id, "NOT_FOUND", "unknown operation")
@@ -399,8 +396,8 @@ class ReferenceChatServer:
                     "result": self._public_operation(session.operations[operation_id]),
                 },
             )
-            return
-        if method == "state.sync":
+            succeeded = True
+        elif method == "state.sync":
             await send_json(
                 websocket,
                 {
@@ -413,8 +410,8 @@ class ReferenceChatServer:
                     },
                 },
             )
-            return
-        if method == "history.clear":
+            succeeded = True
+        elif method == "history.clear":
             if session.state == "running":
                 await self._error(websocket, request_id, "BUSY", "session is busy")
                 return
@@ -423,8 +420,8 @@ class ReferenceChatServer:
                 websocket,
                 {"id": request_id, "result": {"session_id": session.session_id}},
             )
-            return
-        if method == "queue.list":
+            succeeded = True
+        elif method == "queue.list":
             await send_json(
                 websocket,
                 {
@@ -435,17 +432,18 @@ class ReferenceChatServer:
                     },
                 },
             )
+            succeeded = True
+        elif method == "queue.edit":
+            succeeded = await self._queue_edit(websocket, request_id, params, session)
+        elif method == "queue.cancel":
+            succeeded = await self._queue_cancel(websocket, request_id, params, session)
+        elif method == "note.undo":
+            succeeded = await self._note_undo(websocket, request_id, params, session)
+        else:
+            await self._error(websocket, request_id, "INVALID", "unknown method")
             return
-        if method == "queue.edit":
-            await self._queue_edit(websocket, request_id, params, session)
-            return
-        if method == "queue.cancel":
-            await self._queue_cancel(websocket, request_id, params, session)
-            return
-        if method == "note.undo":
-            await self._note_undo(websocket, request_id, params, session)
-            return
-        await self._error(websocket, request_id, "INVALID", "unknown method")
+        if succeeded:
+            self._focus(connection, session.session_id)
 
     def _resolve_session(self, connection: _Connection, params: JsonObject) -> _Session | None:
         requested = params.get("session_id")
@@ -530,6 +528,8 @@ class ReferenceChatServer:
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
+            if "error" not in replay:
+                self._focus(self._connections[websocket], session_id)
             return
         session = self._sessions.get(session_id)
         if session is None:
@@ -543,6 +543,7 @@ class ReferenceChatServer:
         }
         self._store_replay(operation_id, params, result)
         await send_json(websocket, {"id": request_id, "result": result})
+        self._focus(self._connections[websocket], session_id)
         await self._emit_status(session, "renamed")
 
     async def _session_delete(
@@ -559,6 +560,8 @@ class ReferenceChatServer:
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
+            if "error" not in replay:
+                self._focus(self._connections[websocket], session_id)
             return
         session = self._sessions.get(session_id)
         if session is None:
@@ -571,6 +574,7 @@ class ReferenceChatServer:
         result: JsonObject = {"session_id": session_id}
         self._store_replay(operation_id, params, result)
         await send_json(websocket, {"id": request_id, "result": result})
+        self._focus(self._connections[websocket], session_id)
         await self._broadcast(
             "session.status",
             {"session_id": session_id, "status": "deleted"},
@@ -584,46 +588,47 @@ class ReferenceChatServer:
         params: JsonObject,
         session: _Session,
         connection: _Connection,
-    ) -> None:
+    ) -> bool:
         operation_id = params.get("operation_id")
         text = params.get("text")
         mode = params.get("mode")
         if not isinstance(operation_id, str) or not isinstance(text, str):
             await self._error(websocket, request_id, "INVALID", "bad send params")
-            return
+            return False
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             await self._error(websocket, request_id, "INVALID", "text exceeds 32768 bytes")
-            return
+            return False
         if mode is not None:
             if "turn.queue" not in connection.features:
                 await self._error(websocket, request_id, "INVALID", "unknown method")
-                return
+                return False
             if mode not in {"queue", "interrupt"}:
                 await self._error(websocket, request_id, "INVALID", "bad mode")
-                return
+                return False
         existing = session.operations.get(operation_id)
         if existing is not None:
             previous = existing.get("text")
             previous_mode = existing.get("mode")
             if previous != text or previous_mode != mode:
                 await self._error(websocket, request_id, "CONFLICT", "operation payload mismatch")
-                return
+                return False
             result = existing.get("send_result")
             if isinstance(result, dict):
                 await send_json(websocket, {"id": request_id, "result": result})
-                return
+                return True
         if session.state == "running":
             if mode == "queue":
                 await self._enqueue(websocket, request_id, session, operation_id, text, mode)
-                return
+                return True
             if mode == "interrupt":
                 await self._cancel_running(session, emit=True)
             else:
                 await self._error(websocket, request_id, "BUSY", "session is busy")
-                return
+                return False
         result = self._prepare_run(session, operation_id, text, mode)
         await send_json(websocket, {"id": request_id, "result": result})
         await self._launch_run(session, operation_id, text)
+        return True
 
     async def _enqueue(
         self,
@@ -779,7 +784,7 @@ class ReferenceChatServer:
         websocket: ServerConnection,
         request_id: str,
         session: _Session,
-    ) -> None:
+    ) -> bool:
         if session.active_run is None:
             await send_json(
                 websocket,
@@ -792,7 +797,7 @@ class ReferenceChatServer:
                     },
                 },
             )
-            return
+            return True
         run_id = str(session.active_run["run_id"])
         await self._cancel_running(session, emit=True)
         await send_json(
@@ -806,6 +811,7 @@ class ReferenceChatServer:
                 },
             },
         )
+        return True
 
     async def _cancel_running(self, session: _Session, *, emit: bool) -> None:
         if session.active_run is None:
@@ -842,7 +848,7 @@ class ReferenceChatServer:
         request_id: str,
         params: JsonObject,
         session: _Session,
-    ) -> None:
+    ) -> bool:
         queue_id = params.get("queue_id")
         operation_id = params.get("operation_id")
         text = params.get("text")
@@ -852,14 +858,14 @@ class ReferenceChatServer:
             or not isinstance(text, str)
         ):
             await self._error(websocket, request_id, "INVALID", "bad queue edit params")
-            return
+            return False
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             await self._error(websocket, request_id, "INVALID", "text exceeds 32768 bytes")
-            return
+            return False
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
-            return
+            return "error" not in replay
         for index, item in enumerate(session.queue):
             if item.queue_id == queue_id:
                 item.text = text
@@ -868,8 +874,9 @@ class ReferenceChatServer:
                 self._store_replay(operation_id, params, result)
                 await send_json(websocket, {"id": request_id, "result": result})
                 await self._emit_queue(session)
-                return
+                return True
         await self._error(websocket, request_id, "NOT_FOUND", "unknown queue item")
+        return False
 
     async def _queue_cancel(
         self,
@@ -877,16 +884,16 @@ class ReferenceChatServer:
         request_id: str,
         params: JsonObject,
         session: _Session,
-    ) -> None:
+    ) -> bool:
         queue_id = params.get("queue_id")
         operation_id = params.get("operation_id")
         if not isinstance(queue_id, str) or not isinstance(operation_id, str):
             await self._error(websocket, request_id, "INVALID", "bad queue cancel params")
-            return
+            return False
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
-            return
+            return "error" not in replay
         for item in list(session.queue):
             if item.queue_id == queue_id:
                 session.queue.remove(item)
@@ -897,8 +904,9 @@ class ReferenceChatServer:
                 self._store_replay(operation_id, params, result)
                 await send_json(websocket, {"id": request_id, "result": result})
                 await self._emit_queue(session)
-                return
+                return True
         await self._error(websocket, request_id, "NOT_FOUND", "unknown queue item")
+        return False
 
     async def _note_undo(
         self,
@@ -906,20 +914,20 @@ class ReferenceChatServer:
         request_id: str,
         params: JsonObject,
         session: _Session,
-    ) -> None:
+    ) -> bool:
         write_id = params.get("write_id")
         operation_id = params.get("operation_id")
         if not isinstance(write_id, str) or not isinstance(operation_id, str):
             await self._error(websocket, request_id, "INVALID", "bad undo params")
-            return
+            return False
         replay = self._replay(operation_id, params)
         if replay is not None:
             await self._finish_replay(websocket, request_id, replay)
-            return
+            return "error" not in replay
         note = self._notes.get(write_id)
         if note is None or note.session_id != session.session_id:
             await self._error(websocket, request_id, "NOT_FOUND", "unknown write")
-            return
+            return False
         current = hashlib.sha256(note.content.encode("utf-8")).hexdigest()
         if note.undone:
             result: JsonObject = {
@@ -929,10 +937,10 @@ class ReferenceChatServer:
             }
             self._store_replay(operation_id, params, result)
             await send_json(websocket, {"id": request_id, "result": result})
-            return
+            return True
         if current != note.sha256:
             await self._error(websocket, request_id, "CONFLICT", "note was modified")
-            return
+            return False
         note.undone = True
         note.content = ""
         result = {
@@ -942,6 +950,25 @@ class ReferenceChatServer:
         }
         self._store_replay(operation_id, params, result)
         await send_json(websocket, {"id": request_id, "result": result})
+        return True
+
+    def _focus(self, connection: _Connection, session_id: str) -> None:
+        if "session.multi" in connection.features:
+            connection.session_id = session_id
+
+    def _cap_tool_arguments(self, arguments: JsonObject) -> JsonObject:
+        capped: JsonObject = {}
+        for key, value in arguments.items():
+            if len(capped) >= 16:
+                break
+            if key == "" or len(key) > 64:
+                continue
+            if isinstance(value, str):
+                capped[key] = value[:256]
+                continue
+            if isinstance(value, bool) or value is None or isinstance(value, int | float):
+                capped[key] = value
+        return capped
 
     def _queue_payload(self, session: _Session) -> list[JsonObject]:
         items: list[JsonObject] = []
