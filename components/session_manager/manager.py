@@ -756,9 +756,7 @@ class SessionManager:
                 if not queued:
                     return
                 head = queued[0]
-                accepted = self._store.start_queued_send(
-                    session_id, head.operation_id, head.text
-                )
+                accepted = self._store.start_queued_send(session_id, head.operation_id, head.text)
                 self._store.pop_queue_head(session_id)
                 self._emit_queue(session_id)
                 if accepted.replayed:
