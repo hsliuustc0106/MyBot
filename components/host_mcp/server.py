@@ -380,6 +380,22 @@ class HostMcpServer:
         with self._lock:
             self._invocations[invocation_id] = item
             self._session_order.setdefault(session_id, []).append(invocation_id)
+        try:
+            self._api.validate_call(name, arguments, test_tools=self._test_tools)
+        except Exception as exc:
+            item.status = "completed"
+            return (
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "content": [{"type": "text", "text": str(exc)}],
+                        "isError": True,
+                    },
+                },
+                mcp_session_id,
+            )
         if self._api.requires_approval(name, test_tools=self._test_tools):
             self._store.insert_approval(
                 invocation_id,

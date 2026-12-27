@@ -648,9 +648,22 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     },
                 )
                 await _wait_terminal(client)
-                assert _tool_names(llm_mock.requests[-1]) == [TOOL_NAME]
+                listed = _tool_names(llm_mock.requests[-1])
+                assert TOOL_NAME in listed
+                assert "mcp__host__todo_list" in listed
+                assert "mcp__host__todo_add" in listed
+                assert "mcp__host__todo_update" in listed
+                assert "mcp__host__todo_done" in listed
+                assert "mcp__host__todo_delete" in listed
                 assert assembled.host_mcp is not None
-                assert assembled.host_mcp.list_tool_names() == ("current_datetime",)
+                assert assembled.host_mcp.list_tool_names() == (
+                    "current_datetime",
+                    "todo_list",
+                    "todo_add",
+                    "todo_update",
+                    "todo_done",
+                    "todo_delete",
+                )
             finally:
                 await client.close()
                 await assembled.stop()
@@ -685,6 +698,11 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                 await _wait_terminal(client)
                 assert set(_tool_names(llm_mock.requests[-1])) == {
                     TOOL_NAME,
+                    "mcp__host__todo_list",
+                    "mcp__host__todo_add",
+                    "mcp__host__todo_update",
+                    "mcp__host__todo_done",
+                    "mcp__host__todo_delete",
                     APPROVAL_TOOL,
                     SLOW_TOOL,
                 }

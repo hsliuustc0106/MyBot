@@ -11,7 +11,7 @@ import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from contracts.generated.python.chat_c1 import PROTOCOL
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -30,6 +30,7 @@ from control_store.api import (
 )
 from harness.api import HarnessError
 from session_manager.api import SessionEvent, SessionManager, client_error_message
+from todo_store.api import TodoStatus, TodoStore, TodoStoreError, parse_status
 
 JsonObject = dict[str, object]
 LOOPBACK_HOST = "127.0.0.1"
@@ -60,6 +61,7 @@ class GatewayLocal:
         host: str = LOOPBACK_HOST,
         port: int = 0,
         static_dir: Path | None = None,
+        todos: TodoStore | None = None,
     ) -> None:
         if host != LOOPBACK_HOST:
             raise ValueError("gateway_local 只能绑定 127.0.0.1")
@@ -68,6 +70,7 @@ class GatewayLocal:
         self._host = host
         self._port = port
         self._static_dir = _resolve_static_dir(static_dir)
+        self._todos = todos
         self._server: Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: dict[ServerConnection, str | None] = {}
@@ -76,6 +79,41 @@ class GatewayLocal:
         self.http_url = ""
         self._listen_port_value: int | None = None
         manager.subscribe(self._on_session_event)
+
+    def _todo_query_response(self, request: Request, path: str) -> Response:
+        if self._todos is None:
+            return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+        token = _http_token(request)
+        if not _token_matches(token, self._token):
+            return _http_response(
+                401,
+                "Unauthorized",
+                b'{"error":"UNAUTHORIZED"}',
+                "application/json; charset=utf-8",
+            )
+        query = parse_qs(urlparse(request.path).query)
+        try:
+            if path == "/todos/due":
+                overdue_only = _query_flag(query, "overdue") is True
+                items = self._todos.list_due(overdue_only=overdue_only)
+            else:
+                status_raw = _query_first(query, "status")
+                status: TodoStatus | None = None
+                if status_raw is not None and status_raw != "all":
+                    status = parse_status(status_raw)
+                items = self._todos.list_todos(
+                    status=status,
+                    due=_query_flag(query, "due"),
+                    overdue=_query_flag(query, "overdue"),
+                )
+        except TodoStoreError as exc:
+            payload = json.dumps({"error": "INVALID", "message": exc.message}).encode("utf-8")
+            return _http_response(400, "Bad Request", payload, "application/json; charset=utf-8")
+        body = json.dumps(
+            {"items": [item.as_dict() for item in items]},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return _http_response(200, "OK", body, "application/json; charset=utf-8")
 
     @property
     def manager(self) -> SessionManager:
@@ -128,6 +166,8 @@ class GatewayLocal:
                 ]
             )
             return Response(200, "OK", headers, body)
+        if path in {"/todos", "/todos/due"}:
+            return self._todo_query_response(request, path)
         upgrade = request.headers.get("Upgrade", "")
         if upgrade.lower() == "websocket":
             origin = request.headers.get("Origin")
@@ -463,6 +503,36 @@ def _harness_error_code(exc: HarnessError) -> str:
     if exc.code == "SESSION_ALREADY_OWNED":
         return "CONFLICT"
     return "UNAVAILABLE"
+
+
+def _http_token(request: Request) -> str | None:
+    header = request.headers.get("Authorization")
+    if isinstance(header, str) and header.startswith("Bearer "):
+        token = header[len("Bearer ") :]
+        return token if token else None
+    values = parse_qs(urlparse(request.path).query).get("token")
+    if values:
+        return values[0]
+    return None
+
+
+def _query_first(query: dict[str, list[str]], name: str) -> str | None:
+    values = query.get(name)
+    if not values:
+        return None
+    return values[0]
+
+
+def _query_flag(query: dict[str, list[str]], name: str) -> bool | None:
+    raw = _query_first(query, name)
+    if raw is None:
+        return None
+    lowered = raw.strip().lower()
+    if lowered in {"1", "true", "yes"}:
+        return True
+    if lowered in {"0", "false", "no"}:
+        return False
+    raise TodoStoreError(f"{name} must be a boolean")
 
 
 def _token_matches(candidate: object, expected: str) -> bool:

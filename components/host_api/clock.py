@@ -9,8 +9,25 @@ from datetime import UTC, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ToolName = Literal["current_datetime", "needs_approval", "slow_tool"]
-PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime",)
+from host_api.todos import (
+    TODO_TOOLS,
+    execute_todo_tool,
+    todo_tool_specs,
+    validate_todo_delete,
+)
+from todo_store.api import TodoStore
+
+ToolName = Literal[
+    "current_datetime",
+    "needs_approval",
+    "slow_tool",
+    "todo_list",
+    "todo_add",
+    "todo_update",
+    "todo_done",
+    "todo_delete",
+]
+PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime",) + TODO_TOOLS
 TEST_TOOLS: tuple[str, ...] = ("needs_approval", "slow_tool")
 SLOW_TOOL_SECONDS = 70.0
 
@@ -34,12 +51,22 @@ class ToolExecution:
 class HostApi:
     """Sole implementation of Host tools. Callers do not reimplement the clock."""
 
-    def __init__(self) -> None:
+    def __init__(self, todo_store: TodoStore | None = None) -> None:
         self._lock = threading.Lock()
         self._executions: list[ToolExecution] = []
         self._needs_approval_runs = 0
         self._slow_started = threading.Event()
         self._slow_cancel = threading.Event()
+        self._owns_todos = todo_store is None
+        self._todos = todo_store if todo_store is not None else TodoStore(":memory:")
+
+    @property
+    def todos(self) -> TodoStore:
+        return self._todos
+
+    def close(self) -> None:
+        if self._owns_todos:
+            self._todos.close()
 
     def current_datetime(self, timezone: str | None = None) -> str:
         if timezone is None or timezone == "":
@@ -74,6 +101,15 @@ class HostApi:
                 requires_approval=False,
             )
         ]
+        for name, description, schema, requires_approval in todo_tool_specs():
+            tools.append(
+                ToolSpec(
+                    name=name,
+                    description=description,
+                    input_schema=schema,
+                    requires_approval=requires_approval,
+                )
+            )
         if test_tools:
             tools.append(
                 ToolSpec(
@@ -107,6 +143,18 @@ class HostApi:
                 return spec.requires_approval
         return False
 
+    def validate_call(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        test_tools: bool,
+    ) -> None:
+        if name not in self.tool_names(test_tools=test_tools):
+            raise ValueError(f"unknown tool: {name}")
+        if name == "todo_delete":
+            validate_todo_delete(arguments)
+
     def execute(
         self,
         name: str,
@@ -121,6 +169,10 @@ class HostApi:
         if name == "current_datetime":
             timezone = arguments.get("timezone")
             text = self.current_datetime(timezone if isinstance(timezone, str) else None)
+        elif name in TODO_TOOLS:
+            if name == "todo_delete":
+                validate_todo_delete(arguments)
+            text = execute_todo_tool(self._todos, name, arguments)
         elif name == "needs_approval":
             note = arguments.get("note")
             suffix = note if isinstance(note, str) and note else "ok"

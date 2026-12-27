@@ -602,5 +602,45 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: todo-store-crud
+    path: components/todo_store/tests/test_store.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: host-api-todos
+    path: components/host_api/tests/test_todos.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: host-mcp-todo-approval
+    path: components/host_mcp/tests/test_todo_approval.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: gateway-todo-query
+    path: components/gateway_local/tests/test_todo_query.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: todo-dsh-persist
+    path: testing/todos/tests/test_todo_dsh.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+  - id: todo-dsh-delete-approval
+    path: testing/todos/tests/test_todo_delete_approval.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
+
 
 

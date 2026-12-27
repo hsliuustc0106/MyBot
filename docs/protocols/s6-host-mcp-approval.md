@@ -53,5 +53,5 @@ DSH `dsh-mcp-client@0.4.0-alpha.1` 的 `toolCallTimeoutMs` 默认 60000。ACP �
 | 会话 404 | 吊销令牌后调用返回 404，处理器计数为 0；随后合法重试只执行一次 |
 | 60 秒超时 | `slow_tool` 超过 60 秒，模型侧出现超时错误，迟到批准失败 |
 | 令牌扫描 | 跑完打开、调用、关闭、清空后，在 `DSH_HOME` 与 SQLite 文件中搜不到令牌原文 |
-| 工具列表 | 生产配置下 Host `tools/list` 恰好 `{current_datetime}`，模型列表恰好 `{mcp__host__current_datetime}`；`test_tools=True` 时再包含两个测试工具。去掉 Host MCP 后模型列表为空 |
+| 工具列表 | 生产配置下 Host `tools/list` 含 `current_datetime` 与 `todo_list` / `todo_add` / `todo_update` / `todo_done` / `todo_delete`；模型列表为对应的 `mcp__host__*` 名。`test_tools=True` 时再包含两个测试工具。去掉 Host MCP 后模型列表为空 |
 | 非阻塞审批 | `needs_approval` 在 60 秒内返回 pending；`approval.resolve(approve)` 后出现 continuation 助手回复，且其中含工具结果 |

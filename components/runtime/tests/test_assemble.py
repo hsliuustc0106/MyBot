@@ -27,6 +27,8 @@ def test_assemble_defaults_to_selecting_configured_fake(tmp_path: Path) -> None:
         assembled.store.close()
         if assembled.host_mcp is not None:
             assembled.host_mcp.stop()
+        if assembled.todo_store is not None:
+            assembled.todo_store.close()
 
 
 def test_startup_recovers_unknown_before_gateway_opens(tmp_path: Path) -> None:
