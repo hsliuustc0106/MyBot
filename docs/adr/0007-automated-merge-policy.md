@@ -26,7 +26,7 @@
 - 独立评审代理与独立 QA 代理各自在 **MyBot 开发频道**发布裁决，并写明完整的 40 位 head SHA。
 - 合并前，MyBot 代理核对：CI、评审裁决、QA 裁决都指向该 PR **当前**的完整 head SHA。
 - 核对通过后，MyBot 代理在该 PR 上发布**一条**合并审计评论，然后以钉住的 expected head SHA 做 squash merge。若合并时 head 已移动，合并失败。
-- 该审计评论必须包含：完整 40 位 head SHA、`pr` 与 `repo-guard` 的 CI 运行 URL、评审无阻塞（Reviewer PASS）、以及 QA PASS。
+- 该审计评论必须包含：完整 40 位 head SHA、`pr` 与 `repo-guard` 的 CI 运行 URL、评审无阻塞（Reviewer PASS）、以及 QA PASS。合入审计须一并核验 `pr.yml` 中的 `fast-checks` 与 `playwright`（L3）全绿。
 - 裁决缺失，或任一 SHA 与当前 head 不一致，则不合并。
 
 ### `main` 的分支保护
@@ -35,7 +35,8 @@
 
 - 必须通过拉取请求合入。
 - 禁止直接推送、force-push 与删除分支。
-- 必过状态检查必须通过，且分支必须与 `main` 保持最新。必过检查名包括 `ruff, pyright, pytest` 与 `repo-guard`。
+- 必过状态检查必须通过。当前 `protect-main` ruleset（`30528220`）的必过状态检查为 `ruff, pyright, pytest`（L0+L1）、`pytest-l2`（L2）与 `repo-guard`。`strict_required_status_checks_policy` 为 `false`。
+- `fast-checks` 与 `playwright`（L3）在 `pr.yml` 中作为 PR 检查执行，合入审计须一并核验全绿。
 - 要求线性历史。
 - 要求的 approval 数为 0。
 - **管理员紧急绕过（`bypass_actors`: Admin）为单一维护者开发有意保留。** 日常合并仍走上述三道闸，不把绕过当作常规路径。
@@ -44,7 +45,7 @@
 
 - 只允许 squash merge。禁止 merge commit 与 rebase merge。所有者合并时一律 squash & merge。
 - 不使用 GitHub auto-merge。合并由 MyBot 代理执行。
-- 合并后删除 head 分支。
+- 合并后删除 head 分支。仓库已开启 `delete_branch_on_merge`。
 
 ### 防篡改
 
