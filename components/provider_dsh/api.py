@@ -20,7 +20,7 @@ from harness.api import (
     TurnFailed,
     TurnInterrupted,
 )
-from provider_dsh.acp import AcpClient
+from provider_dsh.acp import AcpClient, build_child_env
 from provider_dsh.home import delete_closed_session, find_session_dir, prepare_dsh_home
 from provider_dsh.jsonutil import JsonDict, as_json_dict
 from provider_dsh.profile import write_profile_patch
@@ -29,6 +29,7 @@ from provider_dsh.verify import require_patched_runtime
 
 __all__ = [
     "DshHarness",
+    "build_child_env",
     "ensure_runtime",
     "find_session_dir",
 ]

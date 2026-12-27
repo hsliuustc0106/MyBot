@@ -602,6 +602,27 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: host-api-keenable
+    path: testing/p2_keenable/tests/test_host_api_keenable.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["keenable_mock"]
+  - id: host-mcp-web-tools
+    path: testing/p2_keenable/tests/test_host_mcp_web_tools.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["keenable_mock"]
+  - id: chat-c1-p2-keenable
+    path: testing/chat_c1/tests/test_p2_keenable.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock", "keenable_mock"]
   - id: chat-c1-p2-compat
     path: testing/chat_c1/tests/test_p2_compat.py
     lane: L1

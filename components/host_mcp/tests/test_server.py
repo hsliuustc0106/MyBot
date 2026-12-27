@@ -90,7 +90,13 @@ def test_tools_list_matches_test_config(mcp: HostMcpServer) -> None:
         name = typed.get("name")
         if isinstance(name, str):
             names.append(name)
-    assert names == ["current_datetime", "needs_approval", "slow_tool"]
+    assert names == [
+        "current_datetime",
+        "web_search",
+        "web_fetch",
+        "needs_approval",
+        "slow_tool",
+    ]
 
 
 def test_revoked_token_returns_404_and_legal_retry_runs_once(mcp: HostMcpServer) -> None:
