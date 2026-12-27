@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+from websockets.protocol import State
 
 from testing.chat_c1.fake_server import send_json
 
@@ -253,6 +255,12 @@ class ReferenceChatServer:
     async def _on_client(self, websocket: ServerConnection) -> None:
         self._clients.append(websocket)
         opened = False
+        try:
+            await self._serve_client(websocket, opened)
+        finally:
+            self._drop_connection(websocket)
+
+    async def _serve_client(self, websocket: ServerConnection, opened: bool) -> None:
         async for raw in websocket:
             if not isinstance(raw, str):
                 continue
@@ -341,7 +349,7 @@ class ReferenceChatServer:
         connection = self._connections[websocket]
         required = FEATURE_METHODS.get(method)
         if required is not None and required not in connection.features:
-            await self._error(websocket, request_id, "INVALID", f"{required} required")
+            await self._error(websocket, request_id, "INVALID", "unknown method")
             return
         if method == "session.list":
             await self._session_list(websocket, request_id)
@@ -385,7 +393,11 @@ class ReferenceChatServer:
                 await self._error(websocket, request_id, "NOT_FOUND", "unknown operation")
                 return
             await send_json(
-                websocket, {"id": request_id, "result": session.operations[operation_id]}
+                websocket,
+                {
+                    "id": request_id,
+                    "result": self._public_operation(session.operations[operation_id]),
+                },
             )
             return
         if method == "state.sync":
@@ -584,7 +596,7 @@ class ReferenceChatServer:
             return
         if mode is not None:
             if "turn.queue" not in connection.features:
-                await self._error(websocket, request_id, "INVALID", "turn.queue required")
+                await self._error(websocket, request_id, "INVALID", "unknown method")
                 return
             if mode not in {"queue", "interrupt"}:
                 await self._error(websocket, request_id, "INVALID", "bad mode")
@@ -969,10 +981,13 @@ class ReferenceChatServer:
         for connection in list(self._connections.values()):
             if required_feature is not None and required_feature not in connection.features:
                 continue
+            if connection.websocket.state != State.OPEN:
+                self._drop_connection(connection.websocket)
+                continue
             if event == "session.status":
                 if "session.multi" not in connection.features:
                     continue
-                await send_json(connection.websocket, frame)
+                await self._send_event(connection.websocket, frame)
                 continue
             if (
                 event in STREAM_EVENTS
@@ -980,7 +995,32 @@ class ReferenceChatServer:
                 and connection.session_id != session_id
             ):
                 continue
-            await send_json(connection.websocket, frame)
+            await self._send_event(connection.websocket, frame)
+
+    def _public_operation(self, stored: JsonObject) -> JsonObject:
+        result: JsonObject = {
+            "session_id": stored["session_id"],
+            "operation_id": stored["operation_id"],
+            "status": stored["status"],
+        }
+        run_id = stored.get("run_id")
+        if isinstance(run_id, str) and run_id:
+            result["run_id"] = run_id
+        error = stored.get("error")
+        if isinstance(error, dict):
+            result["error"] = error
+        return result
+
+    def _drop_connection(self, websocket: ServerConnection) -> None:
+        if websocket in self._clients:
+            self._clients.remove(websocket)
+        self._connections.pop(websocket, None)
+
+    async def _send_event(self, websocket: ServerConnection, frame: JsonObject) -> None:
+        try:
+            await send_json(websocket, frame)
+        except ConnectionClosed:
+            self._drop_connection(websocket)
 
     def _replay(self, operation_id: str, params: JsonObject) -> JsonObject | None:
         stored = self._idempotent.get(operation_id)

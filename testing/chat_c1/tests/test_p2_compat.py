@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
+from typing import Any, cast
 
+from jsonschema import Draft202012Validator
+
+from testing.chat_c1.client import ChatC1Client
+from testing.chat_c1.contract_support import TOKEN
 from testing.chat_c1.errors import RequestTimeoutError, RpcError
 from testing.chat_c1.tests.p2_support import reference_pair
+
+ROOT = Path(__file__).resolve().parents[3]
+SCHEMA_PATH = ROOT / "contracts" / "schemas" / "chat-c1.v0.schema.json"
 
 
 def test_legacy_client_busy_and_unknown_methods() -> None:
@@ -49,6 +59,7 @@ def test_legacy_client_busy_and_unknown_methods() -> None:
                     await client.request(method, params)
                 except RpcError as exc:
                     assert exc.code == "INVALID"
+                    assert exc.message == "unknown method"
                 else:
                     raise AssertionError(f"{method} 应当要求特性协商")
             try:
@@ -94,5 +105,68 @@ def test_legacy_client_does_not_receive_new_events() -> None:
             except RequestTimeoutError:
                 event = None
             assert event is None
+
+    asyncio.run(body())
+
+
+def test_legacy_operation_get_matches_schema() -> None:
+    async def body() -> None:
+        async with reference_pair() as (_server, client):
+            await client.request(
+                "message.send",
+                {
+                    "session_id": client.session_id,
+                    "operation_id": "op-legacy-get",
+                    "text": "hello",
+                },
+            )
+            result = await client.request(
+                "operation.get",
+                {"session_id": client.session_id, "operation_id": "op-legacy-get"},
+            )
+            schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+            assert isinstance(schema, dict)
+            typed_schema = cast(dict[str, object], schema)
+            wrapper: dict[str, object] = {
+                "$schema": typed_schema["$schema"],
+                "$defs": typed_schema["$defs"],
+                "$ref": "#/$defs/OperationGetResult",
+            }
+            validator: Any = Draft202012Validator(wrapper)
+            validator.validate(result)
+            assert set(result) <= {"session_id", "operation_id", "status", "run_id", "error"}
+            assert "mode" not in result
+            assert "send_result" not in result
+            assert "text" not in result
+            assert "user_message_id" not in result
+
+    asyncio.run(body())
+
+
+def test_disconnect_does_not_break_other_client() -> None:
+    async def body() -> None:
+        async with reference_pair() as (server, first):
+            await first.close()
+            second = ChatC1Client(server.url, timeout=2.0)
+            try:
+                await second.connect()
+                await second.open_session(TOKEN)
+                sent = await second.request(
+                    "message.send",
+                    {
+                        "session_id": second.session_id,
+                        "operation_id": "op-after-drop",
+                        "text": "hello",
+                    },
+                )
+                assert sent["operation_id"] == "op-after-drop"
+                terminal = None
+                while terminal is None:
+                    event = await second.next_event(timeout=2.0)
+                    if event.get("event") == "reply.terminal":
+                        terminal = event
+                assert terminal is not None
+            finally:
+                await second.close()
 
     asyncio.run(body())

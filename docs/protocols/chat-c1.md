@@ -107,6 +107,8 @@ CHAT-C1 是本机对话入口的客户端与服务端契约。传输是本机 We
 
 `note.undo` 必须带 `session_id`、`write_id` 与 `operation_id`。成功结果为 `{session_id, write_id, status: "undone"}`。同一 `operation_id` 重发返回第一次结果。文件内容与写入时的 `sha256` 不一致时返回 `CONFLICT`，并且不删除该文件。未知 `write_id` 返回 `NOT_FOUND`。未协商时 `note.undo` 返回 `INVALID`，服务端不发送 `note.written`。
 
+两个不同 `operation_id` 同时撤回同一 `write_id` 时，先完成的一次删除文件并返回 `undone`，后完成的一次也返回 `undone`，不再次删除。同一 `write_id` 在撤回后再次 `note.written` 会重新登记该回执；之后的 `note.undo` 按新写入的 `sha256` 校验。
+
 ## 版本与兼容
 
 客户端在 `session.open` 中发送 `protocol: "CHAT-C1/v0"`。服务端在结果中回写同一版本。无法识别的版本返回 `INVALID`。
