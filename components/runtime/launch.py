@@ -24,7 +24,7 @@ from runtime.children import (
 from runtime.instance_lock import InstanceLock
 
 LOGGER = logging.getLogger("mybot")
-DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
