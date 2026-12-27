@@ -58,6 +58,7 @@ class DshHarness:
         self._cwds: dict[str, Path] = {}
         self._closed: set[str] = set()
         self._closed_bindings: set[str] = set()
+        self._live_bindings: set[str] = set()
         self._durable: dict[str, bool] = {}
         self._active_run: str | None = None
         self._active_session: str | None = None
@@ -122,18 +123,25 @@ class DshHarness:
         client = self._require_client()
         binding_id = client.new_session(self.workspace, self._mcp_servers(session_id))
         self._bindings[session_id] = binding_id
+        self._live_bindings.add(binding_id)
         self._cwds[session_id] = self.workspace
         self._closed.discard(session_id)
         self._durable[session_id] = True
         return binding_id
 
     def resume_session(self, session_id: str, binding_id: str) -> None:
-        client = self._require_client()
+        current = self._bindings.get(session_id)
+        if current is not None and current != binding_id:
+            raise HarnessInvalid("binding mismatch")
         cwd = self._cwds.get(session_id, self.workspace)
-        client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
+        if binding_id not in self._live_bindings:
+            client = self._require_client()
+            client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
+            self._live_bindings.add(binding_id)
         self._bindings[session_id] = binding_id
         self._cwds[session_id] = cwd
         self._closed.discard(session_id)
+        self._closed_bindings.discard(binding_id)
         self._durable[session_id] = True
 
     def close_session(self, session_id: str) -> None:
@@ -144,12 +152,9 @@ class DshHarness:
 
     def close_binding(self, binding_id: str) -> None:
         client = self._require_client()
-        try:
-            client.close_session(binding_id)
-        except Exception:
-            self._closed_bindings.add(binding_id)
-            raise
+        client.close_session(binding_id)
         self._closed_bindings.add(binding_id)
+        self._live_bindings.discard(binding_id)
         for session_id, current in self._bindings.items():
             if current != binding_id:
                 continue
@@ -182,6 +187,7 @@ class DshHarness:
             self._closed_bindings.add(binding_id)
             delete_closed_session(self.dsh_home, binding_id)
         self._closed_bindings.discard(binding_id)
+        self._live_bindings.discard(binding_id)
         for session_id, current in list(self._bindings.items()):
             if current != binding_id:
                 continue

@@ -287,10 +287,14 @@ class SessionManager:
         with self._lock:
             self._opened_sessions.add(session_id)
         if old_binding is not None and old_binding != binding_id:
-            with contextlib.suppress(HarnessNotFound):
+            try:
                 self._harness.close_binding(old_binding)
-            with contextlib.suppress(HarnessNotFound):
+            except HarnessError:
+                LOGGER.exception("failed to close previous harness binding")
+            try:
                 self._harness.delete_binding(old_binding)
+            except HarnessError:
+                LOGGER.exception("failed to delete previous harness binding")
         return result
 
     def _discard_uncommitted_binding(

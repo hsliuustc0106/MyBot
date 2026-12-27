@@ -46,19 +46,15 @@ class _DeleteFailHarness(FakeHarness):
         raise HarnessUnavailable("disk cleanup failed")
 
 
-def test_history_clear_propagates_delete_failure(store: ControlStore) -> None:
+def test_history_clear_logs_delete_failure_after_commit(store: ControlStore) -> None:
     harness = _DeleteFailHarness("reply")
     manager = SessionManager(store, harness)
     manager.start()
     try:
         manager.send("sess-1", "op-clear-fail", "hello")
         assert manager.wait_until_idle()
-        try:
-            manager.clear_history("sess-1", "op-clear-fail-clear")
-        except HarnessUnavailable as exc:
-            assert exc.code == "UNAVAILABLE"
-        else:
-            raise AssertionError("expected delete failure to propagate")
+        result = manager.clear_history("sess-1", "op-clear-fail-clear")
+        assert result.cleared is True
         assert manager.list_messages("sess-1") == ()
     finally:
         manager.close()
@@ -212,3 +208,103 @@ def test_history_clear_success_replay_keeps_new_binding(store: ControlStore) -> 
         assert store.get_run(accepted.run_id).status == "completed"
     finally:
         manager.close()
+
+
+class _DiskHarness(FakeHarness):
+    def __init__(self, home: Path) -> None:
+        super().__init__("reply")
+        self.home = home
+        self.fail_close: str | None = None
+        self.home.mkdir(parents=True, exist_ok=True)
+
+    def open_session(self, session_id: str) -> str:
+        binding_id = super().open_session(session_id)
+        (self.home / binding_id).mkdir(parents=True, exist_ok=True)
+        return binding_id
+
+    def close_binding(self, binding_id: str) -> None:
+        if self.fail_close is not None and binding_id == self.fail_close:
+            raise HarnessUnavailable("close timed out")
+        super().close_binding(binding_id)
+
+    def delete_binding(self, binding_id: str) -> None:
+        super().delete_binding(binding_id)
+        target = self.home / binding_id
+        if target.is_dir():
+            target.rmdir()
+
+
+def test_history_clear_close_unavailable_still_deletes_old_session(
+    store: ControlStore,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "dsh-home" / "sessions"
+    harness = _DiskHarness(home)
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        manager.send("sess-1", "op-before-close-unavail", "hello")
+        assert manager.wait_until_idle()
+        binding = store.get_harness_binding("sess-1")
+        assert binding is not None and binding.binding_id
+        old_binding = binding.binding_id
+        assert (home / old_binding).is_dir()
+        harness.fail_close = old_binding
+        result = manager.clear_history("sess-1", "op-clear-close-unavail")
+        assert result.cleared is True
+        assert manager.list_messages("sess-1") == ()
+        assert not (home / old_binding).exists()
+        new_binding = store.get_harness_binding("sess-1")
+        assert new_binding is not None and new_binding.binding_id
+        assert (home / new_binding.binding_id).is_dir()
+    finally:
+        manager.close()
+
+
+class _ApprovalBoomStore(ControlStore):
+    def history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None = None,
+        *,
+        durable: bool = True,
+    ) -> HistoryClearResult:
+        self._crash_during_rebind = True
+        return super().history_clear_and_rebind(
+            session_id,
+            new_binding,
+            operation_id,
+            durable=durable,
+        )
+
+
+def test_history_clear_approval_txn_failure_keeps_old_binding(tmp_path: Path) -> None:
+    store = _ApprovalBoomStore(tmp_path / "control.sqlite")
+    harness = FakeHarness("reply")
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        manager.send("sess-1", "op-before-approval-boom", "hello")
+        assert manager.wait_until_idle()
+        store.insert_approval("inv-clear", "sess-1", "needs_approval", "{}")
+        before = manager.list_messages("sess-1")
+        binding = store.get_harness_binding("sess-1")
+        assert binding is not None and binding.binding_id
+        old_binding = binding.binding_id
+        try:
+            manager.clear_history("sess-1", "op-clear-approval-boom")
+        except RuntimeError as exc:
+            assert "history.clear_and_rebind" in str(exc)
+        else:
+            raise AssertionError("expected transactional clear failure")
+        assert manager.list_messages("sess-1") == before
+        restored = store.get_harness_binding("sess-1")
+        assert restored is not None
+        assert restored.binding_id == old_binding
+        pending = store.list_pending_approvals("sess-1")
+        assert len(pending) == 1
+        harness.resume_session("sess-1", old_binding)
+    finally:
+        manager.close()
+        store.close()

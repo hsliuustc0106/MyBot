@@ -186,10 +186,12 @@ class ControlStore:
         *,
         crash_after_clear_phase: int | None = None,
         on_clear_phase: ClearPhaseHook | None = None,
+        crash_during_rebind: bool = False,
     ) -> None:
         self._path = path
         self._crash_after_clear_phase = crash_after_clear_phase
         self._on_clear_phase = on_clear_phase
+        self._crash_during_rebind = crash_during_rebind
         self._writer = _WriteExecutor()
         self._write_conn = self._connect()
         self._migrate(self._write_conn)
@@ -868,11 +870,13 @@ class ControlStore:
                     (operation_id, session_id, now),
                 )
             self._append_event(conn, session_id, None, "history.clear.phase3", {})
+            self._cancel_pending_approvals_locked(conn, session_id, "cancelled")
+            if self._crash_during_rebind:
+                raise RuntimeError("injected crash during history.clear_and_rebind")
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
-        self._converge_pending_approvals(session_id, "cancelled")
         return HistoryClearResult(session_id=session_id, operation_id=operation_id, cleared=True)
 
     def _clear_phase_1(self, session_id: str, operation_id: str | None) -> None:
@@ -1188,6 +1192,30 @@ class ControlStore:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def _cancel_pending_approvals_locked(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        status: str,
+    ) -> None:
+        rows = conn.execute(
+            """
+            SELECT invocation_id FROM approvals
+            WHERE session_id = ? AND status = ?
+            """,
+            (session_id, APPROVAL_PENDING),
+        ).fetchall()
+        now = _now()
+        for row in rows:
+            conn.execute(
+                """
+                UPDATE approvals
+                SET status = ?, updated_at = ?
+                WHERE invocation_id = ? AND status = ?
+                """,
+                (status, now, str(row["invocation_id"]), APPROVAL_PENDING),
+            )
 
     def _converge_pending_approvals(self, session_id: str | None, status: str) -> tuple[str, ...]:
         if status not in APPROVAL_TERMINAL_STATUSES:

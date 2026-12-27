@@ -47,6 +47,26 @@ def test_history_clear_hides_visible_messages(store: ControlStore) -> None:
     assert store.list_visible_messages("sess-1") == ()
 
 
+def test_history_clear_and_rebind_crash_rolls_back(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    crashing = ControlStore(path, crash_during_rebind=True)
+    try:
+        _seed_history(crashing)
+        crashing.save_harness_binding("sess-1", "bind-old", durable=True)
+        crashing.insert_approval("inv-rebind", "sess-1", "needs_approval", "{}")
+        with pytest.raises(RuntimeError, match="history.clear_and_rebind"):
+            crashing.history_clear_and_rebind("sess-1", "bind-new", "op-rebind")
+        assert len(crashing.list_visible_messages("sess-1")) == 2
+        binding = crashing.get_harness_binding("sess-1")
+        assert binding is not None
+        assert binding.binding_id == "bind-old"
+        assert len(crashing.list_pending_approvals("sess-1")) == 1
+        found = crashing.reconcile_operation("op-rebind")
+        assert found is None
+    finally:
+        crashing.close()
+
+
 def test_phase1_crash_recovery_completes_original_clear_operation(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     crashing = ControlStore(path, crash_after_clear_phase=1)

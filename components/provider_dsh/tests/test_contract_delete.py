@@ -74,3 +74,28 @@ def test_delete_binding_removes_disk_when_not_in_process(
     harness.delete_binding(old_binding)
     assert find_session_dir(harness.dsh_home, old_binding) is None
     assert find_session_dir(harness.dsh_home, new_binding) is not None
+
+
+def test_delete_current_binding_after_failed_close_keeps_disk(
+    harness: DshHarness,
+    llm_mock: LlmMock,
+) -> None:
+    llm_mock.enqueue("success", text="live")
+    binding = harness.open_session("sess-live")
+    collect_turn(harness, "sess-live", "run-1", "hello")
+
+    def _fail_close(session_id: str) -> None:
+        del session_id
+        raise HarnessUnavailable("close failed")
+
+    client = acp_client(harness)
+    original = client.close_session
+    client.close_session = _fail_close
+    try:
+        with pytest.raises(HarnessUnavailable):
+            harness.close_binding(binding)
+    finally:
+        client.close_session = original
+    with pytest.raises(HarnessInvalid):
+        harness.delete_binding(binding)
+    assert find_session_dir(harness.dsh_home, binding) is not None
