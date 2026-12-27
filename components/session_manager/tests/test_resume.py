@@ -10,6 +10,7 @@ from harness.api import HarnessNotFound, HarnessSessionOwned, HarnessUnavailable
 from host_api.api import HostApi
 from host_mcp.api import HostMcpServer
 from session_manager.api import SessionManager
+from session_manager.tests.conftest import start_manager
 
 
 class _OwnedHarness(FakeHarness):
@@ -108,6 +109,13 @@ def test_send_resume_owned_fails_run_and_unblocks_session(store: ControlStore) -
             manager.send("sess-1", "op-owned", "hello")
         failed = store.get_run("run-op-owned")
         assert failed.status == "failed"
+        failed_messages = [
+            item
+            for item in store.list_visible_messages("sess-1")
+            if item.role == "assistant" and item.status == "failed"
+        ]
+        assert failed_messages
+        assert (failed_messages[-1].error_message or "").startswith("unstarted:")
         with pytest.raises(HarnessSessionOwned):
             manager.send("sess-1", "op-owned", "hello")
         replayed = store.get_run("run-op-owned")
@@ -182,12 +190,78 @@ def test_clear_history_open_failure_surfaces(store: ControlStore) -> None:
         assert manager.wait_until_idle()
         before = manager.list_messages("sess-1")
         assert before
+        before_binding = store.get_harness_binding("sess-1")
+        assert before_binding is not None and before_binding.binding_id
+        old_binding = before_binding.binding_id
         harness.fail_open = True
         with pytest.raises(HarnessUnavailable):
             manager.clear_history("sess-1", "op-clear-fail")
         assert manager.list_messages("sess-1") == before
+        after_binding = store.get_harness_binding("sess-1")
+        assert after_binding is not None
+        assert after_binding.binding_id == old_binding
+        harness.resume_session("sess-1", old_binding)
         harness.fail_open = False
         accepted = manager.send("sess-1", "op-after-clear", "again")
+        assert manager.wait_until_idle()
+        assert store.get_run(accepted.run_id).status == "completed"
+    finally:
+        manager.close()
+
+
+def test_replay_completed_operation_after_later_unstarted_failure(store: ControlStore) -> None:
+    harness = _FlipHarness()
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        first = manager.send("sess-1", "op-x", "hello")
+        assert first.replayed is False
+        assert manager.wait_until_idle()
+        assert store.get_run(first.run_id).status == "completed"
+        _drop_opened(manager)
+        harness.fail_resume = HarnessUnavailable("temporary harness fault")
+        with pytest.raises(HarnessUnavailable):
+            manager.send("sess-1", "op-y", "later")
+        replayed = manager.send("sess-1", "op-x", "hello")
+        assert replayed.replayed is True
+        assert replayed.run_id == first.run_id
+        assert store.get_run(first.run_id).status == "completed"
+    finally:
+        manager.close()
+
+
+def test_replay_async_failed_turn_returns_first_accepted(store: ControlStore) -> None:
+    manager, _harness, _events = start_manager(store, "fail")
+    try:
+        accepted = manager.send("sess-1", "op-async-fail", "hello")
+        assert accepted.replayed is False
+        assert manager.wait_until_idle()
+        failed = store.get_run(accepted.run_id)
+        assert failed.status == "failed"
+        replayed = manager.send("sess-1", "op-async-fail", "hello")
+        assert replayed.replayed is True
+        assert replayed.run_id == accepted.run_id
+        assert store.get_run(accepted.run_id).status == "failed"
+    finally:
+        manager.close()
+
+
+def test_send_runtime_error_fails_run_and_unblocks_session(store: ControlStore) -> None:
+    harness = _FlipHarness()
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        binding = store.get_harness_binding("sess-1")
+        assert binding is not None and binding.binding_id
+        _drop_opened(manager)
+        harness.fail_resume = RuntimeError("ensure boom")
+        with pytest.raises(RuntimeError, match="ensure boom"):
+            manager.send("sess-1", "op-boom", "hello")
+        failed = store.get_run("run-op-boom")
+        assert failed.status == "failed"
+        harness.fail_resume = None
+        accepted = manager.send("sess-1", "op-after-boom", "again")
+        assert accepted.replayed is False
         assert manager.wait_until_idle()
         assert store.get_run(accepted.run_id).status == "completed"
     finally:

@@ -44,8 +44,8 @@ def test_non_allowlisted_host_env_does_not_reach_dsh(
         blob = _child_environ_blob(harness.pid)
         assert marker_name not in blob
         assert marker_value not in blob
-        assert "DEEPSEEK_API_KEY=" in blob or "DEEPSEEK_API_KEY" in blob
-        assert "DSH_HOME=" in blob or "DSH_HOME" in blob
+        assert "DEEPSEEK_API_KEY=" in blob
+        assert "DSH_HOME=" in blob
     finally:
         harness.stop()
         if previous is None:

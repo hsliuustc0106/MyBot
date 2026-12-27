@@ -106,6 +106,14 @@ class HarnessPort(Protocol):
         """Delete a closed session binding. Resume after this must fail."""
         ...
 
+    def close_binding(self, binding_id: str) -> None:
+        """Release one binding without requiring it to be the current mapping."""
+        ...
+
+    def delete_binding(self, binding_id: str) -> None:
+        """Delete a closed binding. Resume after this must fail."""
+        ...
+
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         """Run one user turn and yield chunks followed by exactly one terminal event."""
         ...
@@ -162,7 +170,10 @@ class FakeHarness:
         self.cancel_delay_s = cancel_delay_s
         self.chunk_size = max(1, chunk_size)
         self._bindings: dict[str, str] = {}
+        self._owners: dict[str, str] = {}
         self._closed: set[str] = set()
+        self._closed_bindings: set[str] = set()
+        self._open_counts: dict[str, int] = {}
         self._durable: dict[str, bool] = {}
         self._cancels: dict[str, threading.Event] = {}
         self._active_runs: dict[str, str] = {}
@@ -177,9 +188,13 @@ class FakeHarness:
         self.started = False
 
     def open_session(self, session_id: str) -> str:
-        binding_id = f"fake-{session_id}"
+        count = self._open_counts.get(session_id, 0) + 1
+        self._open_counts[session_id] = count
+        binding_id = f"fake-{session_id}" if count == 1 else f"fake-{session_id}-{count}"
         self._bindings[session_id] = binding_id
+        self._owners[binding_id] = session_id
         self._closed.discard(session_id)
+        self._closed_bindings.discard(binding_id)
         self._durable[session_id] = True
         return binding_id
 
@@ -189,24 +204,45 @@ class FakeHarness:
             raise HarnessNotFound()
         if current != binding_id:
             raise HarnessInvalid("binding mismatch")
-        if session_id in self._closed:
+        if session_id in self._closed or binding_id in self._closed_bindings:
             raise HarnessNotFound("session is closed")
+        if binding_id not in self._owners:
+            raise HarnessNotFound()
         if not self._durable.get(session_id, False):
             raise HarnessNotFound("binding is not durable")
 
     def close_session(self, session_id: str) -> None:
-        if session_id not in self._bindings:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
             raise HarnessNotFound()
-        self._closed.add(session_id)
+        self.close_binding(binding_id)
 
     def delete_session(self, session_id: str) -> None:
-        if session_id not in self._bindings:
+        binding_id = self._bindings.get(session_id)
+        if binding_id is None:
             raise HarnessNotFound()
-        if session_id not in self._closed:
+        self.delete_binding(binding_id)
+
+    def close_binding(self, binding_id: str) -> None:
+        session_id = self._owners.get(binding_id)
+        if session_id is None:
+            raise HarnessNotFound()
+        self._closed_bindings.add(binding_id)
+        if self._bindings.get(session_id) == binding_id:
+            self._closed.add(session_id)
+
+    def delete_binding(self, binding_id: str) -> None:
+        session_id = self._owners.get(binding_id)
+        if session_id is None:
+            raise HarnessNotFound()
+        if binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
-        self._bindings.pop(session_id, None)
-        self._durable.pop(session_id, None)
-        self._closed.discard(session_id)
+        self._owners.pop(binding_id, None)
+        self._closed_bindings.discard(binding_id)
+        if self._bindings.get(session_id) == binding_id:
+            self._bindings.pop(session_id, None)
+            self._durable.pop(session_id, None)
+            self._closed.discard(session_id)
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         if session_id not in self._bindings or session_id in self._closed:

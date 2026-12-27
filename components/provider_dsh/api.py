@@ -56,6 +56,7 @@ class DshHarness:
         self._bindings: dict[str, str] = {}
         self._cwds: dict[str, Path] = {}
         self._closed: set[str] = set()
+        self._closed_bindings: set[str] = set()
         self._durable: dict[str, bool] = {}
         self._active_run: str | None = None
         self._active_session: str | None = None
@@ -138,11 +139,19 @@ class DshHarness:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
+        self.close_binding(binding_id)
+
+    def close_binding(self, binding_id: str) -> None:
         client = self._require_client()
         client.close_session(binding_id)
-        self._closed.add(session_id)
-        if self._on_session_end is not None:
-            self._on_session_end(session_id)
+        self._closed_bindings.add(binding_id)
+        for session_id, current in self._bindings.items():
+            if current != binding_id:
+                continue
+            self._closed.add(session_id)
+            if self._on_session_end is not None:
+                self._on_session_end(session_id)
+            break
 
     def list_bindings(self) -> list[str]:
         return self._require_client().list_sessions()
@@ -151,13 +160,22 @@ class DshHarness:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
-        if session_id not in self._closed:
+        self.delete_binding(binding_id)
+
+    def delete_binding(self, binding_id: str) -> None:
+        if binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
         delete_closed_session(self.dsh_home, binding_id)
-        self._bindings.pop(session_id, None)
-        self._durable.pop(session_id, None)
-        if self._on_session_end is not None:
-            self._on_session_end(session_id)
+        self._closed_bindings.discard(binding_id)
+        for session_id, current in list(self._bindings.items()):
+            if current != binding_id:
+                continue
+            self._bindings.pop(session_id, None)
+            self._durable.pop(session_id, None)
+            self._closed.discard(session_id)
+            if self._on_session_end is not None:
+                self._on_session_end(session_id)
+            break
 
     def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
         binding_id = self._bindings.get(session_id)

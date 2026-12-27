@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import statistics
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -192,33 +194,29 @@ def run_trial(root: Path, trial: int) -> dict[str, object]:
 def main() -> None:
     ensure_runtime()
     print("node", resolve_node(), flush=True)
-    root = Path("/tmp/p2-dsh-probe")
-    if root.exists():
-        for child in sorted(root.rglob("*"), reverse=True):
-            if child.is_file() or child.is_symlink():
-                child.unlink()
-            elif child.is_dir():
-                child.rmdir()
-    root.mkdir(parents=True, exist_ok=True)
-    trials = [run_trial(root, index) for index in range(1, 6)]
-    second = [
-        _as_float(item["case2_second_request_ms"])
-        for item in trials
-        if isinstance(item["case2_second_request_ms"], float)
-    ]
-    sequential = [_as_float(item["sequential_wall_ms"]) for item in trials]
-    concurrent = [_as_float(item["concurrent_wall_ms"]) for item in trials]
-    cancel_ms = [_as_float(item["case3_cancel_to_a_ms"]) for item in trials]
-    kill_ms = [_as_float(item["case4_kill_wait_ms"]) for item in trials]
-    summary = {
-        "trials": trials,
-        "case2_second_request_median_ms": statistics.median(second) if second else None,
-        "sequential_median_ms": statistics.median(sequential),
-        "concurrent_median_ms": statistics.median(concurrent),
-        "case3_cancel_median_ms": statistics.median(cancel_ms),
-        "case4_kill_median_ms": statistics.median(kill_ms),
-    }
-    print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+    root = Path(tempfile.mkdtemp(prefix="p2-dsh-probe-"))
+    try:
+        trials = [run_trial(root, index) for index in range(1, 6)]
+        second = [
+            _as_float(item["case2_second_request_ms"])
+            for item in trials
+            if isinstance(item["case2_second_request_ms"], float)
+        ]
+        sequential = [_as_float(item["sequential_wall_ms"]) for item in trials]
+        concurrent = [_as_float(item["concurrent_wall_ms"]) for item in trials]
+        cancel_ms = [_as_float(item["case3_cancel_to_a_ms"]) for item in trials]
+        kill_ms = [_as_float(item["case4_kill_wait_ms"]) for item in trials]
+        summary = {
+            "trials": trials,
+            "case2_second_request_median_ms": statistics.median(second) if second else None,
+            "sequential_median_ms": statistics.median(sequential),
+            "concurrent_median_ms": statistics.median(concurrent),
+            "case3_cancel_median_ms": statistics.median(cancel_ms),
+            "case4_kill_median_ms": statistics.median(kill_ms),
+        }
+        print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

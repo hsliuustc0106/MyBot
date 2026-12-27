@@ -38,8 +38,8 @@ def test_history_clear_busy_during_active_run(store: ControlStore) -> None:
 
 
 class _DeleteFailHarness(FakeHarness):
-    def delete_session(self, session_id: str) -> None:
-        del session_id
+    def delete_binding(self, binding_id: str) -> None:
+        del binding_id
         raise HarnessUnavailable("disk cleanup failed")
 
 
@@ -56,7 +56,7 @@ def test_history_clear_propagates_delete_failure(store: ControlStore) -> None:
             assert exc.code == "UNAVAILABLE"
         else:
             raise AssertionError("expected delete failure to propagate")
-        assert manager.list_messages("sess-1") != ()
+        assert manager.list_messages("sess-1") == ()
     finally:
         manager.close()
 

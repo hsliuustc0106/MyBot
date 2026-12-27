@@ -46,7 +46,17 @@ from host_mcp.api import (
 DEFAULT_SESSION_ID = "sess-1"
 CANCEL_NOTICE = "上一轮已被用户取消，其部分输出未向用户展示"
 RECOVERY_NOTICE = "上一轮运行结果未知，上下文可能不完整"
+UNSTARTED_FAILURE_PREFIX = "unstarted:"
 EventListener = Callable[["SessionEvent"], None]
+
+
+def client_error_message(message: str | None, fallback: str = "harness failed") -> str:
+    if message is None or message == "":
+        return fallback
+    if message.startswith(UNSTARTED_FAILURE_PREFIX):
+        stripped = message[len(UNSTARTED_FAILURE_PREFIX) :]
+        return stripped if stripped else fallback
+    return message
 
 
 @dataclass(frozen=True)
@@ -155,11 +165,11 @@ class SessionManager:
     def send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
         accepted = self._store.accept_send(session_id, operation_id, text)
         if accepted.replayed:
-            self._raise_if_failed_replay(session_id)
+            self._raise_if_failed_replay(accepted)
             return accepted
         try:
             self._ensure_harness_session(session_id)
-        except HarnessError as exc:
+        except BaseException as exc:
             self._fail_unstarted_run(accepted.run_id, exc)
             raise
         turn = _ActiveTurn(
@@ -257,12 +267,8 @@ class SessionManager:
                         operation_id=operation_id,
                         cleared=True,
                     )
-        with contextlib.suppress(HarnessNotFound):
-            self._harness.close_session(session_id)
-        with contextlib.suppress(HarnessNotFound):
-            self._harness.delete_session(session_id)
-        with self._lock:
-            self._opened_sessions.discard(session_id)
+        old_row = self._store.get_harness_binding(session_id)
+        old_binding = None if old_row is None else old_row.binding_id
         binding_id = self._harness.open_session(session_id)
         result = self._store.history_clear(session_id, operation_id)
         self._store.save_harness_binding(
@@ -273,6 +279,9 @@ class SessionManager:
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
             self._opened_sessions.add(session_id)
+        if old_binding is not None and old_binding != binding_id:
+            self._harness.close_binding(old_binding)
+            self._harness.delete_binding(old_binding)
         return result
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
@@ -340,11 +349,11 @@ class SessionManager:
             continuation_id = f"cont-{operation_id}"
             accepted = self._store.accept_continuation(session_id, continuation_id, prompt)
             if accepted.replayed:
-                self._raise_if_failed_replay(session_id)
+                self._raise_if_failed_replay(accepted)
             if not accepted.replayed:
                 try:
                     self._ensure_harness_session(session_id)
-                except HarnessError as exc:
+                except BaseException as exc:
                     self._fail_unstarted_run(accepted.run_id, exc)
                     raise
                 turn = _ActiveTurn(
@@ -462,27 +471,42 @@ class SessionManager:
         with self._lock:
             self._opened_sessions.add(session_id)
 
-    def _fail_unstarted_run(self, run_id: str, exc: HarnessError) -> None:
-        code = "CONFLICT" if exc.code == "SESSION_ALREADY_OWNED" else "UNAVAILABLE"
+    def _fail_unstarted_run(self, run_id: str, exc: BaseException) -> None:
+        if isinstance(exc, HarnessError):
+            code = "CONFLICT" if exc.code == "SESSION_ALREADY_OWNED" else "UNAVAILABLE"
+            detail = exc.message
+        else:
+            code = "INTERNAL"
+            detail = str(exc) or type(exc).__name__
         self._store.commit_terminal(
             run_id,
             TerminalOutcome(
                 status="failed",
                 error_code=code,
-                error_message=exc.message,
+                error_message=f"{UNSTARTED_FAILURE_PREFIX}{detail}",
             ),
         )
 
-    def _raise_if_failed_replay(self, session_id: str) -> None:
-        messages = self._store.list_visible_messages(session_id)
-        for item in reversed(messages):
-            if item.role != "assistant":
+    def _raise_if_failed_replay(self, accepted: AcceptSendResult) -> None:
+        run = self._store.get_run(accepted.run_id)
+        if run.status != "failed":
+            return
+        operation = self._store.reconcile_operation(accepted.operation_id)
+        if operation is None or operation.assistant_message_id is None:
+            return
+        target_id = operation.assistant_message_id
+        for item in self._store.list_visible_messages(accepted.session_id):
+            if item.id != target_id:
                 continue
-            if item.status != "failed":
+            marker = item.error_message or ""
+            if not marker.startswith(UNSTARTED_FAILURE_PREFIX):
                 return
+            detail = client_error_message(marker, "harness unavailable")
             if item.error_code == "CONFLICT":
-                raise HarnessSessionOwned(item.error_message or "session already owned")
-            raise HarnessUnavailable(item.error_message or "harness unavailable")
+                raise HarnessSessionOwned(detail)
+            if item.error_code == "INTERNAL":
+                raise RuntimeError(detail)
+            raise HarnessUnavailable(detail)
         return
 
     def _prompt_text(self, session_id: str, text: str) -> str:
@@ -636,7 +660,7 @@ class SessionManager:
                     if record.error_code:
                         error_code = record.error_code
                     if record.error_message:
-                        error_message = record.error_message
+                        error_message = client_error_message(record.error_message)
                     break
             return {
                 "id": message_id,

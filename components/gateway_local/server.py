@@ -28,7 +28,7 @@ from control_store.api import (
     payload_exceeds_limit,
 )
 from harness.api import HarnessError
-from session_manager.api import SessionEvent, SessionManager
+from session_manager.api import SessionEvent, SessionManager, client_error_message
 
 JsonObject = dict[str, object]
 LOOPBACK_HOST = "127.0.0.1"
@@ -198,6 +198,9 @@ class GatewayLocal:
         except HarnessError as exc:
             await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
             return
+        except Exception:
+            await self._send_error(websocket, request_id, "INTERNAL", "internal error")
+            return
         self._clients[websocket] = opened
         requested = params.get("features")
         negotiated: list[str] = []
@@ -344,6 +347,9 @@ class GatewayLocal:
             return
         except HarnessError as exc:
             await self._send_error(websocket, request_id, _harness_error_code(exc), exc.message)
+            return
+        except Exception:
+            await self._send_error(websocket, request_id, "INTERNAL", "internal error")
             return
         await self._send_error(websocket, request_id, "INVALID", "unknown method")
 
@@ -533,7 +539,7 @@ def _message_payload(record: MessageRecord) -> JsonObject:
             "status": "failed",
             "error": {
                 "code": record.error_code or "UNAVAILABLE",
-                "message": record.error_message or "harness failed",
+                "message": client_error_message(record.error_message),
             },
         }
     return {"id": record.id, "role": "assistant", "status": record.status}

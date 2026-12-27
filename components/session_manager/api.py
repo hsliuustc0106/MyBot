@@ -10,6 +10,7 @@ from session_manager.manager import (
     SessionEvent,
     SessionManager,
     StateSnapshot,
+    client_error_message,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "SessionEvent",
     "SessionManager",
     "StateSnapshot",
+    "client_error_message",
 ]

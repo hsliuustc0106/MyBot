@@ -13,7 +13,15 @@ OperationId = NonEmptyString
 RunId = NonEmptyString
 MessageId = NonEmptyString
 FeatureName = NonEmptyString
-ErrorCode = Literal["BUSY", "CONFLICT", "NOT_FOUND", "UNAVAILABLE", "UNAUTHORIZED", "INVALID"]
+ErrorCode = Literal[
+    "BUSY",
+    "CONFLICT",
+    "NOT_FOUND",
+    "UNAVAILABLE",
+    "UNAUTHORIZED",
+    "INVALID",
+    "INTERNAL",
+]
 SessionState = Literal["idle", "running"]
 OperationStatus = Literal["accepted", "running", "completed", "cancelled", "failed", "unknown"]
 RequestId = NonEmptyString
