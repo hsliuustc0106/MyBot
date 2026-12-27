@@ -80,6 +80,7 @@ class DshHarness:
         self._live_bindings: set[str] = set()
         self._durable: dict[str, bool] = {}
         self._turns: dict[str, _TurnSlot] = {}
+        self._cancelled_bindings: set[str] = set()
         self._updates: list[JsonDict] = []
         self._disconnected = threading.Event()
         self._late_updates_after_cancel = 0
@@ -237,6 +238,7 @@ class DshHarness:
             if session_id in self._turns:
                 raise HarnessInvalid("session already has an active turn")
             self._turns[session_id] = slot
+            self._cancelled_bindings.discard(binding_id)
         self._disconnected.clear()
 
         def _run_prompt() -> None:
@@ -296,6 +298,7 @@ class DshHarness:
             slot = self._turns.get(session_id)
             if slot is not None and slot.run_id == run_id:
                 slot.cancel_returned = True
+                self._cancelled_bindings.add(binding_id)
 
     def binding_is_durable(self, session_id: str) -> bool:
         return self._durable.get(session_id, False)
@@ -339,8 +342,10 @@ class DshHarness:
         with self._state_lock:
             self._updates.append(params)
             slot = None if session_id is None else self._turns.get(session_id)
-            if slot is not None and slot.cancel_returned:
-                slot.late_updates_after_cancel += 1
+            cancelled = isinstance(binding_id, str) and binding_id in self._cancelled_bindings
+            if cancelled or (slot is not None and slot.cancel_returned):
+                if slot is not None:
+                    slot.late_updates_after_cancel += 1
                 self._late_updates_after_cancel += 1
             typed_update = as_json_dict(params.get("update"))
             if (
