@@ -223,6 +223,23 @@ class ControlStore:
     ) -> HistoryClearResult:
         return self._writer.submit(lambda: self._history_clear(session_id, operation_id))
 
+    def history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None = None,
+        *,
+        durable: bool = True,
+    ) -> HistoryClearResult:
+        return self._writer.submit(
+            lambda: self._history_clear_and_rebind(
+                session_id,
+                new_binding,
+                operation_id,
+                durable=durable,
+            )
+        )
+
     def reconcile_operation(self, operation_id: str) -> OperationRecord | None:
         return self._read(lambda conn: self._operation(conn, operation_id))
 
@@ -794,6 +811,68 @@ class ControlStore:
         if phase == 2:
             self._clear_phase_3(session_id, operation_id)
             self._maybe_crash(3)
+        return HistoryClearResult(session_id=session_id, operation_id=operation_id, cleared=True)
+
+    def _history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None,
+        *,
+        durable: bool,
+    ) -> HistoryClearResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_session(conn, session_id)
+            if self._active_run(conn, session_id) is not None:
+                raise ControlStoreBusy()
+            if operation_id is not None:
+                existing = self._operation(conn, operation_id)
+                if existing is not None:
+                    if existing.kind != "history.clear" or existing.session_id != session_id:
+                        raise ControlStoreConflict()
+                    if existing.status == "completed":
+                        conn.execute("COMMIT")
+                        return HistoryClearResult(
+                            session_id=session_id,
+                            operation_id=operation_id,
+                            cleared=True,
+                        )
+            now = _now()
+            conn.execute(
+                "UPDATE messages SET visible = 0 WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO harness_bindings (session_id, binding_id, durable, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    binding_id = excluded.binding_id,
+                    durable = excluded.durable,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, new_binding, 1 if durable else 0, now),
+            )
+            conn.execute("DELETE FROM tombstones WHERE session_id = ?", (session_id,))
+            conn.execute("UPDATE sessions SET clear_phase = 0 WHERE id = ?", (session_id,))
+            if operation_id is not None:
+                conn.execute(
+                    """
+                    INSERT INTO operations (
+                        id, session_id, kind, payload_text, status, created_at
+                    ) VALUES (?, ?, 'history.clear', NULL, 'completed', ?)
+                    ON CONFLICT(id) DO UPDATE SET status = 'completed'
+                    """,
+                    (operation_id, session_id, now),
+                )
+            self._append_event(conn, session_id, None, "history.clear.phase3", {})
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        self._converge_pending_approvals(session_id, "cancelled")
         return HistoryClearResult(session_id=session_id, operation_id=operation_id, cleared=True)
 
     def _clear_phase_1(self, session_id: str, operation_id: str | None) -> None:

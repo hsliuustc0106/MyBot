@@ -199,6 +199,9 @@ class FakeHarness:
         return binding_id
 
     def resume_session(self, session_id: str, binding_id: str) -> None:
+        current = self._bindings.get(session_id)
+        if current is not None and current != binding_id:
+            raise HarnessInvalid("binding mismatch")
         owner = self._owners.get(binding_id)
         if owner is None:
             raise HarnessNotFound()
@@ -235,7 +238,8 @@ class FakeHarness:
         session_id = self._owners.get(binding_id)
         if session_id is None:
             raise HarnessNotFound()
-        if binding_id not in self._closed_bindings:
+        current = self._bindings.get(session_id)
+        if current == binding_id and binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
         self._owners.pop(binding_id, None)
         self._closed_bindings.discard(binding_id)

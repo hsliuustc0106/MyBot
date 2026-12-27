@@ -143,7 +143,11 @@ class DshHarness:
 
     def close_binding(self, binding_id: str) -> None:
         client = self._require_client()
-        client.close_session(binding_id)
+        try:
+            client.close_session(binding_id)
+        except Exception:
+            self._closed_bindings.add(binding_id)
+            raise
         self._closed_bindings.add(binding_id)
         for session_id, current in self._bindings.items():
             if current != binding_id:
@@ -163,7 +167,10 @@ class DshHarness:
         self.delete_binding(binding_id)
 
     def delete_binding(self, binding_id: str) -> None:
-        if binding_id not in self._closed_bindings:
+        current_ids = [
+            session_id for session_id, current in self._bindings.items() if current == binding_id
+        ]
+        if current_ids and binding_id not in self._closed_bindings:
             raise HarnessInvalid("session must be closed before deletion")
         delete_closed_session(self.dsh_home, binding_id)
         self._closed_bindings.discard(binding_id)

@@ -17,7 +17,6 @@ from control_store.api import (
     ControlStoreConflict,
     ControlStoreError,
     ControlStoreNotFound,
-    HarnessBinding,
     HistoryClearResult,
     MessageRecord,
     OperationRecord,
@@ -275,15 +274,14 @@ class SessionManager:
         old_binding = None if old_row is None else old_row.binding_id
         binding_id = self._harness.open_session(session_id)
         try:
-            result = self._store.history_clear(session_id, operation_id)
-            self._store.save_harness_binding(
+            result = self._store.history_clear_and_rebind(
                 session_id,
                 binding_id,
+                operation_id,
                 durable=self._harness.binding_is_durable(session_id),
             )
         except BaseException:
             self._discard_uncommitted_binding(session_id, binding_id, old_binding)
-            self._restore_store_binding(session_id, old_row)
             raise
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
@@ -291,6 +289,7 @@ class SessionManager:
         if old_binding is not None and old_binding != binding_id:
             with contextlib.suppress(HarnessNotFound):
                 self._harness.close_binding(old_binding)
+            with contextlib.suppress(HarnessNotFound):
                 self._harness.delete_binding(old_binding)
         return result
 
@@ -300,25 +299,19 @@ class SessionManager:
         new_binding: str,
         old_binding: str | None,
     ) -> None:
-        with contextlib.suppress(HarnessError):
+        try:
             self._harness.close_binding(new_binding)
-        with contextlib.suppress(HarnessError):
+        except HarnessError:
+            LOGGER.exception("failed to close uncommitted harness binding")
+        try:
             self._harness.delete_binding(new_binding)
+        except HarnessError:
+            LOGGER.exception("failed to delete uncommitted harness binding")
         if old_binding is not None:
-            with contextlib.suppress(HarnessError):
+            try:
                 self._harness.resume_session(session_id, old_binding)
-
-    def _restore_store_binding(self, session_id: str, old_row: HarnessBinding | None) -> None:
-        if old_row is None or old_row.binding_id is None:
-            return
-        current = self._store.get_harness_binding(session_id)
-        if current is not None and current.binding_id == old_row.binding_id:
-            return
-        self._store.save_harness_binding(
-            session_id,
-            old_row.binding_id,
-            durable=old_row.durable,
-        )
+            except HarnessError:
+                LOGGER.exception("failed to restore previous harness binding")
 
     def list_approvals(self, session_id: str) -> tuple[dict[str, object], ...]:
         rows = self._store.list_pending_approvals(session_id)
