@@ -1,0 +1,12 @@
+{
+  "id": "req-slist",
+  "result": {
+    "sessions": [
+      {
+        "session_id": "sess-1",
+        "title": "默认会话",
+        "status": "idle"
+      }
+    ]
+  }
+}

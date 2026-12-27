@@ -1,0 +1,8 @@
+{
+  "event": "session.status",
+  "params": {
+    "session_id": "sess-2",
+    "status": "renamed",
+    "title": "日记"
+  }
+}

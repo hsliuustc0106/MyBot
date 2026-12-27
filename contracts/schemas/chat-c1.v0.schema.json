@@ -77,6 +77,70 @@
       "result": {
         "$ref": "#/$defs/ApprovalResolveResult"
       }
+    },
+    "session.list": {
+      "params": {
+        "$ref": "#/$defs/SessionListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionListResult"
+      }
+    },
+    "session.create": {
+      "params": {
+        "$ref": "#/$defs/SessionCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionCreateResult"
+      }
+    },
+    "session.rename": {
+      "params": {
+        "$ref": "#/$defs/SessionRenameParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionRenameResult"
+      }
+    },
+    "session.delete": {
+      "params": {
+        "$ref": "#/$defs/SessionDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionDeleteResult"
+      }
+    },
+    "queue.list": {
+      "params": {
+        "$ref": "#/$defs/QueueListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/QueueListResult"
+      }
+    },
+    "queue.edit": {
+      "params": {
+        "$ref": "#/$defs/QueueEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/QueueEditResult"
+      }
+    },
+    "queue.cancel": {
+      "params": {
+        "$ref": "#/$defs/QueueCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/QueueCancelResult"
+      }
+    },
+    "note.undo": {
+      "params": {
+        "$ref": "#/$defs/NoteUndoParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NoteUndoResult"
+      }
     }
   },
   "events": {
@@ -94,6 +158,18 @@
     },
     "approval.requested": {
       "$ref": "#/$defs/ApprovalRequestedParams"
+    },
+    "session.status": {
+      "$ref": "#/$defs/SessionStatusParams"
+    },
+    "queue.updated": {
+      "$ref": "#/$defs/QueueUpdatedParams"
+    },
+    "tool.progress": {
+      "$ref": "#/$defs/ToolProgressParams"
+    },
+    "note.written": {
+      "$ref": "#/$defs/NoteWrittenParams"
     }
   },
   "$defs": {
@@ -429,30 +505,9 @@
         "text": {
           "type": "string",
           "minLength": 1
-        }
-      }
-    },
-    "MessageSendResult": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "session_id",
-        "operation_id",
-        "user_message_id",
-        "run_id"
-      ],
-      "properties": {
-        "session_id": {
-          "$ref": "#/$defs/SessionId"
         },
-        "operation_id": {
-          "$ref": "#/$defs/OperationId"
-        },
-        "user_message_id": {
-          "$ref": "#/$defs/MessageId"
-        },
-        "run_id": {
-          "$ref": "#/$defs/RunId"
+        "mode": {
+          "$ref": "#/$defs/MessageSendMode"
         }
       }
     },
@@ -1007,6 +1062,30 @@
         },
         {
           "$ref": "#/$defs/ApprovalResolveRequest"
+        },
+        {
+          "$ref": "#/$defs/SessionListRequest"
+        },
+        {
+          "$ref": "#/$defs/SessionCreateRequest"
+        },
+        {
+          "$ref": "#/$defs/SessionRenameRequest"
+        },
+        {
+          "$ref": "#/$defs/SessionDeleteRequest"
+        },
+        {
+          "$ref": "#/$defs/QueueListRequest"
+        },
+        {
+          "$ref": "#/$defs/QueueEditRequest"
+        },
+        {
+          "$ref": "#/$defs/QueueCancelRequest"
+        },
+        {
+          "$ref": "#/$defs/NoteUndoRequest"
         }
       ]
     },
@@ -1126,6 +1205,18 @@
         },
         {
           "$ref": "#/$defs/ApprovalRequestedEvent"
+        },
+        {
+          "$ref": "#/$defs/SessionStatusEvent"
+        },
+        {
+          "$ref": "#/$defs/QueueUpdatedEvent"
+        },
+        {
+          "$ref": "#/$defs/ToolProgressEvent"
+        },
+        {
+          "$ref": "#/$defs/NoteWrittenEvent"
         }
       ]
     },
@@ -1329,6 +1420,778 @@
         },
         "params": {
           "$ref": "#/$defs/ApprovalRequestedParams"
+        }
+      }
+    },
+    "MessageSendStartedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "operation_id",
+        "user_message_id",
+        "run_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "user_message_id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      }
+    },
+    "MessageSendQueuedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "operation_id",
+        "queue_id",
+        "status",
+        "position"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "queue_id": {
+          "$ref": "#/$defs/QueueId"
+        },
+        "status": {
+          "type": "string",
+          "const": "queued"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "MessageSendResult": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MessageSendStartedResult"
+        },
+        {
+          "$ref": "#/$defs/MessageSendQueuedResult"
+        }
+      ]
+    },
+    "MessageSendMode": {
+      "type": "string",
+      "enum": [
+        "queue",
+        "interrupt"
+      ]
+    },
+    "QueueId": {
+      "$ref": "#/$defs/NonEmptyString"
+    },
+    "WriteId": {
+      "$ref": "#/$defs/NonEmptyString"
+    },
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SessionTitle": {
+      "$ref": "#/$defs/NonEmptyString"
+    },
+    "SessionListStatus": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "running",
+        "pending_approval"
+      ]
+    },
+    "SessionStatusKind": {
+      "type": "string",
+      "enum": [
+        "running",
+        "pending_approval",
+        "idle",
+        "renamed",
+        "deleted"
+      ]
+    },
+    "ToolProgressStatus": {
+      "type": "string",
+      "enum": [
+        "started",
+        "running",
+        "completed",
+        "failed"
+      ]
+    },
+    "SessionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "title",
+        "status"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionListStatus"
+        }
+      }
+    },
+    "SessionListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "SessionListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessions"
+      ],
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          }
+        }
+      }
+    },
+    "SessionCreateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id"
+      ],
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        }
+      }
+    },
+    "SessionCreateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "title",
+        "status"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionListStatus"
+        }
+      }
+    },
+    "SessionRenameParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "title",
+        "operation_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
+      }
+    },
+    "SessionRenameResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "title",
+        "status"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionListStatus"
+        }
+      }
+    },
+    "SessionDeleteParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "operation_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
+      }
+    },
+    "SessionDeleteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      }
+    },
+    "SessionStatusParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "status"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionStatusKind"
+        },
+        "title": {
+          "$ref": "#/$defs/SessionTitle"
+        }
+      }
+    },
+    "QueueItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queue_id",
+        "operation_id",
+        "text",
+        "position"
+      ],
+      "properties": {
+        "queue_id": {
+          "$ref": "#/$defs/QueueId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "QueueListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        }
+      }
+    },
+    "QueueListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "items"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          }
+        }
+      }
+    },
+    "QueueEditParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "queue_id",
+        "operation_id",
+        "text"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "queue_id": {
+          "$ref": "#/$defs/QueueId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "QueueEditResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "item"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "item": {
+          "$ref": "#/$defs/QueueItem"
+        }
+      }
+    },
+    "QueueCancelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "queue_id",
+        "operation_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "queue_id": {
+          "$ref": "#/$defs/QueueId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
+      }
+    },
+    "QueueCancelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "queue_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "queue_id": {
+          "$ref": "#/$defs/QueueId"
+        }
+      }
+    },
+    "QueueUpdatedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "items"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          }
+        }
+      }
+    },
+    "ToolProgressParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "run_id",
+        "invocation_id",
+        "tool",
+        "status",
+        "elapsed_ms",
+        "arguments",
+        "result_summary"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/InvocationId"
+        },
+        "tool": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolProgressStatus"
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "result_summary": {
+          "type": "string"
+        }
+      }
+    },
+    "NoteWrittenParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "write_id",
+        "path",
+        "summary",
+        "sha256"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "write_id": {
+          "$ref": "#/$defs/WriteId"
+        },
+        "path": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256Hex"
+        }
+      }
+    },
+    "NoteUndoParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "write_id",
+        "operation_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "write_id": {
+          "$ref": "#/$defs/WriteId"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OperationId"
+        }
+      }
+    },
+    "NoteUndoResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "write_id",
+        "status"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "write_id": {
+          "$ref": "#/$defs/WriteId"
+        },
+        "status": {
+          "type": "string",
+          "const": "undone"
+        }
+      }
+    },
+    "SessionListRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.list"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionListParams"
+        }
+      }
+    },
+    "SessionCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.create"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionCreateParams"
+        }
+      }
+    },
+    "SessionRenameRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.rename"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionRenameParams"
+        }
+      }
+    },
+    "SessionDeleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.delete"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionDeleteParams"
+        }
+      }
+    },
+    "QueueListRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "queue.list"
+        },
+        "params": {
+          "$ref": "#/$defs/QueueListParams"
+        }
+      }
+    },
+    "QueueEditRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "queue.edit"
+        },
+        "params": {
+          "$ref": "#/$defs/QueueEditParams"
+        }
+      }
+    },
+    "QueueCancelRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "queue.cancel"
+        },
+        "params": {
+          "$ref": "#/$defs/QueueCancelParams"
+        }
+      }
+    },
+    "NoteUndoRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string",
+          "const": "note.undo"
+        },
+        "params": {
+          "$ref": "#/$defs/NoteUndoParams"
+        }
+      }
+    },
+    "SessionStatusEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "params"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "session.status"
+        },
+        "params": {
+          "$ref": "#/$defs/SessionStatusParams"
+        }
+      }
+    },
+    "QueueUpdatedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "params"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "queue.updated"
+        },
+        "params": {
+          "$ref": "#/$defs/QueueUpdatedParams"
+        }
+      }
+    },
+    "ToolProgressEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "params"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "tool.progress"
+        },
+        "params": {
+          "$ref": "#/$defs/ToolProgressParams"
+        }
+      }
+    },
+    "NoteWrittenEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "params"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "note.written"
+        },
+        "params": {
+          "$ref": "#/$defs/NoteWrittenParams"
         }
       }
     }

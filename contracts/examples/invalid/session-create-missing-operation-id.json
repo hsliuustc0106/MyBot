@@ -1,0 +1,7 @@
+{
+  "id": "req-screate",
+  "method": "session.create",
+  "params": {
+    "title": "笔记"
+  }
+}

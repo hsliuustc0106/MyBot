@@ -9,7 +9,9 @@ CHAT_C1_WS_URL when that variable is set.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+from dataclasses import dataclass, field
 from typing import cast
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -17,6 +19,62 @@ from websockets.asyncio.server import Server, ServerConnection, serve
 from testing.chat_c1.fake_server import send_json
 
 JsonObject = dict[str, object]
+
+KNOWN_FEATURES = (
+    "host.approval",
+    "session.multi",
+    "turn.queue",
+    "tool.progress",
+    "note.undo",
+)
+FEATURE_METHODS = {
+    "session.list": "session.multi",
+    "session.create": "session.multi",
+    "session.rename": "session.multi",
+    "session.delete": "session.multi",
+    "queue.list": "turn.queue",
+    "queue.edit": "turn.queue",
+    "queue.cancel": "turn.queue",
+    "note.undo": "note.undo",
+}
+
+
+@dataclass
+class _QueueItem:
+    queue_id: str
+    operation_id: str
+    text: str
+
+
+@dataclass
+class _NoteWrite:
+    write_id: str
+    session_id: str
+    path: str
+    summary: str
+    sha256: str
+    content: str
+    undone: bool = False
+
+
+@dataclass
+class _Session:
+    session_id: str
+    title: str
+    messages: list[JsonObject] = field(default_factory=lambda: [])
+    operations: dict[str, JsonObject] = field(default_factory=lambda: {})
+    active_run: JsonObject | None = None
+    state: str = "idle"
+    queue: list[_QueueItem] = field(default_factory=lambda: [])
+    stream_task: asyncio.Task[None] | None = None
+    pending_approval: bool = False
+
+
+@dataclass
+class _Connection:
+    websocket: ServerConnection
+    session_id: str
+    features: frozenset[str]
 
 
 class ReferenceChatServer:
@@ -27,14 +85,49 @@ class ReferenceChatServer:
         self._server: Server | None = None
         self.url = ""
         self.session_id = "sess-1"
-        self.messages: list[JsonObject] = []
-        self.operations: dict[str, JsonObject] = {}
-        self.active_run: JsonObject | None = None
-        self.state = "idle"
+        self._sessions: dict[str, _Session] = {
+            "sess-1": _Session(session_id="sess-1", title="default")
+        }
         self._killed = False
         self._clients: list[ServerConnection] = []
-        self._stream_task: asyncio.Task[None] | None = None
+        self._connections: dict[ServerConnection, _Connection] = {}
+        self._idempotent: dict[str, JsonObject] = {}
+        self._notes: dict[str, _NoteWrite] = {}
+        self._next_session = 2
+        self._next_queue = 1
         self.chunk_delay = 0.05
+
+    @property
+    def messages(self) -> list[JsonObject]:
+        return self._sessions[self.session_id].messages
+
+    @property
+    def operations(self) -> dict[str, JsonObject]:
+        return self._sessions[self.session_id].operations
+
+    @property
+    def active_run(self) -> JsonObject | None:
+        return self._sessions[self.session_id].active_run
+
+    @active_run.setter
+    def active_run(self, value: JsonObject | None) -> None:
+        self._sessions[self.session_id].active_run = value
+
+    @property
+    def state(self) -> str:
+        return self._sessions[self.session_id].state
+
+    @state.setter
+    def state(self, value: str) -> None:
+        self._sessions[self.session_id].state = value
+
+    @property
+    def _stream_task(self) -> asyncio.Task[None] | None:
+        return self._sessions[self.session_id].stream_task
+
+    @_stream_task.setter
+    def _stream_task(self, value: asyncio.Task[None] | None) -> None:
+        self._sessions[self.session_id].stream_task = value
 
     async def start(self) -> str:
         self._server = await serve(self._on_client, "127.0.0.1", 0)
@@ -53,26 +146,88 @@ class ReferenceChatServer:
 
     async def kill(self) -> None:
         self._killed = True
-        if self._stream_task is not None:
-            self._stream_task.cancel()
-            self._stream_task = None
-        if self.active_run is not None:
-            operation_id = str(self.active_run["operation_id"])
-            run_id = self.active_run["run_id"]
-            self.operations[operation_id]["status"] = "unknown"
-            self.operations[operation_id]["run_id"] = run_id
+        session = self._sessions[self.session_id]
+        if session.stream_task is not None:
+            session.stream_task.cancel()
+            session.stream_task = None
+        if session.active_run is not None:
+            operation_id = str(session.active_run["operation_id"])
+            run_id = session.active_run["run_id"]
+            session.operations[operation_id]["status"] = "unknown"
+            session.operations[operation_id]["run_id"] = run_id
             assistant: JsonObject = {
                 "id": "msg-unknown",
                 "role": "assistant",
                 "status": "unknown",
             }
-            self.messages.append(assistant)
-            self.active_run = None
-            self.state = "idle"
+            session.messages.append(assistant)
+            session.active_run = None
+            session.state = "idle"
         clients = list(self._clients)
         self._clients.clear()
         for client in clients:
             await client.close()
+
+    async def publish_tool_progress(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        invocation_id: str,
+        tool: str,
+        status: str,
+        elapsed_ms: int,
+        arguments: JsonObject,
+        result_summary: str,
+    ) -> None:
+        await self._broadcast(
+            "tool.progress",
+            {
+                "session_id": session_id,
+                "run_id": run_id,
+                "invocation_id": invocation_id,
+                "tool": tool,
+                "status": status,
+                "elapsed_ms": elapsed_ms,
+                "arguments": arguments,
+                "result_summary": result_summary,
+            },
+            required_feature="tool.progress",
+        )
+
+    async def publish_note_written(
+        self,
+        *,
+        session_id: str,
+        write_id: str,
+        path: str,
+        summary: str,
+        content: str,
+    ) -> str:
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self._notes[write_id] = _NoteWrite(
+            write_id=write_id,
+            session_id=session_id,
+            path=path,
+            summary=summary,
+            sha256=digest,
+            content=content,
+        )
+        await self._broadcast(
+            "note.written",
+            {
+                "session_id": session_id,
+                "write_id": write_id,
+                "path": path,
+                "summary": summary,
+                "sha256": digest,
+            },
+            required_feature="note.undo",
+        )
+        return digest
+
+    def mutate_note(self, write_id: str, content: str) -> None:
+        self._notes[write_id].content = content
 
     async def _on_client(self, websocket: ServerConnection) -> None:
         self._clients.append(websocket)
@@ -111,14 +266,24 @@ class ReferenceChatServer:
                     )
                     continue
                 opened = True
+                negotiated = self._negotiate(typed_params.get("features"))
+                requested_session = typed_params.get("session_id")
+                session_id = self.session_id
+                if isinstance(requested_session, str) and requested_session in self._sessions:
+                    session_id = requested_session
+                self._connections[websocket] = _Connection(
+                    websocket=websocket,
+                    session_id=session_id,
+                    features=frozenset(negotiated),
+                )
                 await send_json(
                     websocket,
                     {
                         "id": request_id,
                         "result": {
                             "protocol": "CHAT-C1/v0",
-                            "session_id": self.session_id,
-                            "features": [],
+                            "session_id": session_id,
+                            "features": negotiated,
                         },
                     },
                 )
@@ -134,6 +299,17 @@ class ReferenceChatServer:
                 continue
             await self._dispatch(websocket, request_id, method, typed_params)
 
+    def _negotiate(self, raw: object) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        typed_raw = cast(list[object], raw)
+        requested = [item for item in typed_raw if isinstance(item, str)]
+        negotiated: list[str] = []
+        for feature in KNOWN_FEATURES:
+            if feature in requested and feature not in negotiated:
+                negotiated.append(feature)
+        return negotiated
+
     async def _dispatch(
         self,
         websocket: ServerConnection,
@@ -141,33 +317,53 @@ class ReferenceChatServer:
         method: str,
         params: JsonObject,
     ) -> None:
+        connection = self._connections[websocket]
+        required = FEATURE_METHODS.get(method)
+        if required is not None and required not in connection.features:
+            await self._error(websocket, request_id, "INVALID", f"{required} required")
+            return
+        if method == "session.list":
+            await self._session_list(websocket, request_id)
+            return
+        if method == "session.create":
+            await self._session_create(websocket, request_id, params)
+            return
+        if method == "session.rename":
+            await self._session_rename(websocket, request_id, params)
+            return
+        if method == "session.delete":
+            await self._session_delete(websocket, request_id, params)
+            return
+        session = self._resolve_session(connection, params)
+        if session is None:
+            await self._error(websocket, request_id, "NOT_FOUND", "unknown session")
+            return
         if method == "message.list":
             await send_json(
                 websocket,
                 {
                     "id": request_id,
-                    "result": {"session_id": self.session_id, "messages": list(self.messages)},
+                    "result": {
+                        "session_id": session.session_id,
+                        "messages": list(session.messages),
+                    },
                 },
             )
             return
         if method == "message.send":
-            await self._send(websocket, request_id, params)
+            await self._send(websocket, request_id, params, session, connection)
             return
         if method == "reply.stop":
-            await self._stop(websocket, request_id)
+            await self._stop(websocket, request_id, session)
             return
         if method == "operation.get":
             operation_id = params.get("operation_id")
-            if not isinstance(operation_id, str) or operation_id not in self.operations:
-                await send_json(
-                    websocket,
-                    {
-                        "id": request_id,
-                        "error": {"code": "NOT_FOUND", "message": "unknown operation"},
-                    },
-                )
+            if not isinstance(operation_id, str) or operation_id not in session.operations:
+                await self._error(websocket, request_id, "NOT_FOUND", "unknown operation")
                 return
-            await send_json(websocket, {"id": request_id, "result": self.operations[operation_id]})
+            await send_json(
+                websocket, {"id": request_id, "result": session.operations[operation_id]}
+            )
             return
         if method == "state.sync":
             await send_json(
@@ -175,30 +371,175 @@ class ReferenceChatServer:
                 {
                     "id": request_id,
                     "result": {
-                        "session_id": self.session_id,
-                        "state": self.state,
-                        "active_run": self.active_run,
-                        "last_message_id": self.messages[-1]["id"] if self.messages else None,
+                        "session_id": session.session_id,
+                        "state": session.state,
+                        "active_run": session.active_run,
+                        "last_message_id": session.messages[-1]["id"] if session.messages else None,
                     },
                 },
             )
             return
         if method == "history.clear":
-            if self.state == "running":
-                await send_json(
-                    websocket,
-                    {"id": request_id, "error": {"code": "BUSY", "message": "session is busy"}},
-                )
+            if session.state == "running":
+                await self._error(websocket, request_id, "BUSY", "session is busy")
                 return
-            self.messages.clear()
+            session.messages.clear()
             await send_json(
                 websocket,
-                {"id": request_id, "result": {"session_id": self.session_id}},
+                {"id": request_id, "result": {"session_id": session.session_id}},
             )
             return
-        await send_json(
-            websocket,
-            {"id": request_id, "error": {"code": "INVALID", "message": "unknown method"}},
+        if method == "queue.list":
+            await send_json(
+                websocket,
+                {
+                    "id": request_id,
+                    "result": {
+                        "session_id": session.session_id,
+                        "items": self._queue_payload(session),
+                    },
+                },
+            )
+            return
+        if method == "queue.edit":
+            await self._queue_edit(websocket, request_id, params, session)
+            return
+        if method == "queue.cancel":
+            await self._queue_cancel(websocket, request_id, params, session)
+            return
+        if method == "note.undo":
+            await self._note_undo(websocket, request_id, params, session)
+            return
+        await self._error(websocket, request_id, "INVALID", "unknown method")
+
+    def _resolve_session(self, connection: _Connection, params: JsonObject) -> _Session | None:
+        requested = params.get("session_id")
+        if "session.multi" in connection.features:
+            if not isinstance(requested, str):
+                return None
+            return self._sessions.get(requested)
+        if requested != connection.session_id:
+            return None
+        return self._sessions.get(connection.session_id)
+
+    async def _session_list(self, websocket: ServerConnection, request_id: str) -> None:
+        sessions = [
+            {
+                "session_id": item.session_id,
+                "title": item.title,
+                "status": self._list_status(item),
+            }
+            for item in self._sessions.values()
+        ]
+        await send_json(websocket, {"id": request_id, "result": {"sessions": sessions}})
+
+    def _list_status(self, session: _Session) -> str:
+        if session.pending_approval:
+            return "pending_approval"
+        if session.state == "running":
+            return "running"
+        return "idle"
+
+    async def _session_create(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+    ) -> None:
+        operation_id = params.get("operation_id")
+        if not isinstance(operation_id, str) or operation_id == "":
+            await self._error(websocket, request_id, "INVALID", "bad create params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        title = params.get("title")
+        if title is None:
+            title_text = f"session-{self._next_session}"
+        elif isinstance(title, str) and title:
+            title_text = title
+        else:
+            await self._error(websocket, request_id, "INVALID", "bad title")
+            return
+        session_id = f"sess-{self._next_session}"
+        self._next_session += 1
+        session = _Session(session_id=session_id, title=title_text)
+        self._sessions[session_id] = session
+        result: JsonObject = {
+            "session_id": session_id,
+            "title": title_text,
+            "status": "idle",
+        }
+        self._store_replay(operation_id, params, result)
+        await send_json(websocket, {"id": request_id, "result": result})
+        await self._emit_status(session, "idle")
+
+    async def _session_rename(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+    ) -> None:
+        operation_id = params.get("operation_id")
+        session_id = params.get("session_id")
+        title = params.get("title")
+        if (
+            not isinstance(operation_id, str)
+            or not isinstance(session_id, str)
+            or not isinstance(title, str)
+            or title == ""
+        ):
+            await self._error(websocket, request_id, "INVALID", "bad rename params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        session = self._sessions.get(session_id)
+        if session is None:
+            await self._error(websocket, request_id, "NOT_FOUND", "unknown session")
+            return
+        session.title = title
+        result: JsonObject = {
+            "session_id": session_id,
+            "title": title,
+            "status": self._list_status(session),
+        }
+        self._store_replay(operation_id, params, result)
+        await send_json(websocket, {"id": request_id, "result": result})
+        await self._emit_status(session, "renamed")
+
+    async def _session_delete(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+    ) -> None:
+        operation_id = params.get("operation_id")
+        session_id = params.get("session_id")
+        if not isinstance(operation_id, str) or not isinstance(session_id, str):
+            await self._error(websocket, request_id, "INVALID", "bad delete params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        session = self._sessions.get(session_id)
+        if session is None:
+            await self._error(websocket, request_id, "NOT_FOUND", "unknown session")
+            return
+        if session.state == "running":
+            await self._error(websocket, request_id, "BUSY", "session is busy")
+            return
+        del self._sessions[session_id]
+        result: JsonObject = {"session_id": session_id}
+        self._store_replay(operation_id, params, result)
+        await send_json(websocket, {"id": request_id, "result": result})
+        await self._broadcast(
+            "session.status",
+            {"session_id": session_id, "status": "deleted"},
+            required_feature="session.multi",
         )
 
     async def _send(
@@ -206,94 +547,133 @@ class ReferenceChatServer:
         websocket: ServerConnection,
         request_id: str,
         params: JsonObject,
+        session: _Session,
+        connection: _Connection,
     ) -> None:
         operation_id = params.get("operation_id")
         text = params.get("text")
+        mode = params.get("mode")
         if not isinstance(operation_id, str) or not isinstance(text, str):
-            await send_json(
-                websocket,
-                {"id": request_id, "error": {"code": "INVALID", "message": "bad send params"}},
-            )
+            await self._error(websocket, request_id, "INVALID", "bad send params")
             return
-        existing = self.operations.get(operation_id)
+        if mode is not None:
+            if "turn.queue" not in connection.features:
+                await self._error(websocket, request_id, "INVALID", "turn.queue required")
+                return
+            if mode not in {"queue", "interrupt"}:
+                await self._error(websocket, request_id, "INVALID", "bad mode")
+                return
+        existing = session.operations.get(operation_id)
         if existing is not None:
             previous = existing.get("text")
-            if previous != text:
-                await send_json(
-                    websocket,
-                    {
-                        "id": request_id,
-                        "error": {"code": "CONFLICT", "message": "operation payload mismatch"},
-                    },
-                )
+            previous_mode = existing.get("mode")
+            if previous != text or previous_mode != mode:
+                await self._error(websocket, request_id, "CONFLICT", "operation payload mismatch")
                 return
-            await send_json(
-                websocket,
-                {
-                    "id": request_id,
-                    "result": {
-                        "session_id": self.session_id,
-                        "operation_id": operation_id,
-                        "user_message_id": existing["user_message_id"],
-                        "run_id": existing["run_id"],
-                    },
-                },
-            )
-            return
-        if self.state == "running":
-            await send_json(
-                websocket,
-                {"id": request_id, "error": {"code": "BUSY", "message": "session is busy"}},
-            )
-            return
+            result = existing.get("send_result")
+            if isinstance(result, dict):
+                await send_json(websocket, {"id": request_id, "result": result})
+                return
+        if session.state == "running":
+            if mode == "queue":
+                await self._enqueue(websocket, request_id, session, operation_id, text, mode)
+                return
+            if mode == "interrupt":
+                await self._cancel_running(session, emit=True)
+            else:
+                await self._error(websocket, request_id, "BUSY", "session is busy")
+                return
+        result = self._prepare_run(session, operation_id, text, mode)
+        await send_json(websocket, {"id": request_id, "result": result})
+        await self._launch_run(session, operation_id, text)
+
+    async def _enqueue(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        session: _Session,
+        operation_id: str,
+        text: str,
+        mode: object,
+    ) -> None:
+        queue_id = f"q-{self._next_queue}"
+        self._next_queue += 1
+        session.queue.append(_QueueItem(queue_id=queue_id, operation_id=operation_id, text=text))
+        result: JsonObject = {
+            "session_id": session.session_id,
+            "operation_id": operation_id,
+            "queue_id": queue_id,
+            "status": "queued",
+            "position": len(session.queue),
+        }
+        session.operations[operation_id] = {
+            "session_id": session.session_id,
+            "operation_id": operation_id,
+            "status": "accepted",
+            "text": text,
+            "mode": mode,
+            "send_result": result,
+        }
+        await send_json(websocket, {"id": request_id, "result": result})
+        await self._emit_queue(session)
+
+    def _prepare_run(
+        self,
+        session: _Session,
+        operation_id: str,
+        text: str,
+        mode: object,
+    ) -> JsonObject:
         user_id = f"msg-u-{operation_id}"
         run_id = f"run-{operation_id}"
-        self.messages.append({"id": user_id, "role": "user", "status": "delivered", "text": text})
-        self.operations[operation_id] = {
-            "session_id": self.session_id,
+        session.messages.append(
+            {"id": user_id, "role": "user", "status": "delivered", "text": text}
+        )
+        result: JsonObject = {
+            "session_id": session.session_id,
+            "operation_id": operation_id,
+            "user_message_id": user_id,
+            "run_id": run_id,
+        }
+        previous = session.operations.get(operation_id, {})
+        kept = previous.get("send_result")
+        session.operations[operation_id] = {
+            "session_id": session.session_id,
             "operation_id": operation_id,
             "status": "running",
             "run_id": run_id,
             "text": text,
+            "mode": mode if mode is not None else previous.get("mode"),
             "user_message_id": user_id,
+            "send_result": kept if isinstance(kept, dict) else result,
         }
-        self.active_run = {
+        session.active_run = {
             "run_id": run_id,
             "operation_id": operation_id,
             "last_seq": 0,
             "draft_text": "",
         }
-        self.state = "running"
-        await send_json(
-            websocket,
+        session.state = "running"
+        return result
+
+    async def _launch_run(self, session: _Session, operation_id: str, text: str) -> None:
+        run_id = f"run-{operation_id}"
+        await self._broadcast(
+            "run.started",
             {
-                "id": request_id,
-                "result": {
-                    "session_id": self.session_id,
-                    "operation_id": operation_id,
-                    "user_message_id": user_id,
-                    "run_id": run_id,
-                },
+                "session_id": session.session_id,
+                "run_id": run_id,
+                "operation_id": operation_id,
             },
         )
-        await send_json(
-            websocket,
-            {
-                "event": "run.started",
-                "params": {
-                    "session_id": self.session_id,
-                    "run_id": run_id,
-                    "operation_id": operation_id,
-                },
-            },
-        )
-        self._stream_task = asyncio.create_task(
-            self._stream_reply(websocket, operation_id, run_id, text)
+        await self._emit_status(session, "running")
+        session.stream_task = asyncio.create_task(
+            self._stream_reply(session, operation_id, run_id, text)
         )
 
     async def _stream_reply(
         self,
-        websocket: ServerConnection,
+        session: _Session,
         operation_id: str,
         run_id: str,
         text: str,
@@ -304,22 +684,19 @@ class ReferenceChatServer:
         try:
             for chunk in reply:
                 await asyncio.sleep(self.chunk_delay)
-                if self.state != "running" or self.active_run is None:
+                if session.state != "running" or session.active_run is None:
                     return
                 seq += 1
                 draft += chunk
-                self.active_run["last_seq"] = seq
-                self.active_run["draft_text"] = draft
-                await send_json(
-                    websocket,
+                session.active_run["last_seq"] = seq
+                session.active_run["draft_text"] = draft
+                await self._broadcast(
+                    "message.delta",
                     {
-                        "event": "message.delta",
-                        "params": {
-                            "session_id": self.session_id,
-                            "run_id": run_id,
-                            "seq": seq,
-                            "delta": chunk,
-                        },
+                        "session_id": session.session_id,
+                        "run_id": run_id,
+                        "seq": seq,
+                        "delta": chunk,
                     },
                 )
             assistant: JsonObject = {
@@ -328,80 +705,284 @@ class ReferenceChatServer:
                 "status": "completed",
                 "text": reply,
             }
-            self.messages.append(assistant)
-            self.operations[operation_id]["status"] = "completed"
-            self.active_run = None
-            self.state = "idle"
-            await send_json(
-                websocket,
+            session.messages.append(assistant)
+            session.operations[operation_id]["status"] = "completed"
+            session.active_run = None
+            session.state = "idle"
+            await self._broadcast(
+                "reply.terminal",
                 {
-                    "event": "reply.terminal",
-                    "params": {
-                        "session_id": self.session_id,
-                        "run_id": run_id,
-                        "status": "completed",
-                        "message": assistant,
-                    },
+                    "session_id": session.session_id,
+                    "run_id": run_id,
+                    "status": "completed",
+                    "message": assistant,
                 },
             )
-            await send_json(
-                websocket,
-                {
-                    "event": "state.changed",
-                    "params": {"session_id": self.session_id, "state": "idle"},
-                },
+            await self._broadcast(
+                "state.changed",
+                {"session_id": session.session_id, "state": "idle"},
             )
+            await self._emit_status(session, "idle")
+            await self._drain_queue(session)
         except asyncio.CancelledError:
             return
 
-    async def _stop(self, websocket: ServerConnection, request_id: str) -> None:
-        if self.active_run is None:
+    async def _drain_queue(self, session: _Session) -> None:
+        if session.state == "running" or not session.queue:
+            return
+        item = session.queue.pop(0)
+        await self._emit_queue(session)
+        self._prepare_run(session, item.operation_id, item.text, "queue")
+        await self._launch_run(session, item.operation_id, item.text)
+
+    async def _stop(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        session: _Session,
+    ) -> None:
+        if session.active_run is None:
             await send_json(
                 websocket,
                 {
                     "id": request_id,
                     "result": {
-                        "session_id": self.session_id,
+                        "session_id": session.session_id,
                         "run_id": None,
                         "status": "idle",
                     },
                 },
             )
             return
-        run_id = str(self.active_run["run_id"])
-        operation_id = str(self.active_run["operation_id"])
-        if self._stream_task is not None:
-            self._stream_task.cancel()
-            self._stream_task = None
-        assistant: JsonObject = {
-            "id": f"msg-a-{operation_id}",
-            "role": "assistant",
-            "status": "cancelled",
-        }
-        self.messages.append(assistant)
-        self.operations[operation_id]["status"] = "cancelled"
-        self.active_run = None
-        self.state = "idle"
+        run_id = str(session.active_run["run_id"])
+        await self._cancel_running(session, emit=True)
         await send_json(
             websocket,
             {
                 "id": request_id,
                 "result": {
-                    "session_id": self.session_id,
+                    "session_id": session.session_id,
                     "run_id": run_id,
                     "status": "cancelled",
                 },
             },
         )
-        await send_json(
-            websocket,
-            {
-                "event": "reply.terminal",
-                "params": {
-                    "session_id": self.session_id,
+
+    async def _cancel_running(self, session: _Session, *, emit: bool) -> None:
+        if session.active_run is None:
+            return
+        run_id = str(session.active_run["run_id"])
+        operation_id = str(session.active_run["operation_id"])
+        if session.stream_task is not None:
+            session.stream_task.cancel()
+            session.stream_task = None
+        assistant: JsonObject = {
+            "id": f"msg-a-{operation_id}",
+            "role": "assistant",
+            "status": "cancelled",
+        }
+        session.messages.append(assistant)
+        session.operations[operation_id]["status"] = "cancelled"
+        session.active_run = None
+        session.state = "idle"
+        if emit:
+            await self._broadcast(
+                "reply.terminal",
+                {
+                    "session_id": session.session_id,
                     "run_id": run_id,
                     "status": "cancelled",
                     "message": assistant,
                 },
-            },
+            )
+            await self._emit_status(session, "idle")
+
+    async def _queue_edit(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session: _Session,
+    ) -> None:
+        queue_id = params.get("queue_id")
+        operation_id = params.get("operation_id")
+        text = params.get("text")
+        if (
+            not isinstance(queue_id, str)
+            or not isinstance(operation_id, str)
+            or not isinstance(text, str)
+        ):
+            await self._error(websocket, request_id, "INVALID", "bad queue edit params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        for index, item in enumerate(session.queue):
+            if item.queue_id == queue_id:
+                item.text = text
+                payload = self._queue_payload(session)[index]
+                result: JsonObject = {"session_id": session.session_id, "item": payload}
+                self._store_replay(operation_id, params, result)
+                await send_json(websocket, {"id": request_id, "result": result})
+                await self._emit_queue(session)
+                return
+        await self._error(websocket, request_id, "NOT_FOUND", "unknown queue item")
+
+    async def _queue_cancel(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session: _Session,
+    ) -> None:
+        queue_id = params.get("queue_id")
+        operation_id = params.get("operation_id")
+        if not isinstance(queue_id, str) or not isinstance(operation_id, str):
+            await self._error(websocket, request_id, "INVALID", "bad queue cancel params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        for item in list(session.queue):
+            if item.queue_id == queue_id:
+                session.queue.remove(item)
+                result: JsonObject = {
+                    "session_id": session.session_id,
+                    "queue_id": queue_id,
+                }
+                self._store_replay(operation_id, params, result)
+                await send_json(websocket, {"id": request_id, "result": result})
+                await self._emit_queue(session)
+                return
+        await self._error(websocket, request_id, "NOT_FOUND", "unknown queue item")
+
+    async def _note_undo(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        params: JsonObject,
+        session: _Session,
+    ) -> None:
+        write_id = params.get("write_id")
+        operation_id = params.get("operation_id")
+        if not isinstance(write_id, str) or not isinstance(operation_id, str):
+            await self._error(websocket, request_id, "INVALID", "bad undo params")
+            return
+        replay = self._replay(operation_id, params)
+        if replay is not None:
+            await self._finish_replay(websocket, request_id, replay)
+            return
+        note = self._notes.get(write_id)
+        if note is None or note.session_id != session.session_id:
+            await self._error(websocket, request_id, "NOT_FOUND", "unknown write")
+            return
+        current = hashlib.sha256(note.content.encode("utf-8")).hexdigest()
+        if note.undone:
+            result: JsonObject = {
+                "session_id": session.session_id,
+                "write_id": write_id,
+                "status": "undone",
+            }
+            self._store_replay(operation_id, params, result)
+            await send_json(websocket, {"id": request_id, "result": result})
+            return
+        if current != note.sha256:
+            await self._error(websocket, request_id, "CONFLICT", "note was modified")
+            return
+        note.undone = True
+        note.content = ""
+        result = {
+            "session_id": session.session_id,
+            "write_id": write_id,
+            "status": "undone",
+        }
+        self._store_replay(operation_id, params, result)
+        await send_json(websocket, {"id": request_id, "result": result})
+
+    def _queue_payload(self, session: _Session) -> list[JsonObject]:
+        items: list[JsonObject] = []
+        for index, item in enumerate(session.queue, start=1):
+            items.append(
+                {
+                    "queue_id": item.queue_id,
+                    "operation_id": item.operation_id,
+                    "text": item.text,
+                    "position": index,
+                }
+            )
+        return items
+
+    async def _emit_queue(self, session: _Session) -> None:
+        await self._broadcast(
+            "queue.updated",
+            {"session_id": session.session_id, "items": self._queue_payload(session)},
+            required_feature="turn.queue",
+        )
+
+    async def _emit_status(self, session: _Session, status: str) -> None:
+        params: JsonObject = {"session_id": session.session_id, "status": status}
+        if status == "renamed":
+            params["title"] = session.title
+        await self._broadcast("session.status", params, required_feature="session.multi")
+
+    async def _broadcast(
+        self,
+        event: str,
+        params: JsonObject,
+        *,
+        required_feature: str | None = None,
+    ) -> None:
+        frame: JsonObject = {"event": event, "params": params}
+        session_id = params.get("session_id")
+        for connection in list(self._connections.values()):
+            if required_feature is not None and required_feature not in connection.features:
+                continue
+            if (
+                "session.multi" not in connection.features
+                and isinstance(session_id, str)
+                and connection.session_id != session_id
+            ):
+                continue
+            await send_json(connection.websocket, frame)
+
+    def _replay(self, operation_id: str, params: JsonObject) -> JsonObject | None:
+        stored = self._idempotent.get(operation_id)
+        if stored is None:
+            return None
+        previous = stored.get("params")
+        if previous != params:
+            return {"error": {"code": "CONFLICT", "message": "operation payload mismatch"}}
+        result = stored.get("result")
+        if isinstance(result, dict):
+            return {"result": result}
+        return None
+
+    def _store_replay(self, operation_id: str, params: JsonObject, result: JsonObject) -> None:
+        self._idempotent[operation_id] = {"params": dict(params), "result": result}
+
+    async def _finish_replay(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        replay: JsonObject,
+    ) -> None:
+        error = replay.get("error")
+        if isinstance(error, dict):
+            await send_json(websocket, {"id": request_id, "error": error})
+            return
+        result = replay.get("result")
+        await send_json(websocket, {"id": request_id, "result": result})
+
+    async def _error(
+        self,
+        websocket: ServerConnection,
+        request_id: str,
+        code: str,
+        message: str,
+    ) -> None:
+        await send_json(
+            websocket,
+            {"id": request_id, "error": {"code": code, "message": message}},
         )

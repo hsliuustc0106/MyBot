@@ -27,6 +27,14 @@ OperationStatus = Literal["accepted", "running", "completed", "cancelled", "fail
 RequestId = NonEmptyString
 InvocationId = NonEmptyString
 ApprovalDecision = Literal["approve", "deny"]
+MessageSendMode = Literal["queue", "interrupt"]
+QueueId = NonEmptyString
+WriteId = NonEmptyString
+Sha256Hex = str
+SessionTitle = NonEmptyString
+SessionListStatus = Literal["idle", "running", "pending_approval"]
+SessionStatusKind = Literal["running", "pending_approval", "idle", "renamed", "deleted"]
+ToolProgressStatus = Literal["started", "running", "completed", "failed"]
 
 
 class ErrorObject(TypedDict):
@@ -100,13 +108,7 @@ class MessageSendParams(TypedDict):
     session_id: SessionId
     operation_id: OperationId
     text: str
-
-
-class MessageSendResult(TypedDict):
-    session_id: SessionId
-    operation_id: OperationId
-    user_message_id: MessageId
-    run_id: RunId
+    mode: NotRequired[MessageSendMode]
 
 
 class ReplyStopParams(TypedDict):
@@ -334,6 +336,216 @@ class ApprovalRequestedEvent(TypedDict):
     params: ApprovalRequestedParams
 
 
+class MessageSendStartedResult(TypedDict):
+    session_id: SessionId
+    operation_id: OperationId
+    user_message_id: MessageId
+    run_id: RunId
+
+
+class MessageSendQueuedResult(TypedDict):
+    session_id: SessionId
+    operation_id: OperationId
+    queue_id: QueueId
+    status: Literal["queued"]
+    position: int
+
+
+class SessionSummary(TypedDict):
+    session_id: SessionId
+    title: SessionTitle
+    status: SessionListStatus
+
+
+class SessionListParams(TypedDict):
+    pass
+
+
+class SessionListResult(TypedDict):
+    sessions: list[SessionSummary]
+
+
+class SessionCreateParams(TypedDict):
+    operation_id: OperationId
+    title: NotRequired[SessionTitle]
+
+
+class SessionCreateResult(TypedDict):
+    session_id: SessionId
+    title: SessionTitle
+    status: SessionListStatus
+
+
+class SessionRenameParams(TypedDict):
+    session_id: SessionId
+    title: SessionTitle
+    operation_id: OperationId
+
+
+class SessionRenameResult(TypedDict):
+    session_id: SessionId
+    title: SessionTitle
+    status: SessionListStatus
+
+
+class SessionDeleteParams(TypedDict):
+    session_id: SessionId
+    operation_id: OperationId
+
+
+class SessionDeleteResult(TypedDict):
+    session_id: SessionId
+
+
+class SessionStatusParams(TypedDict):
+    session_id: SessionId
+    status: SessionStatusKind
+    title: NotRequired[SessionTitle]
+
+
+class QueueItem(TypedDict):
+    queue_id: QueueId
+    operation_id: OperationId
+    text: str
+    position: int
+
+
+class QueueListParams(TypedDict):
+    session_id: SessionId
+
+
+class QueueListResult(TypedDict):
+    session_id: SessionId
+    items: list[QueueItem]
+
+
+class QueueEditParams(TypedDict):
+    session_id: SessionId
+    queue_id: QueueId
+    operation_id: OperationId
+    text: str
+
+
+class QueueEditResult(TypedDict):
+    session_id: SessionId
+    item: QueueItem
+
+
+class QueueCancelParams(TypedDict):
+    session_id: SessionId
+    queue_id: QueueId
+    operation_id: OperationId
+
+
+class QueueCancelResult(TypedDict):
+    session_id: SessionId
+    queue_id: QueueId
+
+
+class QueueUpdatedParams(TypedDict):
+    session_id: SessionId
+    items: list[QueueItem]
+
+
+class ToolProgressParams(TypedDict):
+    session_id: SessionId
+    run_id: RunId
+    invocation_id: InvocationId
+    tool: NonEmptyString
+    status: ToolProgressStatus
+    elapsed_ms: int
+    arguments: dict[str, object]
+    result_summary: str
+
+
+class NoteWrittenParams(TypedDict):
+    session_id: SessionId
+    write_id: WriteId
+    path: NonEmptyString
+    summary: str
+    sha256: Sha256Hex
+
+
+class NoteUndoParams(TypedDict):
+    session_id: SessionId
+    write_id: WriteId
+    operation_id: OperationId
+
+
+class NoteUndoResult(TypedDict):
+    session_id: SessionId
+    write_id: WriteId
+    status: Literal["undone"]
+
+
+class SessionListRequest(TypedDict):
+    id: RequestId
+    method: Literal["session.list"]
+    params: SessionListParams
+
+
+class SessionCreateRequest(TypedDict):
+    id: RequestId
+    method: Literal["session.create"]
+    params: SessionCreateParams
+
+
+class SessionRenameRequest(TypedDict):
+    id: RequestId
+    method: Literal["session.rename"]
+    params: SessionRenameParams
+
+
+class SessionDeleteRequest(TypedDict):
+    id: RequestId
+    method: Literal["session.delete"]
+    params: SessionDeleteParams
+
+
+class QueueListRequest(TypedDict):
+    id: RequestId
+    method: Literal["queue.list"]
+    params: QueueListParams
+
+
+class QueueEditRequest(TypedDict):
+    id: RequestId
+    method: Literal["queue.edit"]
+    params: QueueEditParams
+
+
+class QueueCancelRequest(TypedDict):
+    id: RequestId
+    method: Literal["queue.cancel"]
+    params: QueueCancelParams
+
+
+class NoteUndoRequest(TypedDict):
+    id: RequestId
+    method: Literal["note.undo"]
+    params: NoteUndoParams
+
+
+class SessionStatusEvent(TypedDict):
+    event: Literal["session.status"]
+    params: SessionStatusParams
+
+
+class QueueUpdatedEvent(TypedDict):
+    event: Literal["queue.updated"]
+    params: QueueUpdatedParams
+
+
+class ToolProgressEvent(TypedDict):
+    event: Literal["tool.progress"]
+    params: ToolProgressParams
+
+
+class NoteWrittenEvent(TypedDict):
+    event: Literal["note.written"]
+    params: NoteWrittenParams
+
+
 Message = (
     UserMessage
     | AssistantCompletedMessage
@@ -358,6 +570,14 @@ Request = (
     | HistoryClearRequest
     | ApprovalListRequest
     | ApprovalResolveRequest
+    | SessionListRequest
+    | SessionCreateRequest
+    | SessionRenameRequest
+    | SessionDeleteRequest
+    | QueueListRequest
+    | QueueEditRequest
+    | QueueCancelRequest
+    | NoteUndoRequest
 )
 Event = (
     RunStartedEvent
@@ -365,7 +585,12 @@ Event = (
     | ReplyTerminalEvent
     | StateChangedEvent
     | ApprovalRequestedEvent
+    | SessionStatusEvent
+    | QueueUpdatedEvent
+    | ToolProgressEvent
+    | NoteWrittenEvent
 )
+MessageSendResult = MessageSendStartedResult | MessageSendQueuedResult
 
 METHODS: tuple[str, ...] = (
     "session.open",
@@ -377,6 +602,14 @@ METHODS: tuple[str, ...] = (
     "history.clear",
     "approval.list",
     "approval.resolve",
+    "session.list",
+    "session.create",
+    "session.rename",
+    "session.delete",
+    "queue.list",
+    "queue.edit",
+    "queue.cancel",
+    "note.undo",
 )
 EVENTS: tuple[str, ...] = (
     "run.started",
@@ -384,4 +617,8 @@ EVENTS: tuple[str, ...] = (
     "reply.terminal",
     "state.changed",
     "approval.requested",
+    "session.status",
+    "queue.updated",
+    "tool.progress",
+    "note.written",
 )
