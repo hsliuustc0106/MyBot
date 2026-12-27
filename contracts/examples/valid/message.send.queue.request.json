@@ -1,0 +1,10 @@
+{
+  "id": "req-queue",
+  "method": "message.send",
+  "params": {
+    "session_id": "sess-1",
+    "operation_id": "op-queue-1",
+    "text": "queued hello",
+    "mode": "queue"
+  }
+}

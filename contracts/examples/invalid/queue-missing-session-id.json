@@ -1,0 +1,5 @@
+{
+  "id": "req-qlist",
+  "method": "queue.list",
+  "params": {}
+}

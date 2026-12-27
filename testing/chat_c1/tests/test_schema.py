@@ -71,6 +71,14 @@ def test_schema_declares_protocol_methods_and_events() -> None:
         "history.clear",
         "approval.list",
         "approval.resolve",
+        "session.list",
+        "session.create",
+        "session.rename",
+        "session.delete",
+        "queue.list",
+        "queue.edit",
+        "queue.cancel",
+        "note.undo",
     }
     assert set(typed_events) == {
         "run.started",
@@ -78,6 +86,10 @@ def test_schema_declares_protocol_methods_and_events() -> None:
         "reply.terminal",
         "state.changed",
         "approval.requested",
+        "session.status",
+        "queue.updated",
+        "tool.progress",
+        "note.written",
     }
 
 

@@ -1,0 +1,7 @@
+{
+  "id": "req-qcancel",
+  "result": {
+    "session_id": "sess-1",
+    "queue_id": "q-1"
+  }
+}

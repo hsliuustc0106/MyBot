@@ -93,13 +93,7 @@ export interface MessageSendParams {
   session_id: SessionId;
   operation_id: OperationId;
   text: string;
-}
-
-export interface MessageSendResult {
-  session_id: SessionId;
-  operation_id: OperationId;
-  user_message_id: MessageId;
-  run_id: RunId;
+  mode?: MessageSendMode;
 }
 
 export interface ReplyStopParams {
@@ -247,7 +241,7 @@ export interface HistoryClearRequest {
   params: HistoryClearParams;
 }
 
-export type Request = SessionOpenRequest | MessageListRequest | MessageSendRequest | ReplyStopRequest | OperationGetRequest | StateSyncRequest | HistoryClearRequest | ApprovalListRequest | ApprovalResolveRequest;
+export type Request = SessionOpenRequest | MessageListRequest | MessageSendRequest | ReplyStopRequest | OperationGetRequest | StateSyncRequest | HistoryClearRequest | ApprovalListRequest | ApprovalResolveRequest | SessionListRequest | SessionCreateRequest | SessionRenameRequest | SessionDeleteRequest | QueueListRequest | QueueEditRequest | QueueCancelRequest | NoteUndoRequest;
 
 export interface SuccessResponse {
   id: RequestId;
@@ -279,7 +273,7 @@ export interface StateChangedEvent {
   params: StateChangedParams;
 }
 
-export type Event = RunStartedEvent | MessageDeltaEvent | ReplyTerminalEvent | StateChangedEvent | ApprovalRequestedEvent;
+export type Event = RunStartedEvent | MessageDeltaEvent | ReplyTerminalEvent | StateChangedEvent | ApprovalRequestedEvent | SessionStatusEvent | QueueUpdatedEvent | ToolProgressEvent | NoteWrittenEvent;
 
 export type InvocationId = NonEmptyString;
 
@@ -341,5 +335,232 @@ export interface ApprovalRequestedEvent {
   params: ApprovalRequestedParams;
 }
 
-export type MethodName = "session.open" | "message.list" | "message.send" | "reply.stop" | "operation.get" | "state.sync" | "history.clear" | "approval.list" | "approval.resolve";
-export type EventName = "run.started" | "message.delta" | "reply.terminal" | "state.changed" | "approval.requested";
+export interface MessageSendStartedResult {
+  session_id: SessionId;
+  operation_id: OperationId;
+  user_message_id: MessageId;
+  run_id: RunId;
+}
+
+export interface MessageSendQueuedResult {
+  session_id: SessionId;
+  operation_id: OperationId;
+  queue_id: QueueId;
+  status: "queued";
+  position: number;
+}
+
+export type MessageSendResult = MessageSendStartedResult | MessageSendQueuedResult;
+
+export type MessageSendMode = "queue" | "interrupt";
+
+export type QueueId = NonEmptyString;
+
+export type WriteId = NonEmptyString;
+
+export type Sha256Hex = string;
+
+export type SessionTitle = NonEmptyString;
+
+export type SessionListStatus = "idle" | "running" | "pending_approval";
+
+export type SessionStatusKind = "running" | "pending_approval" | "idle" | "renamed" | "deleted";
+
+export type ToolProgressStatus = "started" | "running" | "completed" | "failed";
+
+export interface SessionSummary {
+  session_id: SessionId;
+  title: SessionTitle;
+  status: SessionListStatus;
+}
+
+export interface SessionListParams {
+}
+
+export interface SessionListResult {
+  sessions: Array<SessionSummary>;
+}
+
+export interface SessionCreateParams {
+  operation_id: OperationId;
+  title?: SessionTitle;
+}
+
+export interface SessionCreateResult {
+  session_id: SessionId;
+  title: SessionTitle;
+  status: SessionListStatus;
+}
+
+export interface SessionRenameParams {
+  session_id: SessionId;
+  title: SessionTitle;
+  operation_id: OperationId;
+}
+
+export interface SessionRenameResult {
+  session_id: SessionId;
+  title: SessionTitle;
+  status: SessionListStatus;
+}
+
+export interface SessionDeleteParams {
+  session_id: SessionId;
+  operation_id: OperationId;
+}
+
+export interface SessionDeleteResult {
+  session_id: SessionId;
+}
+
+export interface SessionStatusParams {
+  session_id: SessionId;
+  status: SessionStatusKind;
+  title?: SessionTitle;
+}
+
+export interface QueueItem {
+  queue_id: QueueId;
+  operation_id: OperationId;
+  text: string;
+  position: number;
+}
+
+export interface QueueListParams {
+  session_id: SessionId;
+}
+
+export interface QueueListResult {
+  session_id: SessionId;
+  items: Array<QueueItem>;
+}
+
+export interface QueueEditParams {
+  session_id: SessionId;
+  queue_id: QueueId;
+  operation_id: OperationId;
+  text: string;
+}
+
+export interface QueueEditResult {
+  session_id: SessionId;
+  item: QueueItem;
+}
+
+export interface QueueCancelParams {
+  session_id: SessionId;
+  queue_id: QueueId;
+  operation_id: OperationId;
+}
+
+export interface QueueCancelResult {
+  session_id: SessionId;
+  queue_id: QueueId;
+}
+
+export interface QueueUpdatedParams {
+  session_id: SessionId;
+  items: Array<QueueItem>;
+}
+
+export interface ToolProgressParams {
+  session_id: SessionId;
+  run_id: RunId;
+  invocation_id: InvocationId;
+  tool: NonEmptyString;
+  status: ToolProgressStatus;
+  elapsed_ms: number;
+  arguments: Record<string, unknown>;
+  result_summary: string;
+}
+
+export interface NoteWrittenParams {
+  session_id: SessionId;
+  write_id: WriteId;
+  path: NonEmptyString;
+  summary: string;
+  sha256: Sha256Hex;
+}
+
+export interface NoteUndoParams {
+  session_id: SessionId;
+  write_id: WriteId;
+  operation_id: OperationId;
+}
+
+export interface NoteUndoResult {
+  session_id: SessionId;
+  write_id: WriteId;
+  status: "undone";
+}
+
+export interface SessionListRequest {
+  id: RequestId;
+  method: "session.list";
+  params: SessionListParams;
+}
+
+export interface SessionCreateRequest {
+  id: RequestId;
+  method: "session.create";
+  params: SessionCreateParams;
+}
+
+export interface SessionRenameRequest {
+  id: RequestId;
+  method: "session.rename";
+  params: SessionRenameParams;
+}
+
+export interface SessionDeleteRequest {
+  id: RequestId;
+  method: "session.delete";
+  params: SessionDeleteParams;
+}
+
+export interface QueueListRequest {
+  id: RequestId;
+  method: "queue.list";
+  params: QueueListParams;
+}
+
+export interface QueueEditRequest {
+  id: RequestId;
+  method: "queue.edit";
+  params: QueueEditParams;
+}
+
+export interface QueueCancelRequest {
+  id: RequestId;
+  method: "queue.cancel";
+  params: QueueCancelParams;
+}
+
+export interface NoteUndoRequest {
+  id: RequestId;
+  method: "note.undo";
+  params: NoteUndoParams;
+}
+
+export interface SessionStatusEvent {
+  event: "session.status";
+  params: SessionStatusParams;
+}
+
+export interface QueueUpdatedEvent {
+  event: "queue.updated";
+  params: QueueUpdatedParams;
+}
+
+export interface ToolProgressEvent {
+  event: "tool.progress";
+  params: ToolProgressParams;
+}
+
+export interface NoteWrittenEvent {
+  event: "note.written";
+  params: NoteWrittenParams;
+}
+
+export type MethodName = "session.open" | "message.list" | "message.send" | "reply.stop" | "operation.get" | "state.sync" | "history.clear" | "approval.list" | "approval.resolve" | "session.list" | "session.create" | "session.rename" | "session.delete" | "queue.list" | "queue.edit" | "queue.cancel" | "note.undo";
+export type EventName = "run.started" | "message.delta" | "reply.terminal" | "state.changed" | "approval.requested" | "session.status" | "queue.updated" | "tool.progress" | "note.written";

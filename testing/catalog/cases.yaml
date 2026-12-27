@@ -602,5 +602,40 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: chat-c1-p2-compat
+    path: testing/chat_c1/tests/test_p2_compat.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
+  - id: chat-c1-session-multi
+    path: testing/chat_c1/tests/test_session_multi.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
+  - id: chat-c1-turn-queue
+    path: testing/chat_c1/tests/test_turn_queue.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
+  - id: chat-c1-tool-progress
+    path: testing/chat_c1/tests/test_tool_progress.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
+  - id: chat-c1-note-undo
+    path: testing/chat_c1/tests/test_note_undo.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["websocket"]
 
 
