@@ -35,7 +35,13 @@
 
 - 必须通过拉取请求合入。
 - 禁止直接推送、force-push 与删除分支。
-- 必过状态检查必须通过，且分支必须与 `main` 保持最新。必过检查名包括 `ruff, pyright, pytest` 与 `repo-guard`。
+- 必过状态检查必须通过，且分支必须与 `main` 保持最新。`main` 规则集要求下列检查名全部通过：
+  - `fast-checks`：执行 `uv run python -m tools.ci.check --skip-pytest`。该命令跑 ruff、ruff format、pyright、`comment_ban`、`md_guard`、`import_guard`、archgate 与注册表校验，与本机 `tools.ci.check` 共用同一套静态门禁，避免 `pr.yml` 再维护一份重复步骤。
+  - `ruff, pyright, pytest`：作业显示名保持不变。其中 pytest 只跑 L0 与 L1（`uv run python -m tools.ci.lane run --lane L0` 与 `--lane L1`），不再跑完整 `uv run pytest`，以免与并行的 L2 作业重复。
+  - `pytest-l2`：因为 `ruff, pyright, pytest` 不再覆盖 L2，L2 必须作为独立必过检查。
+  - `playwright`：Web UI 构建与 Playwright 不在 `ruff, pyright, pytest` 的 L0/L1 范围内，必须作为独立必过检查。
+  - `repo-guard`：由 `main` 上的可信闸门检查削弱与仓库结构。
+- 真实 `DEEPSEEK_API_KEY` 冒烟只走人工或按需的 `live-smoke`，不得进入无密钥的 PR CI。
 - 要求线性历史。
 - 要求的 approval 数为 0。
 - **管理员紧急绕过（`bypass_actors`: Admin）为单一维护者开发有意保留。** 日常合并仍走上述三道闸，不把绕过当作常规路径。

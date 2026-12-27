@@ -34,8 +34,11 @@ jobs:
       - name: Pyright
         run: uv run pyright
 
-      - name: Pytest
-        run: uv run pytest
+      - name: Pytest L0
+        run: uv run python -m tools.ci.lane run --lane L0
+
+      - name: Pytest L1
+        run: uv run python -m tools.ci.lane run --lane L1
 
       - name: Archgate
         run: uv run python -m tools.archgate
@@ -63,20 +66,8 @@ jobs:
       - name: Sync
         run: uv sync --frozen --group dev
 
-      - name: Ruff
-        run: uv run ruff check
-
-      - name: Ruff format
-        run: uv run ruff format --check
-
-      - name: Lane validate
-        run: uv run python -m tools.ci.lane validate
-
-      - name: Archgate
-        run: uv run python -m tools.archgate
-
-      - name: Pyright
-        run: uv run pyright
+      - name: Check
+        run: uv run python -m tools.ci.check --skip-pytest
 
   pytest-l2:
     name: pytest-l2
