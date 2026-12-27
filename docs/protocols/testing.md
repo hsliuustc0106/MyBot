@@ -19,7 +19,7 @@ uv sync --frozen --group dev
 uv run python -m tools.ci.check
 ```
 
-[`tools/ci/check.py`](../../tools/ci/check.py) 依次执行 ruff、pyright、comment-ban、md-guard、import-guard、archgate、注册表校验与 L0 用例。默认失败即停。`--keep-going` 跑完剩余步骤后仍以非零状态退出。`--skip-pytest` 跳过 L0 用例。
+[`tools/ci/check.py`](../../tools/ci/check.py) 依次执行 ruff、pyright、comment-ban、md-guard、import-guard、archgate、注册表校验与 L0 用例。默认失败即停。`--keep-going` 跑完剩余步骤后仍以非零状态退出。`--skip-pytest` 跳过 L0 用例。`--profile fast` 为默认值，行为与上述 L0 命令相同。`--profile full` 在 L0 之后依次执行 L1、L2、Web UI 的 `npm ci` 与 `npm run build`、Playwright 的 `npm ci` 与 `npx playwright test`，以及 `repo_guard --base origin/main --head .`。结束时打印 JSON 摘要，字段为 `head_sha`、`profile`、`passed` 与 `steps`（每步含 `name`、`exit_code`、`duration_s`、`log_path`；Playwright 步另含 `artifact_path`=`tmp/playwright`）。`--log-dir` 必须位于仓库根之外。
 
 分步命令：
 
