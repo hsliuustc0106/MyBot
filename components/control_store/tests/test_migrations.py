@@ -90,3 +90,62 @@ def test_v2_database_migrates_to_v3_without_data_loss(tmp_path: Path) -> None:
         assert failed.result_text == "todo not found: missing-id"
     finally:
         migrated.close()
+
+
+def test_v3_database_migrates_to_v4_without_data_loss(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    apply_migrations_for_test(path, 3)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v3", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO operations (
+                id, session_id, kind, payload_text, status, run_id,
+                user_message_id, assistant_message_id, error_code, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "op-v3",
+                "sess-v3",
+                "message.send",
+                '{"text":"keep-me"}',
+                "completed",
+                "run-v3",
+                "msg-user-v3",
+                "msg-asst-v3",
+                None,
+                None,
+                "2026-12-27T00:00:01+00:00",
+            ),
+        )
+        conn.commit()
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+    assert version == 3
+    migrated = ControlStore(path)
+    try:
+        assert migrated.user_version() == schema_version()
+        session = migrated.get_session("sess-v3")
+        assert session is not None
+        assert session.session_id == "sess-v3"
+        assert session.title == "default"
+        assert session.updated_at == "2026-12-27T00:00:00+00:00"
+        assert session.deleted is False
+        operation = migrated.reconcile_operation("op-v3")
+        assert operation is not None
+        assert operation.id == "op-v3"
+        assert operation.session_id == "sess-v3"
+        assert operation.kind == "message.send"
+        assert operation.payload_text == '{"text":"keep-me"}'
+        assert operation.status == "completed"
+        assert operation.run_id == "run-v3"
+        assert operation.user_message_id == "msg-user-v3"
+        assert operation.assistant_message_id == "msg-asst-v3"
+        assert migrated.list_queue("sess-v3") == ()
+    finally:
+        migrated.close()

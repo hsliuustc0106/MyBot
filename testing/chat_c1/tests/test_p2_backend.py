@@ -108,13 +108,15 @@ def test_cancel_one_session_does_not_stop_the_other() -> None:
                 assert gateway is not None
                 harness = _fake_harness(gateway)
                 harness.session_scripts["sess-1"] = "stall"
-                harness.session_scripts[other_id] = "reply"
+                harness.session_scripts[other_id] = "slow_reply"
                 harness.session_reply_texts[other_id] = "fast-b"
                 await first.request("message.list", {"session_id": "sess-1"})
                 await second.connect()
                 await second.open_session(TOKEN, features=["session.multi"], session_id=other_id)
                 await first.send_message("alpha", "op-cancel-a", session_id="sess-1")
                 await second.send_message("beta", "op-cancel-b", session_id=other_id)
+                snap = gateway.manager.sync_state(other_id)
+                assert snap.state == "running"
                 await first.request("reply.stop", {"session_id": "sess-1"})
                 cancelled = None
                 deadline = asyncio.get_running_loop().time() + 3.0

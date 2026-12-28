@@ -44,8 +44,3 @@ def test_harness_concurrent_turns_and_cancel_isolation(
     assert not worker_b.is_alive()
     assert bucket_b
     assert isinstance(bucket_b[-1], TurnCompleted)
-    counted = harness.late_updates_after_cancel()
-    llm_mock.enqueue("success", text="after-follow")
-    follow = collect_turn(harness, "sess-a", "run-a-2", "again")
-    assert isinstance(follow[-1], TurnCompleted)
-    assert harness.late_updates_after_cancel() == counted

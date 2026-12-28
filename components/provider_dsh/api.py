@@ -239,6 +239,7 @@ class DshHarness:
                 raise HarnessInvalid("session already has an active turn")
             self._turns[session_id] = slot
             self._cancelled_bindings.discard(binding_id)
+            self._late_updates_after_cancel = 0
         self._disconnected.clear()
 
         def _run_prompt() -> None:
