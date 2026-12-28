@@ -69,7 +69,7 @@ def test_stall_waits_until_released(mock: LlmMock) -> None:
 
     worker = threading.Thread(target=_call)
     worker.start()
-    mock.wait_for_request(1)
+    mock.wait_until_stall(timeout_s=5)
     assert result == []
     mock.release_stall()
     worker.join(timeout=5)

@@ -25,6 +25,7 @@ class LlmMock:
         self._lock = threading.Lock()
         self.requests: list[JsonDict] = []
         self._stall_release = threading.Event()
+        self._stall_entered = threading.Event()
         handler = _make_handler(self)
         self._server = ThreadingHTTPServer((host, port), handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -56,6 +57,7 @@ class LlmMock:
 
     def reset_stall(self) -> None:
         self._stall_release.clear()
+        self._stall_entered.clear()
 
     def clear_scripts(self) -> None:
         with self._lock:
@@ -85,6 +87,13 @@ class LlmMock:
 
     def wait_for_stall_release(self) -> None:
         self._stall_release.wait()
+
+    def note_stall_entered(self) -> None:
+        self._stall_entered.set()
+
+    def wait_until_stall(self, timeout_s: float = 10.0) -> None:
+        if not self._stall_entered.wait(timeout_s):
+            raise TimeoutError("llm mock did not enter stall")
 
 
 def _make_handler(mock: LlmMock) -> type[BaseHTTPRequestHandler]:
@@ -116,6 +125,7 @@ def _make_handler(mock: LlmMock) -> type[BaseHTTPRequestHandler]:
             script = mock.next_script()
             name = script.get("script")
             if name == "stall":
+                mock.note_stall_entered()
                 mock.wait_for_stall_release()
                 if mock.stall_released() and script.get("after_stall") == "success":
                     _write_success(self, str(script.get("text", "ok")))

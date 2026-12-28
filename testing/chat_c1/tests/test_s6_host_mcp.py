@@ -17,7 +17,7 @@ import pytest
 from runtime.api import RuntimeConfig, assemble
 from testing.chat_c1.client import ChatC1Client
 from testing.chat_c1.contract_support import TOKEN, opened_client
-from testing.chat_c1.errors import RpcError
+from testing.chat_c1.errors import RequestTimeoutError, RpcError
 from testing.fakes.llm_mock import LlmMock
 
 pytestmark = pytest.mark.usefixtures("patched_dsh_runtime")
@@ -103,6 +103,40 @@ async def _wait_event(client: ChatC1Client, name: str, timeout: float = 20.0) ->
 
 async def _wait_terminal(client: ChatC1Client, timeout: float = 20.0) -> dict[str, object]:
     return await _wait_event(client, "reply.terminal", timeout=timeout)
+
+
+async def _wait_idle(client: ChatC1Client, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        snapshot = await client.request("state.sync", {"session_id": client.session_id})
+        if snapshot.get("state") == "idle":
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            await client.next_event(timeout=min(0.1, remaining))
+        except RequestTimeoutError:
+            continue
+    raise TimeoutError("idle")
+
+
+def _read_bytes_if_present(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _assert_token_absent_in_tree(root: Path, token: str) -> None:
+    needle = token.encode("utf-8")
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        data = _read_bytes_if_present(path)
+        if data is None:
+            continue
+        assert needle not in data
 
 
 def test_j07_datetime_tool_enters_next_model_turn(llm_mock: LlmMock) -> None:
@@ -467,7 +501,9 @@ def test_approval_resolve_busy_then_idle_replay_runs_once(llm_mock: LlmMock) -> 
                 requested = await _wait_event(client, "approval.requested")
                 invocation_id = requested.get("invocation_id")
                 assert isinstance(invocation_id, str)
-                llm_mock.wait_for_request(2, timeout_s=15.0)
+                await asyncio.to_thread(llm_mock.wait_until_stall, 15.0)
+                snapshot = await client.request("state.sync", {"session_id": client.session_id})
+                assert snapshot.get("state") == "running"
                 with pytest.raises(RpcError) as busy:
                     await client.request(
                         "approval.resolve",
@@ -486,6 +522,7 @@ def test_approval_resolve_busy_then_idle_replay_runs_once(llm_mock: LlmMock) -> 
                 assert assembled.host_mcp.api.needs_approval_runs() == 0
                 llm_mock.release_stall()
                 await _wait_terminal(client)
+                await _wait_idle(client)
                 resolved = await client.request(
                     "approval.resolve",
                     {
@@ -585,6 +622,7 @@ def test_token_does_not_persist_in_dsh_home_or_sqlite(llm_mock: LlmMock) -> None
             )
             llm_mock.enqueue("success", text="scanned")
             client = await opened_client(url, timeout=20.0)
+            token = ""
             try:
                 session_id = client.session_id or "sess-1"
                 assert assembled.host_mcp is not None
@@ -600,23 +638,23 @@ def test_token_does_not_persist_in_dsh_home_or_sqlite(llm_mock: LlmMock) -> None
                 )
                 await _wait_terminal(client)
                 await client.request("history.clear", {"session_id": session_id})
-                blob = db_path.read_bytes()
-                wal = Path(str(db_path) + "-wal")
-                if wal.exists():
-                    blob += wal.read_bytes()
-                assert token.encode("utf-8") not in blob
-                for path in dsh_home.rglob("*"):
-                    if path.is_file():
-                        assert token.encode("utf-8") not in path.read_bytes()
-                conn = sqlite3.connect(db_path)
-                try:
-                    dump = "\n".join(conn.iterdump())
-                finally:
-                    conn.close()
-                assert token not in dump
             finally:
                 await client.close()
                 await assembled.stop()
+            assert token
+            blob = db_path.read_bytes()
+            wal = Path(str(db_path) + "-wal")
+            wal_bytes = _read_bytes_if_present(wal)
+            if wal_bytes is not None:
+                blob += wal_bytes
+            assert token.encode("utf-8") not in blob
+            _assert_token_absent_in_tree(dsh_home, token)
+            conn = sqlite3.connect(db_path)
+            try:
+                dump = "\n".join(conn.iterdump())
+            finally:
+                conn.close()
+            assert token not in dump
 
     asyncio.run(body())
 
