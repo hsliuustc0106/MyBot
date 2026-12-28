@@ -9,6 +9,7 @@ test("queue edit cancel and interrupt send", async ({ page }) => {
     await page.getByTestId("composer-input").fill("先跑起来");
     await page.getByTestId("composer-send").click();
     await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await expect(page.getByTestId("chat-thread")).toContainText("...");
     await page.getByTestId("composer-input").fill("排进队列");
     await page.getByTestId("composer-queue").click();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
@@ -40,6 +41,7 @@ test("queued item auto-sends after the current run finishes", async ({ page }) =
     await page.getByTestId("composer-input").fill("先慢慢跑");
     await page.getByTestId("composer-send").click();
     await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await expect(page.getByTestId("message-state").first()).toHaveText("流式中");
     await page.getByTestId("composer-input").fill("排进队列");
     await page.getByTestId("composer-queue").click();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);

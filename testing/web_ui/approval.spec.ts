@@ -21,6 +21,7 @@ test("approval card approve continues the turn", async ({ page }) => {
     await expect(page.getByTestId("approval-tool")).toContainText("needs_approval");
     await expect(page.getByTestId("approval-args")).toContainText("批准路径");
     await expect(page.getByTestId("approval-impact")).not.toHaveText("");
+    await expect(page.getByTestId("composer-send")).toBeVisible();
     await page.getByTestId("approval-approve").click();
     await expect(page.getByTestId("approval-card")).toHaveCount(0);
     await expect(page.getByTestId("chat-thread")).toContainText("批准后续跑完成");
@@ -45,6 +46,7 @@ test("approval card reject continues the turn", async ({ page }) => {
     await page.getByTestId("composer-input").fill("请拒绝");
     await page.getByTestId("composer-send").click();
     await expect(page.getByTestId("approval-card")).toBeVisible();
+    await expect(page.getByTestId("composer-send")).toBeVisible();
     await page.getByTestId("approval-reject").click();
     await expect(page.getByTestId("approval-card")).toHaveCount(0);
     await expect(page.getByTestId("chat-thread")).toContainText("已按拒绝继续");
