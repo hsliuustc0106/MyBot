@@ -181,3 +181,53 @@ def test_start_ignores_symlinked_project_directory(tmp_path: Path, llm_mock: Llm
         manager.close()
         harness.stop()
         store.close()
+
+
+def test_start_ignores_symlinked_sessions_root(tmp_path: Path, llm_mock: LlmMock) -> None:
+    db_path = tmp_path / "control.sqlite"
+    home = tmp_path / "dsh-home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = ControlStore(db_path)
+    harness = DshHarness(
+        dsh_home=home,
+        workspace=workspace,
+        llm_base_url=llm_mock.base_url,
+    )
+    harness.start()
+    manager = SessionManager(store, harness)
+    manager.start()
+    kept = store.get_harness_binding("sess-1")
+    assert kept is not None and kept.binding_id
+    manager.close()
+    harness.stop()
+    sessions_root = home / "sessions"
+    moved = tmp_path / "moved-sessions"
+    sessions_root.rename(moved)
+    outside = tmp_path / "outside-sessions"
+    session_dir = outside / "proj" / "sess-a"
+    session_dir.mkdir(parents=True)
+    marker = session_dir / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    sessions_root.symlink_to(outside, target_is_directory=True)
+    restarted = DshHarness(
+        dsh_home=home,
+        workspace=workspace,
+        llm_base_url=llm_mock.base_url,
+    )
+    restarted.start()
+    restarted_manager = SessionManager(store, restarted)
+    try:
+        restarted_manager.start()
+        assert sessions_root.is_symlink()
+        assert session_dir.is_dir()
+        assert marker.read_text(encoding="utf-8") == "keep"
+        restored = store.get_harness_binding("sess-1")
+        assert restored is not None
+        assert restored.binding_id
+        assert "sess-a" not in restarted.list_bindings()
+        assert find_session_dir(home, "sess-a") is None
+    finally:
+        restarted_manager.close()
+        restarted.stop()
+        store.close()

@@ -75,3 +75,20 @@ def test_symlink_project_directory_is_not_scanned_or_deleted(tmp_path: Path) -> 
     assert link.is_symlink()
     assert session_dir.is_dir()
     assert (session_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_symlink_sessions_root_is_not_scanned_or_deleted(tmp_path: Path) -> None:
+    home = prepare_dsh_home(tmp_path / "dsh-home")
+    outside = tmp_path / "outside-sessions"
+    session_dir = outside / "proj" / "sess-a"
+    session_dir.mkdir(parents=True)
+    (session_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    link = home / "sessions"
+    link.symlink_to(outside, target_is_directory=True)
+    assert list_session_binding_ids(home) == []
+    assert find_session_dir(home, "sess-a") is None
+    with pytest.raises(HarnessNotFound):
+        delete_closed_session(home, "sess-a")
+    assert link.is_symlink()
+    assert session_dir.is_dir()
+    assert (session_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
