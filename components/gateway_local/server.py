@@ -31,7 +31,7 @@ from control_store.api import (
 )
 from harness.api import HarnessError
 from session_manager.api import SessionEvent, SessionManager, client_error_message
-from todo_store.api import TodoQuery, TodoStatus, TodoStoreError, parse_status
+from todo_store.api import TodoNotFound, TodoQuery, TodoStatus, TodoStoreError, parse_status
 
 JsonObject = dict[str, object]
 LOOPBACK_HOST = "127.0.0.1"
@@ -117,6 +117,32 @@ class GatewayLocal:
         ).encode("utf-8")
         return _http_response(200, "OK", body, "application/json; charset=utf-8")
 
+    def _todo_done_response(self, request: Request, todo_id: str) -> Response:
+        if self._todos is None:
+            return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+        if request.method != "POST":
+            return _http_response(
+                405, "Method Not Allowed", b"method not allowed", "text/plain; charset=utf-8"
+            )
+        token = _http_token(request)
+        if not _token_matches(token, self._token):
+            return _http_response(
+                401,
+                "Unauthorized",
+                b'{"error":"UNAUTHORIZED"}',
+                "application/json; charset=utf-8",
+            )
+        try:
+            item = self._todos.mark_done(todo_id)
+        except TodoNotFound:
+            payload = json.dumps({"error": "NOT_FOUND"}).encode("utf-8")
+            return _http_response(404, "Not Found", payload, "application/json; charset=utf-8")
+        except TodoStoreError as exc:
+            payload = json.dumps({"error": "INVALID", "message": exc.message}).encode("utf-8")
+            return _http_response(400, "Bad Request", payload, "application/json; charset=utf-8")
+        body = json.dumps(item.as_dict(), ensure_ascii=False).encode("utf-8")
+        return _http_response(200, "OK", body, "application/json; charset=utf-8")
+
     @property
     def manager(self) -> SessionManager:
         return self._manager
@@ -170,6 +196,11 @@ class GatewayLocal:
             return Response(200, "OK", headers, body)
         if path in {"/todos", "/todos/due"}:
             return self._todo_query_response(request, path)
+        if path.startswith("/todos/"):
+            done_id = _todo_done_id(path)
+            if done_id is None:
+                return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
+            return self._todo_done_response(request, done_id)
         upgrade = request.headers.get("Upgrade", "")
         if upgrade.lower() == "websocket":
             origin = request.headers.get("Origin")
@@ -774,6 +805,17 @@ def _harness_error_code(exc: HarnessError) -> str:
     if exc.code == "SESSION_ALREADY_OWNED":
         return "CONFLICT"
     return "UNAVAILABLE"
+
+
+def _todo_done_id(path: str) -> str | None:
+    prefix = "/todos/"
+    suffix = "/done"
+    if not path.startswith(prefix) or not path.endswith(suffix):
+        return None
+    todo_id = path[len(prefix) : -len(suffix)]
+    if todo_id == "" or "/" in todo_id:
+        return None
+    return todo_id
 
 
 def _http_token(request: Request) -> str | None:

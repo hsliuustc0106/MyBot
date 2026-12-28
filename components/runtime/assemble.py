@@ -41,6 +41,7 @@ class RuntimeConfig:
     harness: HarnessName = DEFAULT_HARNESS
     fake_script: FakeScript = "reply"
     fake_reply_text: str = "hello from fake"
+    fake_slow_delay_s: float = 0.12
     dsh_home: Path | None = None
     workspace: Path | None = None
     llm_base_url: str | None = None
@@ -161,7 +162,11 @@ def start_harness(harness: HarnessPort, *, harness_name: HarnessName = "fake") -
 
 def _build_harness(config: RuntimeConfig, host_mcp: HostMcpServer | None) -> HarnessPort:
     if config.harness == "fake":
-        return FakeHarness(config.fake_script, reply_text=config.fake_reply_text)
+        return FakeHarness(
+            config.fake_script,
+            reply_text=config.fake_reply_text,
+            slow_delay_s=config.fake_slow_delay_s,
+        )
     if config.dsh_home is None or config.workspace is None or not config.llm_base_url:
         raise HarnessUnavailable("dsh harness requires dsh_home, workspace, and llm_base_url")
     mcp_servers_for = None if host_mcp is None else host_mcp.mcp_servers_for

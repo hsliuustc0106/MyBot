@@ -166,6 +166,7 @@ class FakeHarness:
         reply_text: str = "hello from fake",
         cancel_delay_s: float = 0.05,
         chunk_size: int = 4,
+        slow_delay_s: float = 0.12,
     ) -> None:
         if script not in SCRIPTS:
             raise HarnessInvalid(f"unknown script {script}")
@@ -173,6 +174,7 @@ class FakeHarness:
         self.reply_text = reply_text
         self.cancel_delay_s = cancel_delay_s
         self.chunk_size = max(1, chunk_size)
+        self.slow_delay_s = slow_delay_s
         self._bindings: dict[str, str] = {}
         self._owners: dict[str, str] = {}
         self._closed: set[str] = set()
@@ -296,7 +298,7 @@ class FakeHarness:
             return
         if script == "slow_reply":
             yield from self._emit_reply(
-                run_id, cancel, complete=True, delay_s=0.12, reply_text=reply_text
+                run_id, cancel, complete=True, delay_s=self.slow_delay_s, reply_text=reply_text
             )
             return
         if script == "stall":

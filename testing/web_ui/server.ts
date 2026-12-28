@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const TOKEN = "local-dev-token";
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
@@ -12,11 +12,13 @@ export interface StartedServer {
   wsUrl: string;
   launchUrl: string;
   dbPath: string;
+  dataDir: string;
 }
 
 export async function startFakeRuntime(options: {
   script: string;
   replyText?: string;
+  slowDelayS?: number;
 }): Promise<StartedServer> {
   const dir = mkdtempSync(join(tmpdir(), "mybot-ui-"));
   const dbPath = join(dir, "control.sqlite");
@@ -39,16 +41,20 @@ export async function startFakeRuntime(options: {
     "--static-dir",
     staticDir,
   ];
+  if (options.slowDelayS !== undefined) {
+    args.push("--slow-delay", String(options.slowDelayS));
+  }
   return spawnRuntime(args, dbPath);
 }
 
 export async function startDshRuntime(options: {
-  replies: string[];
+  replies?: unknown[];
+  testTools?: boolean;
 }): Promise<StartedServer & { stopMock: () => void }> {
   const dir = mkdtempSync(join(tmpdir(), "mybot-ui-dsh-"));
   const dbPath = join(dir, "control.sqlite");
   const repliesPath = join(dir, "replies.json");
-  writeFileSync(repliesPath, JSON.stringify(options.replies), "utf-8");
+  writeFileSync(repliesPath, JSON.stringify(options.replies ?? []), "utf-8");
   const mock = spawn(
     "uv",
     ["run", "python", join(REPO_ROOT, "testing", "web_ui", "dsh_mock.py"), repliesPath],
@@ -60,29 +66,30 @@ export async function startDshRuntime(options: {
   );
   const mockUrl = await waitForLine(mock, "MOCK ");
   const staticDir = join(REPO_ROOT, "tmp", "web-ui");
-  const started = await spawnRuntime(
-    [
-      "run",
-      "python",
-      "-m",
-      "runtime",
-      "--db",
-      dbPath,
-      "--token",
-      TOKEN,
-      "--harness",
-      "dsh",
-      "--dsh-home",
-      join(dir, "dsh-home"),
-      "--workspace",
-      join(dir, "workspace"),
-      "--llm-base-url",
-      mockUrl,
-      "--static-dir",
-      staticDir,
-    ],
+  const args = [
+    "run",
+    "python",
+    "-m",
+    "runtime",
+    "--db",
     dbPath,
-  );
+    "--token",
+    TOKEN,
+    "--harness",
+    "dsh",
+    "--dsh-home",
+    join(dir, "dsh-home"),
+    "--workspace",
+    join(dir, "workspace"),
+    "--llm-base-url",
+    mockUrl,
+    "--static-dir",
+    staticDir,
+  ];
+  if (options.testTools === true) {
+    args.push("--test-tools");
+  }
+  const started = await spawnRuntime(args, dbPath);
   return {
     ...started,
     stopMock: () => {
@@ -108,6 +115,27 @@ export async function listMessages(wsUrl: string): Promise<unknown[]> {
   return parsed;
 }
 
+export async function seedTodos(dataDir: string, items: unknown[]): Promise<unknown[]> {
+  const { spawnSync } = await import("node:child_process");
+  const completed = spawnSync(
+    "uv",
+    ["run", "python", join(REPO_ROOT, "testing", "web_ui", "seed_todos.py"), dataDir, JSON.stringify(items)],
+    {
+      cwd: REPO_ROOT,
+      env: pythonEnv(),
+      encoding: "utf-8",
+    },
+  );
+  if (completed.status !== 0) {
+    throw new Error(completed.stderr || "todo seed helper failed");
+  }
+  const parsed: unknown = JSON.parse(completed.stdout);
+  if (!Array.isArray(parsed)) {
+    throw new Error("todo seed helper returned a non-array");
+  }
+  return parsed;
+}
+
 async function spawnRuntime(args: string[], dbPath: string): Promise<StartedServer> {
   const proc = spawn("uv", args, {
     cwd: REPO_ROOT,
@@ -122,7 +150,7 @@ async function spawnRuntime(args: string[], dbPath: string): Promise<StartedServ
   const httpUrl = `http://127.0.0.1:${port}`;
   await waitForHealth(httpUrl);
   const launchUrl = `${httpUrl}/?token=${encodeURIComponent(TOKEN)}&ws=${encodeURIComponent(wsUrl)}`;
-  return { proc, httpUrl, wsUrl, launchUrl, dbPath };
+  return { proc, httpUrl, wsUrl, launchUrl, dbPath, dataDir: dirname(dbPath) };
 }
 
 function pythonEnv(): NodeJS.ProcessEnv {
