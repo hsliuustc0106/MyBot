@@ -242,9 +242,10 @@ def test_failed_approval_hides_absolute_paths_on_store_and_replay(
             *,
             test_tools: bool,
             cancel_event: object = None,
+            session_id: str | None = None,
             path: str = raw_path,
         ) -> str:
-            del name, arguments, test_tools, cancel_event
+            del name, arguments, test_tools, cancel_event, session_id
             raise RuntimeError(f"failed to read {path}")
 
         original = mcp.api.execute

@@ -92,6 +92,65 @@ def test_v2_database_migrates_to_v3_without_data_loss(tmp_path: Path) -> None:
         migrated.close()
 
 
+def test_v2_database_migrates_to_v4_without_data_loss(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    apply_migrations_for_test(path, 2)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v2-keep", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO operations (
+                id, session_id, kind, payload_text, status, run_id,
+                user_message_id, assistant_message_id, error_code, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "op-v2-keep",
+                "sess-v2-keep",
+                "message.send",
+                '{"text":"keep-v2"}',
+                "completed",
+                "run-v2-keep",
+                "msg-user-v2",
+                "msg-asst-v2",
+                None,
+                None,
+                "2026-12-27T00:00:01+00:00",
+            ),
+        )
+        conn.commit()
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+    assert version == 2
+    migrated = ControlStore(path)
+    try:
+        assert migrated.user_version() == schema_version()
+        session = migrated.get_session("sess-v2-keep")
+        assert session is not None
+        assert session.session_id == "sess-v2-keep"
+        assert session.title == "default"
+        assert session.updated_at == "2026-12-27T00:00:00+00:00"
+        assert session.deleted is False
+        operation = migrated.reconcile_operation("op-v2-keep")
+        assert operation is not None
+        assert operation.id == "op-v2-keep"
+        assert operation.session_id == "sess-v2-keep"
+        assert operation.kind == "message.send"
+        assert operation.payload_text == '{"text":"keep-v2"}'
+        assert operation.status == "completed"
+        assert operation.run_id == "run-v2-keep"
+        assert operation.user_message_id == "msg-user-v2"
+        assert operation.assistant_message_id == "msg-asst-v2"
+        assert migrated.list_queue("sess-v2-keep") == ()
+    finally:
+        migrated.close()
+
+
 def test_v3_database_migrates_to_v4_without_data_loss(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     apply_migrations_for_test(path, 3)

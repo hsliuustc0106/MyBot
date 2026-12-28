@@ -436,8 +436,27 @@ class GatewayLocal:
                     return
                 succeeded = await self._queue_method(websocket, request_id, method, params, target)
             elif method == "note.undo":
-                await self._send_error(websocket, request_id, "INVALID", "unknown method")
-                return
+                if "note.undo" not in features:
+                    await self._send_error(websocket, request_id, "INVALID", "note.undo required")
+                    return
+                write_id = params.get("write_id")
+                operation_id = params.get("operation_id")
+                if (
+                    not isinstance(write_id, str)
+                    or write_id == ""
+                    or not isinstance(operation_id, str)
+                    or operation_id == ""
+                ):
+                    await self._send_error(websocket, request_id, "INVALID", "bad note.undo")
+                    return
+                undone = await asyncio.to_thread(
+                    self._manager.undo_note,
+                    target,
+                    write_id,
+                    operation_id,
+                )
+                await self._send_result(websocket, request_id, undone)
+                succeeded = True
             else:
                 await self._send_error(websocket, request_id, "INVALID", "unknown method")
                 return

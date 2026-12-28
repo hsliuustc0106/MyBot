@@ -154,6 +154,8 @@ def _prepare_data_dir(data_dir: Path) -> None:
     require_trusted_dir(dsh_home)
     os.chmod(dsh_home, 0o700)
     (data_dir / "workspace").mkdir(parents=True, exist_ok=True)
+    (data_dir / "notes").mkdir(parents=True, exist_ok=True)
+    (data_dir / "docs").mkdir(parents=True, exist_ok=True)
     require_trusted_file(data_dir / "children.json")
 
 

@@ -46,6 +46,14 @@ def test_production_tool_list_is_exactly_current_datetime() -> None:
             "todo_update",
             "todo_done",
             "todo_delete",
+            "notes_list",
+            "notes_search",
+            "notes_read",
+            "notes_create",
+            "notes_update",
+            "notes_delete",
+            "doc_list",
+            "doc_read_pages",
         )
         assert api.tool_names(test_tools=False) == expected
         names = tuple(spec.name for spec in api.list_tools(test_tools=False))
@@ -67,6 +75,14 @@ def test_test_tools_extend_the_exact_set() -> None:
             "todo_update",
             "todo_done",
             "todo_delete",
+            "notes_list",
+            "notes_search",
+            "notes_read",
+            "notes_create",
+            "notes_update",
+            "notes_delete",
+            "doc_list",
+            "doc_read_pages",
             "needs_approval",
             "slow_tool",
         )

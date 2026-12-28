@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -96,9 +97,46 @@ def test_delete_busy_and_clears_queue(store: ControlStore) -> None:
 def test_v2_database_migrates_to_v4(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     apply_migrations_for_test(path, 2)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v2-keep", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO operations (
+                id, session_id, kind, payload_text, status, run_id,
+                user_message_id, assistant_message_id, error_code, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "op-v2-keep",
+                "sess-v2-keep",
+                "message.send",
+                '{"text":"keep-v2"}',
+                "completed",
+                "run-v2-keep",
+                "msg-user-v2",
+                "msg-asst-v2",
+                None,
+                None,
+                "2026-12-27T00:00:01+00:00",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     store = ControlStore(path)
     try:
         assert store.user_version() == schema_version()
+        kept_session = store.get_session("sess-v2-keep")
+        assert kept_session is not None
+        assert kept_session.session_id == "sess-v2-keep"
+        kept_operation = store.reconcile_operation("op-v2-keep")
+        assert kept_operation is not None
+        assert kept_operation.payload_text == '{"text":"keep-v2"}'
+        assert kept_operation.status == "completed"
         store.ensure_session("sess-1")
         created = store.create_session("op-migrate-v2", "迁移")
         assert created.title == "迁移"
@@ -116,9 +154,46 @@ def test_v2_database_migrates_to_v4(tmp_path: Path) -> None:
 def test_v3_database_migrates_to_v4(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
     apply_migrations_for_test(path, 3)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v3-keep", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO operations (
+                id, session_id, kind, payload_text, status, run_id,
+                user_message_id, assistant_message_id, error_code, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "op-v3-keep",
+                "sess-v3-keep",
+                "message.send",
+                '{"text":"keep-v3"}',
+                "completed",
+                "run-v3-keep",
+                "msg-user-v3",
+                "msg-asst-v3",
+                None,
+                None,
+                "2026-12-27T00:00:01+00:00",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     store = ControlStore(path)
     try:
         assert store.user_version() == schema_version()
+        kept_session = store.get_session("sess-v3-keep")
+        assert kept_session is not None
+        assert kept_session.session_id == "sess-v3-keep"
+        kept_operation = store.reconcile_operation("op-v3-keep")
+        assert kept_operation is not None
+        assert kept_operation.payload_text == '{"text":"keep-v3"}'
+        assert kept_operation.status == "completed"
         store.ensure_session("sess-1")
         created = store.create_session("op-migrate-v3", "迁移")
         assert created.title == "迁移"

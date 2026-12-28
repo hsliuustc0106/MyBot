@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from host_api.docs import PDF_TIMEOUT_S, DocsLibrary
 from host_api.keenable import web_fetch, web_search
+from host_api.notes import NotesLibrary, NoteWrite
+from host_api.paths import PathDenied
 from host_api.todos import (
     TODO_TOOLS,
     execute_todo_tool,
@@ -18,6 +23,16 @@ from host_api.todos import (
 )
 from todo_store.api import TodoStore
 
+LIBRARY_TOOLS: tuple[str, ...] = (
+    "notes_list",
+    "notes_search",
+    "notes_read",
+    "notes_create",
+    "notes_update",
+    "notes_delete",
+    "doc_list",
+    "doc_read_pages",
+)
 ToolName = Literal[
     "current_datetime",
     "web_search",
@@ -29,8 +44,18 @@ ToolName = Literal[
     "todo_update",
     "todo_done",
     "todo_delete",
+    "notes_list",
+    "notes_search",
+    "notes_read",
+    "notes_create",
+    "notes_update",
+    "notes_delete",
+    "doc_list",
+    "doc_read_pages",
 ]
-PRODUCTION_TOOLS: tuple[str, ...] = ("current_datetime", "web_search", "web_fetch") + TODO_TOOLS
+PRODUCTION_TOOLS: tuple[str, ...] = (
+    ("current_datetime", "web_search", "web_fetch") + TODO_TOOLS + LIBRARY_TOOLS
+)
 TEST_TOOLS: tuple[str, ...] = ("needs_approval", "slow_tool")
 SLOW_TOOL_SECONDS = 70.0
 
@@ -54,13 +79,24 @@ class ToolExecution:
 class HostApi:
     """Sole implementation of Host tools. Callers do not reimplement the clock."""
 
-    def __init__(self, todo_store: TodoStore) -> None:
+    def __init__(
+        self,
+        todo_store: TodoStore,
+        data_dir: Path | None = None,
+        *,
+        pdf_timeout_s: float = PDF_TIMEOUT_S,
+    ) -> None:
         self._lock = threading.Lock()
         self._executions: list[ToolExecution] = []
         self._needs_approval_runs = 0
         self._slow_started = threading.Event()
         self._slow_cancel = threading.Event()
         self._todos = todo_store
+        self._pending_writes: dict[str, NoteWrite] = {}
+        self._notes = NotesLibrary(data_dir) if data_dir is not None else None
+        self._docs = (
+            DocsLibrary(data_dir, pdf_timeout_s=pdf_timeout_s) if data_dir is not None else None
+        )
 
     @property
     def todos(self) -> TodoStore:
@@ -97,9 +133,7 @@ class HostApi:
                     "additionalProperties": False,
                 },
                 requires_approval=False,
-            )
-        ]
-        tools.append(
+            ),
             ToolSpec(
                 name="web_search",
                 description=(
@@ -128,9 +162,7 @@ class HostApi:
                     "additionalProperties": False,
                 },
                 requires_approval=False,
-            )
-        )
-        tools.append(
+            ),
             ToolSpec(
                 name="web_fetch",
                 description="Fetch a public http or https URL and return extracted Markdown.",
@@ -146,8 +178,8 @@ class HostApi:
                     "additionalProperties": False,
                 },
                 requires_approval=False,
-            )
-        )
+            ),
+        ]
         for name, description, schema, requires_approval in todo_tool_specs():
             tools.append(
                 ToolSpec(
@@ -157,6 +189,106 @@ class HostApi:
                     requires_approval=requires_approval,
                 )
             )
+        tools.extend(
+            [
+                ToolSpec(
+                    name="notes_list",
+                    description="List Markdown notes under data_dir/notes.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_search",
+                    description="Search Markdown notes by substring.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_read",
+                    description="Read one Markdown note by relative path.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_create",
+                    description="Create a new Markdown note. Fails if the path already exists.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="notes_update",
+                    description="Overwrite an existing Markdown note. Requires Host approval.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=True,
+                ),
+                ToolSpec(
+                    name="notes_delete",
+                    description="Delete an existing Markdown note. Requires Host approval.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=True,
+                ),
+                ToolSpec(
+                    name="doc_list",
+                    description="List readable documents under data_dir/docs.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+                ToolSpec(
+                    name="doc_read_pages",
+                    description="Read a page range from a .md, .txt, or .pdf document.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "start": {"type": "integer"},
+                            "end": {"type": "integer"},
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                    requires_approval=False,
+                ),
+            ]
+        )
         if test_tools:
             tools.append(
                 ToolSpec(
@@ -209,6 +341,7 @@ class HostApi:
         *,
         test_tools: bool,
         cancel_event: threading.Event | None = None,
+        session_id: str | None = None,
     ) -> str:
         if name not in self.tool_names(test_tools=test_tools):
             raise ValueError(f"unknown tool: {name}")
@@ -236,6 +369,8 @@ class HostApi:
             waiter = cancel_event if cancel_event is not None else self._slow_cancel
             finished = waiter.wait(SLOW_TOOL_SECONDS)
             text = "slow_tool:cancelled" if finished else "slow_tool:done"
+        elif name in LIBRARY_TOOLS:
+            text = self._execute_library(name, arguments, session_id=session_id or "local")
         else:
             raise ValueError(f"unknown tool: {name}")
         ended = time.monotonic()
@@ -244,6 +379,19 @@ class HostApi:
                 ToolExecution(name=name, started_at=started, ended_at=ended, result_text=text)
             )
         return text
+
+    def take_note_write(self, write_id: str) -> NoteWrite | None:
+        with self._lock:
+            return self._pending_writes.pop(write_id, None)
+
+    def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
+        notes = self._require_notes()
+        return notes.undo(session_id, write_id, operation_id)
+
+    def profile_excerpt(self) -> str:
+        if self._notes is None:
+            return ""
+        return self._notes.profile_excerpt()
 
     def executions(self) -> tuple[ToolExecution, ...]:
         with self._lock:
@@ -265,3 +413,79 @@ class HostApi:
     def reset_slow_flags(self) -> None:
         self._slow_started.clear()
         self._slow_cancel.clear()
+
+    def _execute_library(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        session_id: str,
+    ) -> str:
+        try:
+            if name == "notes_list":
+                return self._require_notes().list_notes()
+            if name == "notes_search":
+                query = arguments.get("query")
+                if not isinstance(query, str):
+                    raise PathDenied("bad query")
+                return self._require_notes().search(query)
+            if name == "notes_read":
+                return self._require_notes().read(_require_str(arguments, "path"))
+            if name == "notes_create":
+                write = self._require_notes().create(
+                    _require_str(arguments, "path"),
+                    _require_str(arguments, "content"),
+                    session_id=session_id,
+                )
+                with self._lock:
+                    self._pending_writes[write.write_id] = write
+                return json.dumps(
+                    {
+                        "write_id": write.write_id,
+                        "path": write.path,
+                        "summary": write.summary,
+                        "sha256": write.sha256,
+                    },
+                    ensure_ascii=False,
+                )
+            if name == "notes_update":
+                return self._require_notes().update(
+                    _require_str(arguments, "path"),
+                    _require_str(arguments, "content"),
+                )
+            if name == "notes_delete":
+                return self._require_notes().delete(_require_str(arguments, "path"))
+            if name == "doc_list":
+                return self._require_docs().list_docs()
+            if name == "doc_read_pages":
+                start = _optional_int(arguments.get("start"), 1)
+                end = _optional_int(arguments.get("end"), start)
+                return self._require_docs().read_pages(_require_str(arguments, "path"), start, end)
+        except PathDenied as exc:
+            raise ValueError(str(exc)) from exc
+        raise ValueError(f"unknown tool: {name}")
+
+    def _require_notes(self) -> NotesLibrary:
+        if self._notes is None:
+            raise ValueError("data_dir is required")
+        return self._notes
+
+    def _require_docs(self) -> DocsLibrary:
+        if self._docs is None:
+            raise ValueError("data_dir is required")
+        return self._docs
+
+
+def _require_str(arguments: dict[str, object], key: str) -> str:
+    value = arguments.get(key)
+    if not isinstance(value, str) or value == "":
+        raise PathDenied(f"bad {key}")
+    return value
+
+
+def _optional_int(value: object, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise PathDenied("bad page range")
+    return value
