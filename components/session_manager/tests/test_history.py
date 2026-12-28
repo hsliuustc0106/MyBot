@@ -486,3 +486,76 @@ def test_reclaim_does_not_delete_uncommitted_binding_from_another_session(
         worker.join(timeout=5)
         manager.close()
         store.close()
+
+
+class _HoldCreateStore(ControlStore):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.create_entered = threading.Event()
+        self.create_release = threading.Event()
+
+    def save_harness_binding(
+        self,
+        session_id: str,
+        binding_id: str,
+        *,
+        durable: bool = True,
+    ) -> None:
+        if session_id == "sess-2":
+            self.create_entered.set()
+            if not self.create_release.wait(timeout=5):
+                raise RuntimeError("hold create timed out")
+        super().save_harness_binding(session_id, binding_id, durable=durable)
+
+    def history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None = None,
+        *,
+        durable: bool = True,
+    ) -> HistoryClearResult:
+        if session_id == "sess-1":
+            raise RuntimeError("clear boom")
+        return super().history_clear_and_rebind(
+            session_id,
+            new_binding,
+            operation_id,
+            durable=durable,
+        )
+
+
+def test_reclaim_does_not_delete_in_flight_create_session_binding(tmp_path: Path) -> None:
+    store = _HoldCreateStore(tmp_path / "control.sqlite")
+    harness = FakeHarness("reply")
+    manager = SessionManager(store, harness)
+    manager.start()
+    errors: list[BaseException] = []
+
+    def _create() -> None:
+        try:
+            manager.create_session("op-create-sess-2", "two")
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=_create)
+    try:
+        worker.start()
+        assert store.create_entered.wait(timeout=5)
+        assert "fake-sess-2" in harness.list_bindings()
+        with pytest.raises(RuntimeError, match="clear boom"):
+            manager.clear_history("sess-1", "op-race-create")
+        assert "fake-sess-2" in harness.list_bindings()
+        store.create_release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert errors == []
+        kept = store.get_harness_binding("sess-2")
+        assert kept is not None
+        assert kept.binding_id == "fake-sess-2"
+        assert "fake-sess-2" in harness.list_bindings()
+    finally:
+        store.create_release.set()
+        worker.join(timeout=5)
+        manager.close()
+        store.close()

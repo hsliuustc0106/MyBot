@@ -249,3 +249,13 @@ def test_v4_database_migrates_unstarted_prefix_to_column(tmp_path: Path) -> None
         assert messages[0].error_message == "internal error"
     finally:
         migrated.close()
+    conn = sqlite3.connect(path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE messages SET unstarted = 2 WHERE id = ?",
+                ("msg-a-op-v4",),
+            )
+            conn.commit()
+    finally:
+        conn.close()

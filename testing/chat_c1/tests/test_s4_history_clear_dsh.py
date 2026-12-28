@@ -86,6 +86,9 @@ def test_reclaim_orphan_dsh_directory_after_restart(tmp_path: Path, llm_mock: Ll
     restarted.start()
     restarted_manager = SessionManager(restarted_store, restarted)
     try:
+        listed_before_start = restarted.list_bindings()
+        assert orphan_binding in listed_before_start
+        assert kept_binding in listed_before_start
         restarted_manager.start()
         assert find_session_dir(home, orphan_binding) is None
         assert orphan_binding not in restarted.list_bindings()
