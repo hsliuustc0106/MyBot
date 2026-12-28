@@ -16,7 +16,7 @@ from typing import Literal, TypeVar, cast
 
 from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 APPROVAL_TERMINAL_STATUSES = frozenset(
     {"approved", "denied", "cancelled", "timed_out", "unknown", "completed", "failed"}
 )
@@ -60,6 +60,7 @@ class TerminalOutcome:
     error_code: str | None = None
     error_message: str | None = None
     draft_text: str | None = None
+    unstarted: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ class MessageRecord:
     text: str | None
     error_code: str | None
     error_message: str | None
+    unstarted: bool = False
 
 
 @dataclass(frozen=True)
@@ -222,12 +224,10 @@ class ControlStore:
         *,
         crash_after_clear_phase: int | None = None,
         on_clear_phase: ClearPhaseHook | None = None,
-        crash_during_rebind: bool = False,
     ) -> None:
         self._path = path
         self._crash_after_clear_phase = crash_after_clear_phase
         self._on_clear_phase = on_clear_phase
-        self._crash_during_rebind = crash_during_rebind
         self._writer = _WriteExecutor()
         self._write_conn = self._connect()
         self._migrate(self._write_conn)
@@ -294,7 +294,7 @@ class ControlStore:
         def _list(conn: sqlite3.Connection) -> tuple[MessageRecord, ...]:
             rows = conn.execute(
                 """
-                SELECT id, session_id, role, status, text, error_code, error_message
+                SELECT id, session_id, role, status, text, error_code, error_message, unstarted
                 FROM messages
                 WHERE session_id = ? AND visible = 1
                 ORDER BY created_at, id
@@ -363,6 +363,18 @@ class ControlStore:
             )
 
         return self._read(_get)
+
+    def list_harness_binding_ids(self) -> tuple[str, ...]:
+        def _list(conn: sqlite3.Connection) -> tuple[str, ...]:
+            rows = conn.execute(
+                """
+                SELECT binding_id FROM harness_bindings
+                WHERE binding_id IS NOT NULL AND binding_id != ''
+                """
+            ).fetchall()
+            return tuple(str(row["binding_id"]) for row in rows)
+
+        return self._read(_list)
 
     def last_terminal_run(self, session_id: str) -> RunRecord | None:
         def _get(conn: sqlite3.Connection) -> RunRecord | None:
@@ -617,7 +629,7 @@ class ControlStore:
             return
         if current < 1:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-            conn.execute("PRAGMA user_version = 4")
+            conn.execute("PRAGMA user_version = 5")
             return
         if current < 2:
             _migrate_to_v2(conn)
@@ -630,6 +642,10 @@ class ControlStore:
         if current < 4:
             _migrate_to_v4(conn)
             conn.execute("PRAGMA user_version = 4")
+            current = 4
+        if current < 5:
+            _migrate_to_v5(conn)
+            conn.execute("PRAGMA user_version = 5")
 
     def _accept_send(
         self,
@@ -847,6 +863,7 @@ class ControlStore:
             text: str | None
             error_code: str | None = None
             error_message: str | None = None
+            unstarted = False
             if status == "completed":
                 if outcome.text is None:
                     raise ControlStoreError("INVALID", "completed outcome requires text")
@@ -856,6 +873,7 @@ class ControlStore:
                 if status == "failed":
                     error_code = outcome.error_code or "UNAVAILABLE"
                     error_message = outcome.error_message or "harness failed"
+                    unstarted = outcome.unstarted
             now = _now()
             updated = conn.execute(
                 """
@@ -871,8 +889,8 @@ class ControlStore:
                 """
                 INSERT INTO messages (
                     id, session_id, run_id, role, status, text,
-                    error_code, error_message, visible, created_at
-                ) VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, 1, ?)
+                    error_code, error_message, unstarted, visible, created_at
+                ) VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
                     assistant_id,
@@ -882,6 +900,7 @@ class ControlStore:
                     text,
                     error_code,
                     error_message,
+                    1 if unstarted else 0,
                     now,
                 ),
             )
@@ -1097,8 +1116,6 @@ class ControlStore:
                 "DELETE FROM queue_items WHERE session_id = ? AND status = 'queued'",
                 (session_id,),
             )
-            if self._crash_during_rebind:
-                raise RuntimeError("injected crash during history.clear_and_rebind")
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
@@ -1942,26 +1959,34 @@ class ControlStore:
     def _cancel_pending_approvals_locked(
         self,
         conn: sqlite3.Connection,
-        session_id: str,
+        session_id: str | None,
         status: str,
-    ) -> None:
-        rows = conn.execute(
-            """
-            SELECT invocation_id FROM approvals
-            WHERE session_id = ? AND status = ?
-            """,
-            (session_id, APPROVAL_PENDING),
-        ).fetchall()
+    ) -> tuple[str, ...]:
+        if session_id is None:
+            rows = conn.execute(
+                "SELECT invocation_id FROM approvals WHERE status = ?",
+                (APPROVAL_PENDING,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT invocation_id FROM approvals
+                WHERE session_id = ? AND status = ?
+                """,
+                (session_id, APPROVAL_PENDING),
+            ).fetchall()
+        ids = tuple(str(row["invocation_id"]) for row in rows)
         now = _now()
-        for row in rows:
+        for invocation_id in ids:
             conn.execute(
                 """
                 UPDATE approvals
                 SET status = ?, updated_at = ?
                 WHERE invocation_id = ? AND status = ?
                 """,
-                (status, now, str(row["invocation_id"]), APPROVAL_PENDING),
+                (status, now, invocation_id, APPROVAL_PENDING),
             )
+        return ids
 
     def _converge_pending_approvals(self, session_id: str | None, status: str) -> tuple[str, ...]:
         if status not in APPROVAL_TERMINAL_STATUSES:
@@ -1969,30 +1994,7 @@ class ControlStore:
         conn = self._write_conn
         conn.execute("BEGIN IMMEDIATE")
         try:
-            if session_id is None:
-                rows = conn.execute(
-                    "SELECT invocation_id FROM approvals WHERE status = ?",
-                    (APPROVAL_PENDING,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT invocation_id FROM approvals
-                    WHERE session_id = ? AND status = ?
-                    """,
-                    (session_id, APPROVAL_PENDING),
-                ).fetchall()
-            ids = tuple(str(row["invocation_id"]) for row in rows)
-            now = _now()
-            for invocation_id in ids:
-                conn.execute(
-                    """
-                    UPDATE approvals
-                    SET status = ?, updated_at = ?
-                    WHERE invocation_id = ? AND status = ?
-                    """,
-                    (status, now, invocation_id, APPROVAL_PENDING),
-                )
+            ids = self._cancel_pending_approvals_locked(conn, session_id, status)
             conn.execute("COMMIT")
             return ids
         except Exception:
@@ -2421,6 +2423,27 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _migrate_to_v5(conn: sqlite3.Connection) -> None:
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+    if "unstarted" not in columns:
+        conn.execute("ALTER TABLE messages ADD COLUMN unstarted INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """
+        UPDATE messages
+        SET unstarted = 1,
+            error_message = substr(error_message, 11)
+        WHERE error_message LIKE 'unstarted:%'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE operations
+        SET error_message = substr(error_message, 11)
+        WHERE error_message LIKE 'unstarted:%'
+        """
+    )
+
+
 def apply_migrations_for_test(path: Path, target_version: int) -> None:
     """Open a database and migrate up to ``target_version`` without going backwards."""
     conn = sqlite3.connect(path, isolation_level=None)
@@ -2444,6 +2467,10 @@ def apply_migrations_for_test(path: Path, target_version: int) -> None:
         if current < 4 <= target_version:
             _migrate_to_v4(conn)
             conn.execute("PRAGMA user_version = 4")
+            current = 4
+        if current < 5 <= target_version:
+            _migrate_to_v5(conn)
+            conn.execute("PRAGMA user_version = 5")
     finally:
         conn.close()
 
@@ -2461,6 +2488,7 @@ def _message_from_row(row: sqlite3.Row) -> MessageRecord:
         text=None if row["text"] is None else str(row["text"]),
         error_code=None if row["error_code"] is None else str(row["error_code"]),
         error_message=None if row["error_message"] is None else str(row["error_message"]),
+        unstarted=bool(row["unstarted"]),
     )
 
 

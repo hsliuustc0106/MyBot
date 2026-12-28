@@ -208,3 +208,44 @@ def test_v3_database_migrates_to_v4_without_data_loss(tmp_path: Path) -> None:
         assert migrated.list_queue("sess-v3") == ()
     finally:
         migrated.close()
+
+
+def test_v4_database_migrates_unstarted_prefix_to_column(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite"
+    apply_migrations_for_test(path, 4)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, clear_phase, created_at) VALUES (?, 0, ?)",
+            ("sess-v4", "2026-12-27T00:00:00+00:00"),
+        )
+        conn.execute(
+            """
+            INSERT INTO messages (
+                id, session_id, run_id, role, status, text,
+                error_code, error_message, visible, created_at
+            ) VALUES (?, ?, ?, 'assistant', 'failed', NULL, ?, ?, 1, ?)
+            """,
+            (
+                "msg-a-op-v4",
+                "sess-v4",
+                "run-v4",
+                "INTERNAL",
+                "unstarted:internal error",
+                "2026-12-27T00:00:01+00:00",
+            ),
+        )
+        conn.commit()
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+    assert version == 4
+    migrated = ControlStore(path)
+    try:
+        assert migrated.user_version() == schema_version()
+        messages = migrated.list_visible_messages("sess-v4")
+        assert len(messages) == 1
+        assert messages[0].unstarted is True
+        assert messages[0].error_message == "internal error"
+    finally:
+        migrated.close()

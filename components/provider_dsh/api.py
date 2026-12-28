@@ -156,13 +156,19 @@ class DshHarness:
         self.adopt_binding(session_id, binding_id)
 
     def adopt_binding(self, session_id: str, binding_id: str) -> None:
-        if (
-            binding_id not in self._live_bindings
-            and find_session_dir(self.dsh_home, binding_id) is None
-        ):
+        live = binding_id in self._live_bindings
+        on_disk = find_session_dir(self.dsh_home, binding_id) is not None
+        if not live and not on_disk:
             raise HarnessNotFound()
+        owner = self._binding_sessions.get(binding_id)
+        if owner is not None and owner != session_id:
+            raise HarnessInvalid("binding mismatch")
+        if binding_id in self._closed_bindings:
+            raise HarnessNotFound("session is closed")
+        if session_id in self._durable and not self._durable[session_id]:
+            raise HarnessNotFound("binding is not durable")
         cwd = self._cwds.get(session_id, self.workspace)
-        if binding_id not in self._live_bindings:
+        if not live:
             client = self._require_client()
             client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
             self._live_bindings.add(binding_id)

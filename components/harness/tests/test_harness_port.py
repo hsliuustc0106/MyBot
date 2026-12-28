@@ -53,6 +53,9 @@ class _StubHarness:
         del session_id
         return True
 
+    def list_bindings(self) -> list[str]:
+        return []
+
 
 def test_stub_satisfies_harness_port() -> None:
     port: HarnessPort = _StubHarness()

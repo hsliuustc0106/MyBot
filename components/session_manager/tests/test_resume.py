@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from testing.fakes.harness_fake import FakeHarness
 
 from control_store.api import ControlStore
-from harness.api import HarnessNotFound, HarnessSessionOwned, HarnessUnavailable
+from harness.api import (
+    HarnessNotFound,
+    HarnessSessionOwned,
+    HarnessUnavailable,
+    TurnEvent,
+    TurnFailed,
+)
 from host_api.api import open_host_api
 from host_mcp.api import HostMcpServer
 from session_manager.api import SessionManager
@@ -116,7 +123,8 @@ def test_send_resume_owned_fails_run_and_unblocks_session(store: ControlStore) -
             if item.role == "assistant" and item.status == "failed"
         ]
         assert failed_messages
-        assert (failed_messages[-1].error_message or "").startswith("unstarted:")
+        assert failed_messages[-1].unstarted is True
+        assert failed_messages[-1].error_message == "session already owned"
         with pytest.raises(HarnessSessionOwned):
             manager.send("sess-1", "op-owned", "hello")
         replayed = store.get_run("run-op-owned")
@@ -269,7 +277,8 @@ def test_send_runtime_error_fails_run_and_unblocks_session(store: ControlStore) 
         ]
         assert failed_messages
         assert failed_messages[-1].error_code == "INTERNAL"
-        assert failed_messages[-1].error_message == "unstarted:internal error"
+        assert failed_messages[-1].unstarted is True
+        assert failed_messages[-1].error_message == "internal error"
         assert secret not in (failed_messages[-1].error_message or "")
         harness.fail_resume = None
         accepted = manager.send("sess-1", "op-after-boom", "again")
@@ -312,5 +321,38 @@ def test_send_cancelled_error_fails_run_and_reraises(store: ControlStore) -> Non
         accepted = manager.send("sess-1", "op-after-cancel-ensure", "again")
         assert manager.wait_until_idle()
         assert store.get_run(accepted.run_id).status == "completed"
+    finally:
+        manager.close()
+
+
+class _SpoofUnstartedHarness(FakeHarness):
+    def start_turn(self, session_id: str, run_id: str, text: str) -> Iterator[TurnEvent]:
+        del session_id, text
+        yield TurnFailed(run_id=run_id, code="UNAVAILABLE", message="unstarted:spoof")
+
+
+def test_async_failure_text_starting_with_unstarted_is_not_unstarted(
+    store: ControlStore,
+) -> None:
+    harness = _SpoofUnstartedHarness("reply")
+    manager = SessionManager(store, harness)
+    manager.start()
+    try:
+        accepted = manager.send("sess-1", "op-spoof", "hello")
+        assert accepted.replayed is False
+        assert manager.wait_until_idle()
+        failed = store.get_run(accepted.run_id)
+        assert failed.status == "failed"
+        messages = [
+            item
+            for item in store.list_visible_messages("sess-1")
+            if item.role == "assistant" and item.status == "failed"
+        ]
+        assert messages
+        assert messages[-1].unstarted is False
+        assert messages[-1].error_message == "unstarted:spoof"
+        replayed = manager.send("sess-1", "op-spoof", "hello")
+        assert replayed.replayed is True
+        assert replayed.run_id == accepted.run_id
     finally:
         manager.close()

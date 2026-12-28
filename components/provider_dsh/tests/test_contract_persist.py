@@ -7,7 +7,7 @@ import time
 import pytest
 from testing.fakes.llm_mock import LlmMock
 
-from harness.api import HarnessInvalid, TurnCompleted
+from harness.api import HarnessInvalid, HarnessNotFound, TurnCompleted
 from provider_dsh.api import DshHarness
 
 from .helpers import collect_turn, terminal_events
@@ -95,3 +95,27 @@ def test_resume_old_binding_after_uncommitted_new_session(
     blob = str(llm_mock.requests[-1])
     assert "remember-me" in blob
     assert "kept" in blob
+
+
+def test_adopt_binding_rejects_unknown_closed_foreign_and_undurable(
+    harness: DshHarness,
+    llm_mock: LlmMock,
+) -> None:
+    llm_mock.enqueue("success", text="adopt")
+    binding = harness.open_session("sess-adopt")
+    collect_turn(harness, "sess-adopt", "run-1", "hello")
+    harness.adopt_binding("sess-adopt", binding)
+    with pytest.raises(HarnessNotFound):
+        harness.adopt_binding("sess-adopt", "missing-binding")
+    other = harness.open_session("sess-other")
+    with pytest.raises(HarnessInvalid):
+        harness.adopt_binding("sess-adopt", other)
+    harness.close_binding(binding)
+    with pytest.raises(HarnessNotFound):
+        harness.adopt_binding("sess-adopt", binding)
+    live = harness.open_session("sess-durable")
+    durable = object.__getattribute__(harness, "_durable")
+    assert isinstance(durable, dict)
+    durable["sess-durable"] = False
+    with pytest.raises(HarnessNotFound):
+        harness.adopt_binding("sess-durable", live)

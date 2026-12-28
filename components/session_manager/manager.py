@@ -57,7 +57,6 @@ from host_mcp.api import (
 DEFAULT_SESSION_ID = "sess-1"
 CANCEL_NOTICE = "上一轮已被用户取消，其部分输出未向用户展示"
 RECOVERY_NOTICE = "上一轮运行结果未知，上下文可能不完整"
-UNSTARTED_FAILURE_PREFIX = "unstarted:"
 INTERNAL_ERROR_MESSAGE = "internal error"
 LOGGER = logging.getLogger("session_manager")
 EventListener = Callable[["SessionEvent"], None]
@@ -66,9 +65,6 @@ EventListener = Callable[["SessionEvent"], None]
 def client_error_message(message: str | None, fallback: str = "harness failed") -> str:
     if message is None or message == "":
         return fallback
-    if message.startswith(UNSTARTED_FAILURE_PREFIX):
-        stripped = message[len(UNSTARTED_FAILURE_PREFIX) :]
-        return stripped if stripped else fallback
     return message
 
 
@@ -124,6 +120,7 @@ class SessionManager:
         self._listeners: list[EventListener] = []
         self._active: dict[str, _ActiveTurn] = {}
         self._opened_sessions: set[str] = set()
+        self._orphan_bindings: set[str] = set()
         self._session_locks: dict[str, threading.RLock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
@@ -148,6 +145,7 @@ class SessionManager:
             self._host_mcp.mark_session_unknown(self._default_session_id)
         self._store.ensure_session(self._default_session_id)
         self._ensure_harness_session(self._default_session_id)
+        self._reclaim_orphan_bindings()
         self._drain_all_queues()
         return recovered
 
@@ -382,11 +380,13 @@ class SessionManager:
             try:
                 self._harness.close_binding(old_binding)
             except HarnessError:
-                LOGGER.exception("failed to close previous harness binding")
+                LOGGER.exception("failed to close previous harness binding %s", old_binding)
             try:
                 self._harness.delete_binding(old_binding)
             except HarnessError:
-                LOGGER.exception("failed to delete previous harness binding")
+                LOGGER.exception("failed to delete previous harness binding %s", old_binding)
+                with self._lock:
+                    self._orphan_bindings.add(old_binding)
         return result
 
     def _discard_uncommitted_binding(
@@ -395,27 +395,52 @@ class SessionManager:
         new_binding: str,
         old_binding: str | None,
     ) -> None:
+        closed = False
+        deleted = False
         try:
             self._harness.close_binding(new_binding)
+            closed = True
         except HarnessNotFound:
-            LOGGER.exception("uncommitted harness binding already missing on close")
+            LOGGER.exception(
+                "uncommitted harness binding %s already missing on close",
+                new_binding,
+            )
+            closed = True
         except HarnessError:
-            LOGGER.exception("failed to close uncommitted harness binding")
+            LOGGER.exception("failed to close uncommitted harness binding %s", new_binding)
         try:
             self._harness.delete_binding(new_binding)
+            deleted = True
         except HarnessNotFound:
-            LOGGER.exception("uncommitted harness binding already missing on delete")
+            LOGGER.exception(
+                "uncommitted harness binding %s already missing on delete",
+                new_binding,
+            )
+            deleted = True
         except HarnessError:
-            LOGGER.exception("failed to delete uncommitted harness binding")
-        if old_binding is None:
-            return
-        try:
-            self._harness.resume_session(session_id, old_binding)
-        except HarnessInvalid:
-            self._adopt_store_binding(session_id, old_binding)
-        except HarnessError:
-            LOGGER.exception("failed to restore previous harness binding")
-            self._adopt_store_binding(session_id, old_binding)
+            LOGGER.exception("failed to delete uncommitted harness binding %s", new_binding)
+        if not closed and not deleted:
+            LOGGER.error(
+                "orphan harness binding %s left after close and delete failed",
+                new_binding,
+            )
+            with self._lock:
+                self._orphan_bindings.add(new_binding)
+        elif not deleted:
+            with self._lock:
+                self._orphan_bindings.add(new_binding)
+        if old_binding is not None:
+            try:
+                self._harness.resume_session(session_id, old_binding)
+            except HarnessInvalid:
+                self._adopt_store_binding(session_id, old_binding)
+            except HarnessError:
+                LOGGER.exception(
+                    "failed to restore previous harness binding %s",
+                    old_binding,
+                )
+                self._adopt_store_binding(session_id, old_binding)
+        self._reclaim_orphan_bindings()
 
     def _adopt_store_binding(self, session_id: str, binding_id: str) -> None:
         try:
@@ -843,6 +868,38 @@ class SessionManager:
         with self._lock:
             self._opened_sessions.add(session_id)
 
+    def _reclaim_orphan_bindings(self) -> None:
+        known = set(self._store.list_harness_binding_ids())
+        with self._lock:
+            pending = set(self._orphan_bindings)
+        try:
+            pending.update(self._harness.list_bindings())
+        except HarnessError:
+            LOGGER.exception("failed to list harness bindings for orphan reclaim")
+        for binding_id in pending:
+            if binding_id in known:
+                with self._lock:
+                    self._orphan_bindings.discard(binding_id)
+                continue
+            try:
+                self._harness.close_binding(binding_id)
+            except HarnessNotFound:
+                pass
+            except HarnessError:
+                LOGGER.exception("failed to close orphan harness binding %s", binding_id)
+            try:
+                self._harness.delete_binding(binding_id)
+            except HarnessNotFound:
+                with self._lock:
+                    self._orphan_bindings.discard(binding_id)
+            except HarnessError:
+                LOGGER.exception("failed to delete orphan harness binding %s", binding_id)
+                with self._lock:
+                    self._orphan_bindings.add(binding_id)
+            else:
+                with self._lock:
+                    self._orphan_bindings.discard(binding_id)
+
     def _fail_unstarted_run(self, run_id: str, exc: BaseException) -> None:
         if isinstance(exc, HarnessError):
             code = "CONFLICT" if exc.code == "SESSION_ALREADY_OWNED" else "UNAVAILABLE"
@@ -856,7 +913,8 @@ class SessionManager:
             TerminalOutcome(
                 status="failed",
                 error_code=code,
-                error_message=f"{UNSTARTED_FAILURE_PREFIX}{detail}",
+                error_message=detail,
+                unstarted=True,
             ),
         )
 
@@ -871,10 +929,9 @@ class SessionManager:
         for item in self._store.list_visible_messages(accepted.session_id):
             if item.id != target_id:
                 continue
-            marker = item.error_message or ""
-            if not marker.startswith(UNSTARTED_FAILURE_PREFIX):
+            if not item.unstarted:
                 return
-            detail = client_error_message(marker, "harness unavailable")
+            detail = client_error_message(item.error_message, "harness unavailable")
             if item.error_code == "CONFLICT":
                 raise HarnessSessionOwned(detail)
             if item.error_code == "INTERNAL":

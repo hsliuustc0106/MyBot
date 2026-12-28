@@ -130,6 +130,10 @@ class HarnessPort(Protocol):
         """Return whether the current binding would survive a process crash."""
         ...
 
+    def list_bindings(self) -> list[str]:
+        """Return harness binding ids still known to this process or disk."""
+        ...
+
 
 ScriptName = Literal[
     "reply",
@@ -284,6 +288,9 @@ class FakeHarness:
 
     def binding_is_durable(self, session_id: str) -> bool:
         return self._durable.get(session_id, False)
+
+    def list_bindings(self) -> list[str]:
+        return list(self._owners)
 
     def _run_script(
         self,
