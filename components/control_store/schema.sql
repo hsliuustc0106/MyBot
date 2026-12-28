@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT,
     error_code TEXT,
     error_message TEXT,
+    unstarted INTEGER NOT NULL DEFAULT 0 CHECK (unstarted IN (0, 1)),
     visible INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),
     created_at TEXT NOT NULL,
     CHECK (

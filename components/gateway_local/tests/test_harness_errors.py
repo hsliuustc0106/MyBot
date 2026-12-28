@@ -351,7 +351,8 @@ def test_send_runtime_error_returns_internal_and_keeps_socket(tmp_path: Path) ->
             ]
             assert stored
             assert stored[-1].error_code == "INTERNAL"
-            assert stored[-1].error_message == "unstarted:internal error"
+            assert stored[-1].unstarted is True
+            assert stored[-1].error_message == "internal error"
             harness.fail_resume = None
             result = await client.request(
                 "message.send",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -47,9 +48,20 @@ def test_history_clear_hides_visible_messages(store: ControlStore) -> None:
     assert store.list_visible_messages("sess-1") == ()
 
 
+class _BoomStore(ControlStore):
+    def _cancel_pending_approvals_locked(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str | None,
+        status: str,
+    ) -> tuple[str, ...]:
+        super()._cancel_pending_approvals_locked(conn, session_id, status)
+        raise RuntimeError("injected crash during history.clear_and_rebind")
+
+
 def test_history_clear_and_rebind_crash_rolls_back(tmp_path: Path) -> None:
     path = tmp_path / "control.sqlite"
-    crashing = ControlStore(path, crash_during_rebind=True)
+    crashing = _BoomStore(path)
     try:
         _seed_history(crashing)
         crashing.save_harness_binding("sess-1", "bind-old", durable=True)

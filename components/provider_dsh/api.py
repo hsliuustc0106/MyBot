@@ -22,7 +22,12 @@ from harness.api import (
     TurnInterrupted,
 )
 from provider_dsh.acp import AcpClient, build_child_env
-from provider_dsh.home import delete_closed_session, find_session_dir, prepare_dsh_home
+from provider_dsh.home import (
+    delete_closed_session,
+    find_session_dir,
+    list_session_binding_ids,
+    prepare_dsh_home,
+)
 from provider_dsh.jsonutil import JsonDict, as_json_dict
 from provider_dsh.profile import write_profile_patch
 from provider_dsh.setup_dsh import ensure_runtime, resolve_node
@@ -156,13 +161,19 @@ class DshHarness:
         self.adopt_binding(session_id, binding_id)
 
     def adopt_binding(self, session_id: str, binding_id: str) -> None:
-        if (
-            binding_id not in self._live_bindings
-            and find_session_dir(self.dsh_home, binding_id) is None
-        ):
+        live = binding_id in self._live_bindings
+        on_disk = find_session_dir(self.dsh_home, binding_id) is not None
+        if not live and not on_disk:
             raise HarnessNotFound()
+        owner = self._binding_sessions.get(binding_id)
+        if owner is not None and owner != session_id:
+            raise HarnessInvalid("binding mismatch")
+        if binding_id in self._closed_bindings:
+            raise HarnessNotFound("session is closed")
+        if session_id in self._durable and not self._durable[session_id]:
+            raise HarnessNotFound("binding is not durable")
         cwd = self._cwds.get(session_id, self.workspace)
-        if binding_id not in self._live_bindings:
+        if not live:
             client = self._require_client()
             client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
             self._live_bindings.add(binding_id)
@@ -193,7 +204,10 @@ class DshHarness:
             break
 
     def list_bindings(self) -> list[str]:
-        return self._require_client().list_sessions()
+        found = set(self._live_bindings)
+        found.update(self._binding_sessions)
+        found.update(list_session_binding_ids(self.dsh_home))
+        return sorted(found)
 
     def delete_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)
