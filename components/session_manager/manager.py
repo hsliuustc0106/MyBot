@@ -373,10 +373,10 @@ class SessionManager:
                 durable=self._harness.binding_is_durable(session_id),
             )
         except BaseException:
+            self._finish_creating_binding(binding_id)
             self._discard_uncommitted_binding(session_id, binding_id, old_binding)
             raise
-        finally:
-            self._finish_creating_binding(binding_id)
+        self._finish_creating_binding(binding_id)
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
             self._opened_sessions.add(session_id)
