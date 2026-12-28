@@ -25,7 +25,7 @@ def store(tmp_path: Path) -> Iterator[ControlStore]:
 @pytest.fixture
 def mcp(store: ControlStore, tmp_path: Path) -> Iterator[HostMcpServer]:
     todos = TodoStore(tmp_path / "todos.sqlite")
-    server = HostMcpServer(store, HostApi(todos), test_tools=True)
+    server = HostMcpServer(store, HostApi(todos, tmp_path), test_tools=True)
     server.start()
     try:
         yield server

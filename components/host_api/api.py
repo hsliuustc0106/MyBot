@@ -22,6 +22,7 @@ from host_api.keenable import (
     web_fetch,
     web_search,
 )
+from host_api.notes import NoteUndoConflict, NoteUndoNotFound, NoteWrite
 from host_api.todos import TODO_TOOLS
 from todo_store.api import TodoStore
 
@@ -41,6 +42,9 @@ __all__ = [
     "TODO_TOOLS",
     "HostApi",
     "KeenableFailure",
+    "NoteUndoConflict",
+    "NoteUndoNotFound",
+    "NoteWrite",
     "ToolExecution",
     "ToolSpec",
     "open_host_api",

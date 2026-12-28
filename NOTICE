@@ -6,3 +6,8 @@ See the LICENSE file for the full license text.
 
 This repository does not yet vendor third-party runtime code.
 When DSH or other dependencies are introduced, their notices belong in this file.
+
+pypdf
+License: BSD-3-Clause
+Source: https://github.com/py-pdf/pypdf
+

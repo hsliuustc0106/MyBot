@@ -658,6 +658,25 @@ cases:
     participants:
       real: []
       fake: ["websocket"]
+  - id: host-api-notes
+    path: components/host_api/tests/test_notes.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: host-api-docs
+    path: components/host_api/tests/test_docs.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: chat-c1-p2-notes-local
+    path: testing/chat_c1/tests/test_p2_notes_local.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: todo-store-crud
     path: components/todo_store/tests/test_store.py
     lane: L1
@@ -683,6 +702,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: chat-c1-p2-notes
+    path: testing/chat_c1/tests/test_p2_notes.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
   - id: todo-dsh-persist
     path: testing/todos/tests/test_todo_dsh.py
     lane: L2
@@ -697,5 +723,6 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+
 
 

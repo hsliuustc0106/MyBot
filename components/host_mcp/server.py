@@ -19,12 +19,13 @@ from control_store.api import (
     ControlStoreError,
     truncate_payload,
 )
-from host_api.api import HostApi
+from host_api.api import HostApi, NoteWrite
 from todo_store.api import TodoNotFound
 
 LOOPBACK_HOST = "127.0.0.1"
 MCP_PATH = "/mcp"
 ApprovalListener = Callable[["ApprovalRequest"], None]
+NoteWriteListener = Callable[[NoteWrite], None]
 ProgressListener = Callable[["ToolProgress"], None]
 JsonDict = dict[str, object]
 
@@ -84,6 +85,7 @@ class HostMcpServer:
         self._invocations: dict[str, Invocation] = {}
         self._session_order: dict[str, list[str]] = {}
         self._listeners: list[ApprovalListener] = []
+        self._note_listeners: list[NoteWriteListener] = []
         self._progress_listeners: list[ProgressListener] = []
         self._resolve_lock = threading.Lock()
         self._port = port
@@ -127,6 +129,13 @@ class HostMcpServer:
     def subscribe_approval(self, listener: ApprovalListener) -> None:
         with self._lock:
             self._listeners.append(listener)
+
+    def subscribe_note_written(self, listener: NoteWriteListener) -> None:
+        with self._lock:
+            self._note_listeners.append(listener)
+
+    def undo_note(self, session_id: str, write_id: str, operation_id: str) -> dict[str, object]:
+        return self._api.undo_note(session_id, write_id, operation_id)
 
     def subscribe_progress(self, listener: ProgressListener) -> None:
         with self._lock:
@@ -277,6 +286,7 @@ class HostMcpServer:
                             row.tool,
                             typed_args,
                             test_tools=self._test_tools,
+                            session_id=session_id,
                         )
                     )
                     terminal = "completed"
@@ -485,7 +495,14 @@ class HostMcpServer:
                 arguments,
                 test_tools=self._test_tools,
                 cancel_event=item.cancel_event,
+                session_id=session_id,
             )
+            written = _note_write_from_result(self._api, name, text)
+            if written is not None:
+                with self._lock:
+                    listeners = list(self._note_listeners)
+                for listener in listeners:
+                    listener(written)
         except Exception as exc:
             item.status = "completed"
             self._emit_progress(
@@ -612,6 +629,20 @@ def _approval_failure_text(exc: BaseException) -> str:
     if isinstance(exc, TodoNotFound):
         return f"todo not found: {exc.todo_id}"
     return "internal error"
+
+
+def _note_write_from_result(api: HostApi, name: str, text: str) -> NoteWrite | None:
+    if name != "notes_create":
+        return None
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    typed = _as_object_dict(cast(object, loaded))
+    write_id = typed.get("write_id")
+    if not isinstance(write_id, str) or write_id == "":
+        return None
+    return api.take_note_write(write_id)
 
 
 def _as_object_dict(value: object) -> dict[str, object]:

@@ -39,8 +39,9 @@ def test_tool_output_is_truncated_with_notice(mcp: HostMcpServer) -> None:
         *,
         test_tools: bool,
         cancel_event: object | None = None,
+        session_id: str | None = None,
     ) -> str:
-        del name, arguments, test_tools, cancel_event
+        del name, arguments, test_tools, cancel_event, session_id
         return "tool-" + ("x" * (MAX_PAYLOAD_BYTES + 80))
 
     mcp.api.execute = _huge

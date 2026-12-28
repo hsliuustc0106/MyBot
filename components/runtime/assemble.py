@@ -117,7 +117,11 @@ def assemble(
         store = ControlStore(config.db_path)
         todo_store = TodoStore(store_path_for(config.db_path.parent))
         if config.enable_host_mcp:
-            host_mcp = HostMcpServer(store, HostApi(todo_store), test_tools=config.test_tools)
+            host_mcp = HostMcpServer(
+                store,
+                HostApi(todo_store, config.db_path.parent),
+                test_tools=config.test_tools,
+            )
         harness = _build_harness(config, host_mcp)
         manager = SessionManager(store, harness, before_commit=before_commit, host_mcp=host_mcp)
         gateway = GatewayLocal(

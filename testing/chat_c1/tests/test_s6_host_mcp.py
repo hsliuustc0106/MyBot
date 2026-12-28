@@ -657,6 +657,14 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     "mcp__host__todo_update",
                     "mcp__host__todo_done",
                     "mcp__host__todo_delete",
+                    "mcp__host__notes_list",
+                    "mcp__host__notes_search",
+                    "mcp__host__notes_read",
+                    "mcp__host__notes_create",
+                    "mcp__host__notes_update",
+                    "mcp__host__notes_delete",
+                    "mcp__host__doc_list",
+                    "mcp__host__doc_read_pages",
                 }
                 assert assembled.host_mcp is not None
                 assert assembled.host_mcp.list_tool_names() == (
@@ -668,6 +676,14 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     "todo_update",
                     "todo_done",
                     "todo_delete",
+                    "notes_list",
+                    "notes_search",
+                    "notes_read",
+                    "notes_create",
+                    "notes_update",
+                    "notes_delete",
+                    "doc_list",
+                    "doc_read_pages",
                 )
             finally:
                 await client.close()
@@ -710,6 +726,14 @@ def test_tool_list_exact_sets_and_empty_without_host_mcp(llm_mock: LlmMock) -> N
                     "mcp__host__todo_update",
                     "mcp__host__todo_done",
                     "mcp__host__todo_delete",
+                    "mcp__host__notes_list",
+                    "mcp__host__notes_search",
+                    "mcp__host__notes_read",
+                    "mcp__host__notes_create",
+                    "mcp__host__notes_update",
+                    "mcp__host__notes_delete",
+                    "mcp__host__doc_list",
+                    "mcp__host__doc_read_pages",
                     APPROVAL_TOOL,
                     SLOW_TOOL,
                 }
