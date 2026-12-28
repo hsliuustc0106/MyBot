@@ -18,6 +18,7 @@ export interface StartedServer {
 export async function startFakeRuntime(options: {
   script: string;
   replyText?: string;
+  slowDelayS?: number;
 }): Promise<StartedServer> {
   const dir = mkdtempSync(join(tmpdir(), "mybot-ui-"));
   const dbPath = join(dir, "control.sqlite");
@@ -40,6 +41,9 @@ export async function startFakeRuntime(options: {
     "--static-dir",
     staticDir,
   ];
+  if (options.slowDelayS !== undefined) {
+    args.push("--slow-delay", String(options.slowDelayS));
+  }
   return spawnRuntime(args, dbPath);
 }
 

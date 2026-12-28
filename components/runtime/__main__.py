@@ -33,6 +33,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="reply",
     )
     parser.add_argument("--reply-text", default="hello from fake")
+    parser.add_argument("--slow-delay", type=float, default=0.12)
     parser.add_argument("--dsh-home", type=Path)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--llm-base-url")
@@ -55,6 +56,7 @@ async def run(args: argparse.Namespace) -> None:
             harness=args.harness,
             fake_script=args.script,
             fake_reply_text=args.reply_text,
+            fake_slow_delay_s=args.slow_delay,
             dsh_home=args.dsh_home,
             workspace=args.workspace,
             llm_base_url=args.llm_base_url,

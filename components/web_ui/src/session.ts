@@ -784,25 +784,37 @@ export class ChatSession {
     sessionId: string,
     invocationId: string,
     decision: "approve" | "deny",
-  ): Promise<void> {
+  ): Promise<"ok" | "busy" | "error"> {
     const existing = this.approvalOps.get(invocationId) ?? crypto.randomUUID();
     this.approvalOps.set(invocationId, existing);
     this.view.resolving = { ...this.view.resolving, [invocationId]: true };
     this.emit();
+    let outcome: "ok" | "busy" | "error" = "ok";
     try {
       await this.requireClient().resolveApproval(invocationId, decision, existing, sessionId);
+      this.pendingApprovals.delete(invocationId);
       if (this.client?.sessionId === sessionId) {
         this.view.approvals = this.view.approvals.filter((item) => item.invocation_id !== invocationId);
       }
       await this.refreshSessions();
     } catch (error) {
-      this.view.sendError = error instanceof RpcFailure ? error.message : "approval failed";
+      if (error instanceof RpcFailure && error.code === "BUSY") {
+        this.pendingApprovals.set(invocationId, { sessionId, decision });
+        outcome = "busy";
+      } else {
+        this.pendingApprovals.delete(invocationId);
+        this.view.sendError = error instanceof RpcFailure ? error.message : "approval failed";
+        outcome = "error";
+      }
     } finally {
-      const next = { ...this.view.resolving };
-      delete next[invocationId];
-      this.view.resolving = next;
+      if (outcome !== "busy") {
+        const next = { ...this.view.resolving };
+        delete next[invocationId];
+        this.view.resolving = next;
+      }
       this.emit();
     }
+    return outcome;
   }
 
   private async flushPendingApprovals(sessionId: string): Promise<void> {
@@ -811,35 +823,37 @@ export class ChatSession {
     }
     this.flushingApprovals.add(sessionId);
     try {
-      if (await this.sessionIsRunning(sessionId)) {
+      if (this.sessionIsRunning(sessionId)) {
         return;
       }
-      const due: Array<{ invocationId: string; decision: "approve" | "deny" }> = [];
-      for (const [invocationId, pending] of this.pendingApprovals) {
+      let invocationId = "";
+      let decision: "approve" | "deny" | null = null;
+      for (const [pendingId, pending] of this.pendingApprovals) {
         if (pending.sessionId !== sessionId) {
           continue;
         }
-        due.push({ invocationId, decision: pending.decision });
-        this.pendingApprovals.delete(invocationId);
+        invocationId = pendingId;
+        decision = pending.decision;
+        break;
       }
-      for (const item of due) {
-        await this.submitApproval(sessionId, item.invocationId, item.decision);
+      if (invocationId === "" || decision === null) {
+        return;
       }
+      await this.submitApproval(sessionId, invocationId, decision);
     } finally {
       this.flushingApprovals.delete(sessionId);
     }
   }
 
-  private async sessionIsRunning(sessionId: string): Promise<boolean> {
+  private sessionIsRunning(sessionId: string): boolean {
     if (this.client?.sessionId === sessionId) {
       return this.view.busy;
     }
-    try {
-      const snapshot = await this.requireClient().syncState(sessionId);
-      return snapshot.state === "running";
-    } catch {
+    const item = this.view.sessions.find((entry) => entry.session_id === sessionId);
+    if (item === undefined) {
       return true;
     }
+    return item.status === "running";
   }
 
   private dropPendingApprovals(sessionId: string): void {

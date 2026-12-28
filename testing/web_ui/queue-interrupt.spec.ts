@@ -34,7 +34,7 @@ test("queue edit cancel and interrupt send", async ({ page }) => {
 
 test("queued item auto-sends after the current run finishes", async ({ page }) => {
   const reply = "当前轮完成后队列会自动发出。";
-  const server = await startFakeRuntime({ script: "slow_reply", replyText: reply });
+  const server = await startFakeRuntime({ script: "slow_reply", replyText: reply, slowDelayS: 0.6 });
   try {
     await page.goto(server.launchUrl);
     await expect(page.getByTestId("connection-status")).toHaveText("已连接");

@@ -99,3 +99,42 @@ test("busy approve defers until idle and stays on the original session", async (
     server.stopMock();
   }
 });
+
+test("two busy approvals resolve one after another without retry", async ({ page }) => {
+  const server = await startDshRuntime({
+    testTools: true,
+    replies: [
+      {
+        script: "tool_call",
+        calls: [
+          { id: "call_one", name: APPROVAL_TOOL, input: { note: "第一张卡" } },
+          { id: "call_two", name: APPROVAL_TOOL, input: { note: "第二张卡" } },
+        ],
+      },
+      { script: "slow_success", text: "两张都在等", delay_s: 3 },
+      "第一张批准后续跑",
+      "第二张批准后续跑",
+    ],
+  });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("composer-input").fill("请连续审批");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("approval-card")).toHaveCount(2);
+    await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await expect(page.getByTestId("composer-send")).toHaveCount(0);
+    await page.getByTestId("approval-approve").nth(0).click();
+    await page.getByTestId("approval-approve").nth(1).click();
+    await expect(page.getByTestId("approval-approve").nth(0)).toBeDisabled();
+    await expect(page.getByTestId("approval-approve").nth(1)).toBeDisabled();
+    await expect(page.getByTestId("chat-thread")).toContainText("第一张批准后续跑");
+    await expect(page.getByTestId("chat-thread")).toContainText("第二张批准后续跑");
+    await expect(page.getByTestId("approval-card")).toHaveCount(0);
+    await expect(page.getByTestId("composer-retry")).toHaveCount(0);
+    await expect(page.getByTestId("composer-send")).toBeVisible();
+  } finally {
+    stopServer(server);
+    server.stopMock();
+  }
+});

@@ -4,6 +4,9 @@ import { strings } from "./strings";
 
 export function mountApp(root: HTMLElement, session: ChatSession, setRender: (render: () => void) => void): void {
   let composerText = "";
+  let renameDraft: string | null = null;
+  const queueDrafts = new Map<string, string>();
+  let rendering = false;
   const render = (): void => {
     const active = document.activeElement;
     const keepComposer = active instanceof HTMLTextAreaElement && active.dataset.testid === "composer-input";
@@ -23,12 +26,42 @@ export function mountApp(root: HTMLElement, session: ChatSession, setRender: (re
           : null;
     const activeTestId = active instanceof HTMLElement ? active.dataset.testid : undefined;
     const queueId = active instanceof HTMLElement ? active.dataset.queueId : undefined;
-    root.replaceChildren(renderShell(session, composerText));
-    bind(root, session, (value) => {
-      composerText = value;
-    }, () => {
-      composerText = "";
-    });
+    const renameInput = root.querySelector("[data-testid=session-rename-input]");
+    if (session.view.renameTarget === null) {
+      renameDraft = null;
+    } else if (renameInput instanceof HTMLInputElement) {
+      renameDraft = renameInput.value;
+    }
+    const liveQueueIds = new Set(session.view.queue.map((item) => item.queue_id));
+    for (const draftId of [...queueDrafts.keys()]) {
+      if (!liveQueueIds.has(draftId)) {
+        queueDrafts.delete(draftId);
+      }
+    }
+    for (const field of root.querySelectorAll("[data-testid=queue-edit]")) {
+      if (field instanceof HTMLInputElement && field.dataset.queueId !== undefined) {
+        queueDrafts.set(field.dataset.queueId, field.value);
+      }
+    }
+    rendering = true;
+    root.replaceChildren(renderShell(session, composerText, renameDraft, queueDrafts));
+    bind(
+      root,
+      session,
+      (value) => {
+        composerText = value;
+      },
+      () => {
+        composerText = "";
+      },
+      () => rendering,
+      (value) => {
+        renameDraft = value;
+      },
+      (draftId, value) => {
+        queueDrafts.set(draftId, value);
+      },
+    );
     const thread = root.querySelector("[data-testid=chat-thread]");
     if (thread instanceof HTMLElement) {
       thread.scrollTop = thread.scrollHeight;
@@ -63,6 +96,7 @@ export function mountApp(root: HTMLElement, session: ChatSession, setRender: (re
         restored.focus();
       }
     }
+    rendering = false;
   };
   setRender(render);
   session.start();
@@ -72,15 +106,26 @@ export function mountApp(root: HTMLElement, session: ChatSession, setRender: (re
   render();
 }
 
-function renderShell(session: ChatSession, composerText: string): HTMLElement {
+function renderShell(
+  session: ChatSession,
+  composerText: string,
+  renameDraft: string | null,
+  queueDrafts: Map<string, string>,
+): HTMLElement {
   const shell = document.createElement("div");
   shell.className = "shell";
   const body = document.createElement("div");
   body.className = "workspace";
   const main = document.createElement("div");
   main.className = "main";
-  main.append(renderTopBar(session), renderDueBanner(session), renderThread(session), renderQueue(session), renderComposer(session, composerText));
-  body.append(renderSidebar(session), main, renderTodos(session));
+  main.append(
+    renderTopBar(session),
+    renderDueBanner(session),
+    renderThread(session),
+    renderQueue(session, queueDrafts),
+    renderComposer(session, composerText),
+  );
+  body.append(renderSidebar(session, renameDraft), main, renderTodos(session));
   shell.append(body);
   if (session.view.deleteTarget !== null) {
     shell.append(renderDeleteConfirm(session));
@@ -88,7 +133,7 @@ function renderShell(session: ChatSession, composerText: string): HTMLElement {
   return shell;
 }
 
-function renderSidebar(session: ChatSession): HTMLElement {
+function renderSidebar(session: ChatSession, renameDraft: string | null): HTMLElement {
   const side = document.createElement("aside");
   side.className = "sidebar";
   side.dataset.testid = "session-sidebar";
@@ -106,7 +151,7 @@ function renderSidebar(session: ChatSession): HTMLElement {
     if (session.view.renameTarget === item.session_id) {
       const input = document.createElement("input");
       input.dataset.testid = "session-rename-input";
-      input.value = item.title;
+      input.value = renameDraft ?? item.title;
       row.append(input);
     } else {
       const title = document.createElement("button");
@@ -371,7 +416,7 @@ function renderApproval(session: ChatSession, approval: ChatSession["view"]["app
   return card;
 }
 
-function renderQueue(session: ChatSession): HTMLElement {
+function renderQueue(session: ChatSession, queueDrafts: Map<string, string>): HTMLElement {
   const bar = document.createElement("div");
   bar.className = "queue-bar";
   bar.dataset.testid = "queue-bar";
@@ -387,7 +432,7 @@ function renderQueue(session: ChatSession): HTMLElement {
     input.dataset.testid = "queue-edit";
     input.dataset.queueEdit = "1";
     input.dataset.queueId = item.queue_id;
-    input.value = item.text;
+    input.value = queueDrafts.get(item.queue_id) ?? item.text;
     const cancel = document.createElement("button");
     cancel.type = "button";
     cancel.dataset.testid = "queue-cancel";
@@ -481,6 +526,9 @@ function bind(
   session: ChatSession,
   onInput: (value: string) => void,
   onSent: () => void,
+  isRendering: () => boolean,
+  onRenameDraft: (value: string) => void,
+  onQueueDraft: (queueId: string, value: string) => void,
 ): void {
   const input = root.querySelector("[data-testid=composer-input]");
   const send = root.querySelector("[data-testid=composer-send]");
@@ -598,6 +646,9 @@ function bind(
   }
   const renameInput = root.querySelector("[data-testid=session-rename-input]");
   if (renameInput instanceof HTMLInputElement) {
+    renameInput.addEventListener("input", () => {
+      onRenameDraft(renameInput.value);
+    });
     renameInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         const target = session.view.renameTarget;
@@ -610,6 +661,9 @@ function bind(
       }
     });
     renameInput.addEventListener("blur", () => {
+      if (isRendering()) {
+        return;
+      }
       const target = session.view.renameTarget;
       if (target !== null) {
         void session.renameSession(target, renameInput.value);
@@ -687,6 +741,12 @@ function bind(
     if (!(field instanceof HTMLInputElement)) {
       continue;
     }
+    field.addEventListener("input", () => {
+      const queueId = field.dataset.queueId;
+      if (queueId !== undefined) {
+        onQueueDraft(queueId, field.value);
+      }
+    });
     field.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") {
         return;
@@ -697,6 +757,9 @@ function bind(
       }
     });
     field.addEventListener("change", () => {
+      if (isRendering()) {
+        return;
+      }
       const queueId = field.dataset.queueId;
       if (queueId !== undefined) {
         void session.editQueueItem(queueId, field.value);

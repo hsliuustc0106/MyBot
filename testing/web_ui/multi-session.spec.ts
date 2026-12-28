@@ -2,7 +2,11 @@ import { expect, test } from "@playwright/test";
 import { startDshRuntime, startFakeRuntime, stopServer } from "./server";
 
 test("multi-session switching keeps the other run alive", async ({ page }) => {
-  const server = await startFakeRuntime({ script: "slow_reply", replyText: "会话甲仍在输出直到完成。" });
+  const server = await startFakeRuntime({
+    script: "slow_reply",
+    replyText: "会话甲仍在输出直到完成。",
+    slowDelayS: 0.6,
+  });
   try {
     await page.goto(server.launchUrl);
     await expect(page.getByTestId("connection-status")).toHaveText("已连接");
