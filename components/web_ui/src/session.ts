@@ -102,6 +102,7 @@ export class ChatSession {
   private readonly toolsBySession = new Map<string, ToolRow[]>();
   private readonly pendingApprovals = new Map<string, { sessionId: string; decision: "approve" | "deny" }>();
   private readonly flushingApprovals = new Set<string>();
+  private readonly missedApprovalFlush = new Set<string>();
   private readonly todos: TodoClient;
 
   constructor(
@@ -818,31 +819,58 @@ export class ChatSession {
   }
 
   private async flushPendingApprovals(sessionId: string): Promise<void> {
-    if (sessionId === "" || this.flushingApprovals.has(sessionId)) {
+    if (sessionId === "") {
+      return;
+    }
+    if (this.flushingApprovals.has(sessionId)) {
+      this.missedApprovalFlush.add(sessionId);
       return;
     }
     this.flushingApprovals.add(sessionId);
+    let blocked = false;
     try {
-      if (this.sessionIsRunning(sessionId)) {
-        return;
-      }
-      let invocationId = "";
-      let decision: "approve" | "deny" | null = null;
-      for (const [pendingId, pending] of this.pendingApprovals) {
-        if (pending.sessionId !== sessionId) {
-          continue;
+      while (!this.sessionIsRunning(sessionId)) {
+        let invocationId = "";
+        let decision: "approve" | "deny" | null = null;
+        for (const [pendingId, pending] of this.pendingApprovals) {
+          if (pending.sessionId !== sessionId) {
+            continue;
+          }
+          invocationId = pendingId;
+          decision = pending.decision;
+          break;
         }
-        invocationId = pendingId;
-        decision = pending.decision;
-        break;
+        if (invocationId === "" || decision === null) {
+          break;
+        }
+        const outcome = await this.submitApproval(sessionId, invocationId, decision);
+        if (outcome === "busy") {
+          blocked = true;
+          break;
+        }
       }
-      if (invocationId === "" || decision === null) {
-        return;
-      }
-      await this.submitApproval(sessionId, invocationId, decision);
     } finally {
       this.flushingApprovals.delete(sessionId);
+      const missed = this.missedApprovalFlush.delete(sessionId);
+      if (
+        !this.sessionIsRunning(sessionId) &&
+        this.hasPendingApproval(sessionId) &&
+        (missed || !blocked)
+      ) {
+        queueMicrotask(() => {
+          void this.flushPendingApprovals(sessionId);
+        });
+      }
     }
+  }
+
+  private hasPendingApproval(sessionId: string): boolean {
+    for (const pending of this.pendingApprovals.values()) {
+      if (pending.sessionId === sessionId) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private sessionIsRunning(sessionId: string): boolean {
@@ -865,6 +893,7 @@ export class ChatSession {
       this.pendingApprovals.delete(invocationId);
       delete nextResolving[invocationId];
     }
+    this.missedApprovalFlush.delete(sessionId);
     this.view.resolving = nextResolving;
   }
 
