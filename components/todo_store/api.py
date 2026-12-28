@@ -41,6 +41,8 @@ class TodoQuery(Protocol):
         now: datetime | None = None,
     ) -> tuple[TodoItem, ...]: ...
 
+    def mark_done(self, todo_id: str, *, now: datetime | None = None) -> TodoItem: ...
+
 
 __all__ = [
     "PRIORITIES",

@@ -1,0 +1,55 @@
+import { expect, test } from "@playwright/test";
+import { startDshRuntime, stopServer } from "./server";
+
+const APPROVAL_TOOL = "mcp__host__needs_approval";
+
+test("approval card approve continues the turn", async ({ page }) => {
+  const server = await startDshRuntime({
+    testTools: true,
+    replies: [
+      { script: "tool_call", calls: [{ id: "call_appr", name: APPROVAL_TOOL, input: { note: "批准路径" } }] },
+      "等待审批",
+      "批准后续跑完成",
+    ],
+  });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("composer-input").fill("请审批");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("approval-card")).toBeVisible();
+    await expect(page.getByTestId("approval-tool")).toContainText("needs_approval");
+    await expect(page.getByTestId("approval-args")).toContainText("批准路径");
+    await expect(page.getByTestId("approval-impact")).not.toHaveText("");
+    await page.getByTestId("approval-approve").click();
+    await expect(page.getByTestId("approval-card")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread")).toContainText("批准后续跑完成");
+  } finally {
+    stopServer(server);
+    server.stopMock();
+  }
+});
+
+test("approval card reject continues the turn", async ({ page }) => {
+  const server = await startDshRuntime({
+    testTools: true,
+    replies: [
+      { script: "tool_call", calls: [{ id: "call_deny", name: APPROVAL_TOOL, input: { note: "拒绝路径" } }] },
+      "等待审批",
+      "已按拒绝继续",
+    ],
+  });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("composer-input").fill("请拒绝");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("approval-card")).toBeVisible();
+    await page.getByTestId("approval-reject").click();
+    await expect(page.getByTestId("approval-card")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread")).toContainText("已按拒绝继续");
+  } finally {
+    stopServer(server);
+    server.stopMock();
+  }
+});

@@ -1,0 +1,32 @@
+import { expect, test } from "@playwright/test";
+import { startFakeRuntime, stopServer } from "./server";
+
+test("queue edit cancel and interrupt send", async ({ page }) => {
+  const server = await startFakeRuntime({ script: "stall", replyText: "不该出现的正文" });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("composer-input").fill("先跑起来");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await page.getByTestId("composer-input").fill("排进队列");
+    await page.getByTestId("composer-queue").click();
+    await expect(page.getByTestId("queue-item")).toHaveCount(1);
+    await expect(page.getByTestId("queue-edit")).toHaveValue("排进队列");
+    await page.getByTestId("queue-edit").fill("改过的排队");
+    await page.getByTestId("queue-edit").press("Enter");
+    await expect(page.getByTestId("queue-edit")).toHaveValue("改过的排队");
+    await page.getByTestId("composer-input").fill("再排一条");
+    await page.getByTestId("composer-queue").click();
+    await expect(page.getByTestId("queue-item")).toHaveCount(2);
+    await page.getByTestId("queue-cancel").nth(1).click();
+    await expect(page.getByTestId("queue-item")).toHaveCount(1);
+    await page.getByTestId("composer-input").fill("打断后重发");
+    await page.getByTestId("composer-interrupt").click();
+    await expect(page.getByTestId("message-state").first()).toHaveText("已取消");
+    await expect(page.getByTestId("chat-thread")).toContainText("打断后重发");
+    await expect(page.getByTestId("chat-thread")).not.toContainText("不该出现的正文");
+  } finally {
+    stopServer(server);
+  }
+});

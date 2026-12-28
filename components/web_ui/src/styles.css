@@ -7,6 +7,8 @@
   --muted: #9a9aa0;
   --user: #2a2a2e;
   --line: #2a2a2c;
+  --sidebar: #141416;
+  --card: #242428;
 }
 
 * {
@@ -25,8 +27,32 @@ body,
 
 .shell {
   height: 100%;
+}
+
+.workspace {
+  height: 100%;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-columns: 240px 1fr 220px;
+}
+
+.sidebar,
+.todos {
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  padding: 12px;
+  overflow: auto;
+}
+
+.todos {
+  border-right: 0;
+  border-left: 1px solid var(--line);
+}
+
+.main {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto auto;
+  min-width: 0;
 }
 
 .topbar {
@@ -103,6 +129,10 @@ body,
   margin-bottom: 4px;
 }
 
+.state.interrupted {
+  color: #8b8b90;
+}
+
 .composer-wrap {
   padding: 12px 16px 18px;
 }
@@ -135,7 +165,12 @@ body,
 
 .composer button,
 .send-error button,
-.bubble button {
+.bubble button,
+.sidebar button,
+.todos button,
+.card button,
+.queue-bar button,
+.dialog button {
   border: 0;
   border-radius: 14px;
   padding: 6px 12px;
@@ -145,7 +180,117 @@ body,
 }
 
 .composer button:disabled,
-.clear:disabled {
+.clear:disabled,
+.sidebar button:disabled,
+.card button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.session-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #1c1c1f;
+}
+
+.session-item.active {
+  outline: 1px solid #4a4a50;
+}
+
+.session-title {
+  grid-column: 1 / -1;
+  text-align: left;
+  background: transparent;
+  padding: 0;
+}
+
+.badge {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.card,
+.tool-row,
+.queue-item,
+.todo-item {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.tool-toggle {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  padding: 0;
+}
+
+.tool-detail {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  color: var(--muted);
+  font: inherit;
+}
+
+.queue-bar {
+  padding: 0 16px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.queue-item,
+.todo-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.queue-item input,
+.session-item input {
+  flex: 1;
+  background: #111;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.due-banner {
+  background: #3a3320;
+  color: #f0e2b6;
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dialog {
+  background: #222;
+  padding: 16px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card-error {
+  color: #e8b4b4;
+  margin-top: 6px;
+}
+
+.todos-title {
+  font-weight: 600;
+  margin-bottom: 8px;
 }

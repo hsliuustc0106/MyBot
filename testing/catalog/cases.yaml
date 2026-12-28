@@ -757,6 +757,63 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: web-ui-multi-session
+    path: testing/web_ui/multi-session.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-approval
+    path: testing/web_ui/approval.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
+  - id: web-ui-note-undo
+    path: testing/web_ui/note-undo.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
+  - id: web-ui-tool-progress
+    path: testing/web_ui/tool-progress.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
+  - id: web-ui-queue-interrupt
+    path: testing/web_ui/queue-interrupt.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-todos
+    path: testing/web_ui/todos.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+  - id: web-ui-workbench-reconnect
+    path: testing/web_ui/workbench-reconnect.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["harness_fake", "llm_mock"]
+  - id: web-ui-xss
+    path: testing/web_ui/xss.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime"]
+      fake: ["harness_fake"]
+
 
 
 
