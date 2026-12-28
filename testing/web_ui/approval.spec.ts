@@ -55,3 +55,47 @@ test("approval card reject continues the turn", async ({ page }) => {
     server.stopMock();
   }
 });
+
+test("busy approve defers until idle and stays on the original session", async ({ page }) => {
+  const server = await startDshRuntime({
+    testTools: true,
+    replies: [
+      {
+        script: "tool_call",
+        calls: [{ id: "call_busy", name: APPROVAL_TOOL, input: { note: "忙碌批准" } }],
+      },
+      { script: "slow_success", text: "等待审批", delay_s: 3 },
+      "忙碌批准后续跑完成",
+    ],
+  });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("session-create").click();
+    await expect(page.getByTestId("session-item")).toHaveCount(2);
+    const first = page.getByTestId("session-item").nth(0);
+    const second = page.getByTestId("session-item").nth(1);
+    await first.getByTestId("session-switch").click();
+    await page.getByTestId("composer-input").fill("请在运行中审批");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("approval-card")).toBeVisible();
+    await expect(page.getByTestId("approval-args")).toContainText("忙碌批准");
+    await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await expect(page.getByTestId("composer-send")).toHaveCount(0);
+    await page.getByTestId("approval-approve").click();
+    await expect(page.getByTestId("approval-card")).toBeVisible();
+    await expect(page.getByTestId("approval-approve")).toBeDisabled();
+    await second.getByTestId("session-switch").click();
+    await expect(page.getByTestId("approval-card")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread")).not.toContainText("忙碌批准后续跑完成");
+    await expect(page.getByTestId("composer-retry")).toHaveCount(0);
+    await expect(first.getByTestId("session-badge")).toHaveText("未读");
+    await first.getByTestId("session-switch").click();
+    await expect(page.getByTestId("approval-card")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread")).toContainText("忙碌批准后续跑完成");
+    await expect(page.getByTestId("composer-send")).toBeVisible();
+  } finally {
+    stopServer(server);
+    server.stopMock();
+  }
+});
