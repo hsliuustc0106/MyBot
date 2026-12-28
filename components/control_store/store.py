@@ -2426,7 +2426,10 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
 def _migrate_to_v5(conn: sqlite3.Connection) -> None:
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
     if "unstarted" not in columns:
-        conn.execute("ALTER TABLE messages ADD COLUMN unstarted INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN unstarted INTEGER NOT NULL DEFAULT 0 "
+            "CHECK (unstarted IN (0, 1))"
+        )
     conn.execute(
         """
         UPDATE messages

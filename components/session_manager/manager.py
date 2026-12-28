@@ -121,6 +121,7 @@ class SessionManager:
         self._active: dict[str, _ActiveTurn] = {}
         self._opened_sessions: set[str] = set()
         self._orphan_bindings: set[str] = set()
+        self._creating_bindings: set[str] = set()
         self._session_locks: dict[str, threading.RLock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
@@ -145,6 +146,7 @@ class SessionManager:
             self._host_mcp.mark_session_unknown(self._default_session_id)
         self._store.ensure_session(self._default_session_id)
         self._ensure_harness_session(self._default_session_id)
+        self._discover_unreferenced_bindings()
         self._reclaim_orphan_bindings()
         self._drain_all_queues()
         return recovered
@@ -362,7 +364,7 @@ class SessionManager:
                     )
         old_row = self._store.get_harness_binding(session_id)
         old_binding = None if old_row is None else old_row.binding_id
-        binding_id = self._harness.open_session(session_id)
+        binding_id = self._open_creating_binding(session_id)
         try:
             result = self._store.history_clear_and_rebind(
                 session_id,
@@ -373,6 +375,8 @@ class SessionManager:
         except BaseException:
             self._discard_uncommitted_binding(session_id, binding_id, old_binding)
             raise
+        finally:
+            self._finish_creating_binding(binding_id)
         self._converge_session_tools(session_id, "cancelled")
         with self._lock:
             self._opened_sessions.add(session_id)
@@ -848,38 +852,67 @@ class SessionManager:
             try:
                 self._harness.resume_session(session_id, binding.binding_id)
             except HarnessNotFound:
-                binding_id = self._harness.open_session(session_id)
-                self._store.save_harness_binding(
-                    session_id,
-                    binding_id,
-                    durable=self._harness.binding_is_durable(session_id),
-                )
+                binding_id = self._open_creating_binding(session_id)
+                try:
+                    self._store.save_harness_binding(
+                        session_id,
+                        binding_id,
+                        durable=self._harness.binding_is_durable(session_id),
+                    )
+                finally:
+                    self._finish_creating_binding(binding_id)
             else:
                 with self._lock:
                     self._opened_sessions.add(session_id)
                 return
         else:
-            binding_id = self._harness.open_session(session_id)
-            self._store.save_harness_binding(
-                session_id,
-                binding_id,
-                durable=self._harness.binding_is_durable(session_id),
-            )
+            binding_id = self._open_creating_binding(session_id)
+            try:
+                self._store.save_harness_binding(
+                    session_id,
+                    binding_id,
+                    durable=self._harness.binding_is_durable(session_id),
+                )
+            finally:
+                self._finish_creating_binding(binding_id)
         with self._lock:
             self._opened_sessions.add(session_id)
+
+    def _open_creating_binding(self, session_id: str) -> str:
+        binding_id = self._harness.open_session(session_id)
+        with self._lock:
+            self._creating_bindings.add(binding_id)
+        return binding_id
+
+    def _finish_creating_binding(self, binding_id: str) -> None:
+        with self._lock:
+            self._creating_bindings.discard(binding_id)
+
+    def _discover_unreferenced_bindings(self) -> None:
+        known = set(self._store.list_harness_binding_ids())
+        with self._lock:
+            creating = set(self._creating_bindings)
+        try:
+            listed = self._harness.list_bindings()
+        except HarnessError:
+            LOGGER.exception("failed to list harness bindings for orphan reclaim")
+            return
+        with self._lock:
+            for binding_id in listed:
+                if binding_id in known or binding_id in creating:
+                    continue
+                self._orphan_bindings.add(binding_id)
 
     def _reclaim_orphan_bindings(self) -> None:
         known = set(self._store.list_harness_binding_ids())
         with self._lock:
             pending = set(self._orphan_bindings)
-        try:
-            pending.update(self._harness.list_bindings())
-        except HarnessError:
-            LOGGER.exception("failed to list harness bindings for orphan reclaim")
+            creating = set(self._creating_bindings)
         for binding_id in pending:
-            if binding_id in known:
-                with self._lock:
-                    self._orphan_bindings.discard(binding_id)
+            if binding_id in known or binding_id in creating:
+                if binding_id in known:
+                    with self._lock:
+                        self._orphan_bindings.discard(binding_id)
                 continue
             try:
                 self._harness.close_binding(binding_id)

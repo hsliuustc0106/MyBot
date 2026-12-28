@@ -22,7 +22,12 @@ from harness.api import (
     TurnInterrupted,
 )
 from provider_dsh.acp import AcpClient, build_child_env
-from provider_dsh.home import delete_closed_session, find_session_dir, prepare_dsh_home
+from provider_dsh.home import (
+    delete_closed_session,
+    find_session_dir,
+    list_session_binding_ids,
+    prepare_dsh_home,
+)
 from provider_dsh.jsonutil import JsonDict, as_json_dict
 from provider_dsh.profile import write_profile_patch
 from provider_dsh.setup_dsh import ensure_runtime, resolve_node
@@ -199,7 +204,10 @@ class DshHarness:
             break
 
     def list_bindings(self) -> list[str]:
-        return self._require_client().list_sessions()
+        found = set(self._live_bindings)
+        found.update(self._binding_sessions)
+        found.update(list_session_binding_ids(self.dsh_home))
+        return sorted(found)
 
     def delete_session(self, session_id: str) -> None:
         binding_id = self._bindings.get(session_id)

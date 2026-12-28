@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -410,5 +411,78 @@ def test_history_clear_reclaims_orphan_after_discard_failure(tmp_path: Path) -> 
         assert manager.wait_until_idle()
         assert store.get_run(accepted.run_id).status == "completed"
     finally:
+        manager.close()
+        store.close()
+
+
+class _HoldClearStore(ControlStore):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.hold_entered = threading.Event()
+        self.hold_release = threading.Event()
+
+    def history_clear_and_rebind(
+        self,
+        session_id: str,
+        new_binding: str,
+        operation_id: str | None = None,
+        *,
+        durable: bool = True,
+    ) -> HistoryClearResult:
+        if session_id == "sess-hold":
+            self.hold_entered.set()
+            if not self.hold_release.wait(timeout=5):
+                raise RuntimeError("hold clear timed out")
+            return super().history_clear_and_rebind(
+                session_id,
+                new_binding,
+                operation_id,
+                durable=durable,
+            )
+        if session_id == "sess-1":
+            raise RuntimeError("clear boom")
+        return super().history_clear_and_rebind(
+            session_id,
+            new_binding,
+            operation_id,
+            durable=durable,
+        )
+
+
+def test_reclaim_does_not_delete_uncommitted_binding_from_another_session(
+    tmp_path: Path,
+) -> None:
+    store = _HoldClearStore(tmp_path / "control.sqlite")
+    harness = FakeHarness("reply")
+    manager = SessionManager(store, harness)
+    manager.start()
+    errors: list[BaseException] = []
+
+    def _hold_clear() -> None:
+        try:
+            manager.clear_history("sess-hold", "op-hold-clear")
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=_hold_clear)
+    try:
+        manager.open_session("sess-hold")
+        worker.start()
+        assert store.hold_entered.wait(timeout=5)
+        hold_binding = "fake-sess-hold-2"
+        assert hold_binding in harness.list_bindings()
+        with pytest.raises(RuntimeError, match="clear boom"):
+            manager.clear_history("sess-1", "op-race-clear")
+        assert hold_binding in harness.list_bindings()
+        store.hold_release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert errors == []
+        kept = store.get_harness_binding("sess-hold")
+        assert kept is not None
+        assert kept.binding_id == hold_binding
+    finally:
+        store.hold_release.set()
+        worker.join(timeout=5)
         manager.close()
         store.close()

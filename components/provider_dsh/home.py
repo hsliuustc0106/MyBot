@@ -49,6 +49,43 @@ def encode_segment(raw: str) -> str:
     return "".join(out)
 
 
+def decode_segment(encoded: str) -> str:
+    if encoded == "":
+        raise HarnessInvalid("empty session id")
+    out: list[str] = []
+    index = 0
+    while index < len(encoded):
+        char = encoded[index]
+        if char != "~":
+            out.append(char)
+            index += 1
+            continue
+        hexpart = encoded[index + 1 : index + 5]
+        if len(hexpart) != 4:
+            raise HarnessInvalid("invalid session id encoding")
+        out.append(chr(int(hexpart, 16)))
+        index += 5
+    return "".join(out)
+
+
+def list_session_binding_ids(dsh_home: Path) -> list[str]:
+    sessions_root = dsh_home / "sessions"
+    if not sessions_root.is_dir():
+        return []
+    found: list[str] = []
+    for project in sessions_root.iterdir():
+        if not project.is_dir():
+            continue
+        for child in project.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                found.append(decode_segment(child.name))
+            except (HarnessInvalid, ValueError):
+                continue
+    return found
+
+
 def find_session_dir(dsh_home: Path, binding_id: str) -> Path | None:
     sessions_root = dsh_home / "sessions"
     if not sessions_root.is_dir():
