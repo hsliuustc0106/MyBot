@@ -184,6 +184,8 @@ class FakeHarness:
         self._lock = threading.Lock()
         self.prompts: list[str] = []
         self.started = False
+        self.session_scripts: dict[str, ScriptName] = {}
+        self.session_reply_texts: dict[str, str] = {}
 
     def start(self) -> None:
         self.started = True
@@ -287,36 +289,40 @@ class FakeHarness:
         run_id: str,
         cancel: threading.Event,
     ) -> Iterator[TurnEvent]:
-        if self.script == "reply":
-            yield from self._emit_reply(run_id, cancel, complete=True)
+        script = self.session_scripts.get(session_id, self.script)
+        reply_text = self.session_reply_texts.get(session_id, self.reply_text)
+        if script == "reply":
+            yield from self._emit_reply(run_id, cancel, complete=True, reply_text=reply_text)
             return
-        if self.script == "slow_reply":
-            yield from self._emit_reply(run_id, cancel, complete=True, delay_s=0.12)
+        if script == "slow_reply":
+            yield from self._emit_reply(
+                run_id, cancel, complete=True, delay_s=0.12, reply_text=reply_text
+            )
             return
-        if self.script == "stall":
+        if script == "stall":
             yield TurnChunk(run_id=run_id, seq=1, delta="...")
             cancel.wait()
             yield TurnCancelled(run_id=run_id)
             return
-        if self.script == "cancel_latency":
+        if script == "cancel_latency":
             yield TurnChunk(run_id=run_id, seq=1, delta="working")
             cancel.wait()
             time.sleep(self.cancel_delay_s)
             yield TurnCancelled(run_id=run_id)
             return
-        if self.script == "fail":
+        if script == "fail":
             yield TurnChunk(run_id=run_id, seq=1, delta="x")
             yield TurnFailed(run_id=run_id, code="UNAVAILABLE", message="scripted failure")
             return
-        if self.script == "crash_mid_turn":
+        if script == "crash_mid_turn":
             yield TurnChunk(run_id=run_id, seq=1, delta="par")
             yield TurnInterrupted(run_id=run_id, reason="crash_mid_turn")
             return
-        if self.script == "complete_but_not_durable":
-            yield from self._emit_reply(run_id, cancel, complete=True)
+        if script == "complete_but_not_durable":
+            yield from self._emit_reply(run_id, cancel, complete=True, reply_text=reply_text)
             self._durable[session_id] = False
             return
-        if self.script == "persist_fail":
+        if script == "persist_fail":
             yield TurnChunk(run_id=run_id, seq=1, delta="partial")
             yield TurnInterrupted(run_id=run_id, reason="persist_fail")
             return
@@ -329,16 +335,18 @@ class FakeHarness:
         *,
         complete: bool,
         delay_s: float = 0.0,
+        reply_text: str | None = None,
     ) -> Iterator[TurnEvent]:
+        text = self.reply_text if reply_text is None else reply_text
         assembled = ""
-        chunks = range(0, len(self.reply_text), self.chunk_size)
+        chunks = range(0, len(text), self.chunk_size)
         for seq, index in enumerate(chunks, start=1):
             if delay_s > 0:
                 cancel.wait(delay_s)
             if cancel.is_set():
                 yield TurnCancelled(run_id=run_id)
                 return
-            delta = self.reply_text[index : index + self.chunk_size]
+            delta = text[index : index + self.chunk_size]
             assembled += delta
             yield TurnChunk(run_id=run_id, seq=seq, delta=delta)
         if complete:

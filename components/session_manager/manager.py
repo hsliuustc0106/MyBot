@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from control_store.api import (
+    AcceptQueueResult,
     AcceptSendResult,
     ControlStore,
     ControlStoreBusy,
@@ -20,9 +21,13 @@ from control_store.api import (
     HistoryClearResult,
     MessageRecord,
     OperationRecord,
+    QueueItemRecord,
     RecoverResult,
     RequestStopResult,
+    SessionMutationResult,
+    SessionRecord,
     TerminalOutcome,
+    payload_exceeds_limit,
 )
 from harness.api import (
     HarnessError,
@@ -46,6 +51,7 @@ from host_mcp.api import (
     NoteUndoConflict,
     NoteUndoNotFound,
     NoteWrite,
+    ToolProgress,
 )
 
 DEFAULT_SESSION_ID = "sess-1"
@@ -90,6 +96,8 @@ class _ActiveTurn:
     draft_text: str = ""
     drop_chunks: bool = False
     terminal_emitted: bool = False
+    committed_status: str | None = None
+    committed_message_id: str | None = None
     thread: threading.Thread | None = None
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -112,12 +120,14 @@ class SessionManager:
         self._before_commit = before_commit
         self._host_mcp = host_mcp
         self._lock = threading.Lock()
+        self._closed = False
         self._listeners: list[EventListener] = []
         self._active: dict[str, _ActiveTurn] = {}
         self._opened_sessions: set[str] = set()
-        self._session_locks: dict[str, threading.Lock] = {}
+        self._session_locks: dict[str, threading.RLock] = {}
         if host_mcp is not None:
             host_mcp.subscribe_approval(self._on_approval_requested)
+            host_mcp.subscribe_progress(self._on_tool_progress)
             host_mcp.subscribe_note_written(self._on_note_written)
 
     @property
@@ -136,11 +146,14 @@ class SessionManager:
         )
         if self._host_mcp is not None:
             self._host_mcp.mark_session_unknown(self._default_session_id)
+        self._store.ensure_session(self._default_session_id)
         self._ensure_harness_session(self._default_session_id)
+        self._drain_all_queues()
         return recovered
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             active_turns = list(self._active.values())
             for active in active_turns:
                 active.drop_chunks = True
@@ -164,6 +177,11 @@ class SessionManager:
 
     def open_session(self, session_id: str | None = None) -> str:
         resolved = session_id or self._default_session_id
+        record = self._store.get_session(resolved)
+        if record is not None and record.deleted:
+            raise ControlStoreNotFound("unknown session")
+        if record is None:
+            self._store.ensure_session(resolved)
         self._ensure_harness_session(resolved)
         return resolved
 
@@ -171,19 +189,61 @@ class SessionManager:
         return self._store.list_visible_messages(session_id)
 
     def send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
-        accepted = self._store.accept_send(session_id, operation_id, text)
-        if accepted.replayed:
-            self._raise_if_failed_replay(accepted)
+        submitted = self.submit(session_id, operation_id, text)
+        if isinstance(submitted, AcceptQueueResult):
+            raise ControlStoreError("INVALID", "queued send requires submit")
+        return submitted
+
+    def submit(
+        self,
+        session_id: str,
+        operation_id: str,
+        text: str,
+        *,
+        mode: str | None = None,
+    ) -> AcceptSendResult | AcceptQueueResult:
+        if payload_exceeds_limit(text) or text == "":
+            raise ControlStoreError("INVALID", "message text exceeds byte limit")
+        if mode not in {None, "queue", "interrupt"}:
+            raise ControlStoreError("INVALID", "bad mode")
+        self._require_live_session(session_id)
+        with self._session_lock(session_id):
+            existing = self._store.reconcile_operation(operation_id)
+            if existing is not None and existing.kind == "message.send":
+                queued = self._queued_replay(session_id, operation_id, text, mode)
+                if queued is not None:
+                    return queued
+            busy = self._store.has_active_run(session_id)
+            with self._lock:
+                busy = busy or session_id in self._active
+            if busy and mode == "queue":
+                queued = self._store.enqueue_send(session_id, operation_id, text)
+                if not queued.replayed:
+                    self._emit_queue(session_id)
+                return queued
+            if busy and mode == "interrupt":
+                self._stop_locked(session_id)
+                if not self.wait_until_idle(timeout=5.0, session_id=session_id):
+                    raise ControlStoreBusy()
+            elif busy:
+                raise ControlStoreBusy()
+            accepted = self._store.accept_send(session_id, operation_id, text, mode=mode)
+            if accepted.replayed:
+                self._raise_if_failed_replay(accepted)
+                return accepted
+            self._launch_accepted(accepted, text)
             return accepted
+
+    def _launch_accepted(self, accepted: AcceptSendResult, text: str) -> None:
         try:
-            self._ensure_harness_session(session_id)
+            self._ensure_harness_session(accepted.session_id)
         except BaseException as exc:
             self._fail_unstarted_run(accepted.run_id, exc)
             raise
         turn = _ActiveTurn(
-            session_id=session_id,
+            session_id=accepted.session_id,
             run_id=accepted.run_id,
-            operation_id=operation_id,
+            operation_id=accepted.operation_id,
             text=text,
         )
         worker = threading.Thread(
@@ -194,9 +254,35 @@ class SessionManager:
         )
         turn.thread = worker
         with self._lock:
-            self._active[session_id] = turn
+            self._active[accepted.session_id] = turn
         worker.start()
-        return accepted
+        self._emit_status(accepted.session_id, "running")
+
+    def _queued_replay(
+        self,
+        session_id: str,
+        operation_id: str,
+        text: str,
+        mode: str | None,
+    ) -> AcceptQueueResult | None:
+        for item in self._store.list_queue(session_id):
+            if item.operation_id != operation_id:
+                continue
+            if item.text != text or mode != "queue":
+                raise ControlStoreConflict()
+            return AcceptQueueResult(
+                session_id=session_id,
+                operation_id=operation_id,
+                queue_id=item.queue_id,
+                position=item.accepted_position,
+                replayed=True,
+            )
+        record = self._store.reconcile_operation(operation_id)
+        if record is None:
+            return None
+        if record.payload_text != text or record.session_id != session_id:
+            raise ControlStoreConflict()
+        return None
 
     def stop(self, session_id: str, run_id: str | None = None) -> RequestStopResult:
         with self._session_lock(session_id):
@@ -217,6 +303,7 @@ class SessionManager:
         if active is not None and active.run_id == stopped.run_id:
             active.done.wait(timeout=2)
             self._commit_if_still_active(active, TerminalOutcome(status="cancelled"))
+            self._emit_terminal_if_needed(active)
         return stopped
 
     def get_operation(self, session_id: str, operation_id: str) -> OperationRecord:
@@ -429,6 +516,7 @@ class SessionManager:
                 worker.start()
             resolved["run_id"] = accepted.run_id
             self._host_mcp.store_resolve_result(prompt_id, resolved)
+            self._emit_status(session_id, self.session_list_status(session_id))
             return resolved
 
     def wait_until_idle(self, timeout: float = 2.0, session_id: str | None = None) -> bool:
@@ -455,11 +543,11 @@ class SessionManager:
                         return not self._active
                     return session_id not in self._active
 
-    def _session_lock(self, session_id: str) -> threading.Lock:
+    def _session_lock(self, session_id: str) -> threading.RLock:
         with self._lock:
             lock = self._session_locks.get(session_id)
             if lock is None:
-                lock = threading.Lock()
+                lock = threading.RLock()
                 self._session_locks[session_id] = lock
             return lock
 
@@ -478,6 +566,22 @@ class SessionManager:
 
     def publish_approval_requested(self, request: ApprovalRequest) -> None:
         self._on_approval_requested(request)
+
+    def publish_approval(
+        self,
+        session_id: str,
+        invocation_id: str,
+        tool: str,
+        arguments: dict[str, object],
+    ) -> None:
+        self._on_approval_requested(
+            ApprovalRequest(
+                session_id=session_id,
+                invocation_id=invocation_id,
+                tool=tool,
+                arguments=arguments,
+            )
+        )
 
     def publish_note_written(self, write: NoteWrite) -> None:
         self._on_note_written(write)
@@ -515,6 +619,194 @@ class SessionManager:
                 "arguments": arguments,
             },
         )
+        self._emit_status(request.session_id, "pending_approval")
+
+    def _on_tool_progress(self, progress: ToolProgress) -> None:
+        with self._lock:
+            active = self._active.get(progress.session_id)
+            run_id = "" if active is None else active.run_id
+        if run_id == "":
+            last = self._store.last_terminal_run(progress.session_id)
+            run_id = "" if last is None else last.id
+        if run_id == "":
+            return
+        status = progress.status
+        if status in {"pending_approval", "cancelled", "timed_out", "unknown"}:
+            status = "completed" if status == "pending_approval" else "failed"
+        if status not in {"started", "running", "completed", "failed"}:
+            status = "running"
+        summary = "" if progress.summary is None else progress.summary[:512]
+        elapsed = 0 if progress.elapsed_ms is None else progress.elapsed_ms
+        self._emit(
+            "tool.progress",
+            {
+                "session_id": progress.session_id,
+                "run_id": run_id,
+                "invocation_id": progress.invocation_id,
+                "tool": progress.tool,
+                "status": status,
+                "elapsed_ms": elapsed,
+                "arguments": {},
+                "result_summary": summary,
+            },
+        )
+
+    def list_sessions(self) -> tuple[dict[str, object], ...]:
+        listed: list[dict[str, object]] = []
+        for record in self._store.list_sessions():
+            listed.append(
+                {
+                    "session_id": record.session_id,
+                    "title": record.title,
+                    "status": self.session_list_status(record.session_id),
+                }
+            )
+        return tuple(listed)
+
+    def session_list_status(self, session_id: str) -> str:
+        with self._lock:
+            if self._closed:
+                return "idle"
+        try:
+            if self._store.has_pending_approval(session_id):
+                return "pending_approval"
+            if self._store.has_active_run(session_id):
+                return "running"
+        except Exception:
+            return "idle"
+        with self._lock:
+            if session_id in self._active:
+                return "running"
+        return "idle"
+
+    def create_session(
+        self,
+        operation_id: str,
+        title: str | None = None,
+    ) -> SessionMutationResult:
+        created = self._store.create_session(operation_id, title)
+        if not created.replayed:
+            self._ensure_harness_session(created.session_id)
+            self._emit_status(created.session_id, "idle")
+        return created
+
+    def rename_session(
+        self,
+        session_id: str,
+        title: str,
+        operation_id: str,
+    ) -> SessionMutationResult:
+        renamed = self._store.rename_session(session_id, title, operation_id)
+        if not renamed.replayed:
+            self._emit(
+                "session.status",
+                {"session_id": session_id, "status": "renamed", "title": title},
+            )
+        return renamed
+
+    def delete_session(self, session_id: str, operation_id: str) -> SessionMutationResult:
+        with self._session_lock(session_id):
+            if self._store.has_active_run(session_id):
+                raise ControlStoreBusy()
+            with self._lock:
+                if session_id in self._active:
+                    raise ControlStoreBusy()
+            binding = self._store.get_harness_binding(session_id)
+            deleted = self._store.delete_session(session_id, operation_id)
+            if deleted.replayed:
+                return deleted
+            self._converge_session_tools(session_id, "cancelled")
+            with self._lock:
+                self._opened_sessions.discard(session_id)
+            if binding is not None and binding.binding_id:
+                with contextlib.suppress(HarnessError):
+                    self._harness.close_session(session_id)
+                with contextlib.suppress(HarnessError):
+                    self._harness.delete_session(session_id)
+            self._emit("session.status", {"session_id": session_id, "status": "deleted"})
+            return deleted
+
+    def list_queue(self, session_id: str) -> tuple[dict[str, object], ...]:
+        self._require_live_session(session_id)
+        return tuple(self._queue_item_payload(item) for item in self._store.list_queue(session_id))
+
+    def edit_queue_item(
+        self,
+        session_id: str,
+        queue_id: str,
+        text: str,
+        operation_id: str,
+    ) -> dict[str, object]:
+        item = self._store.edit_queue_item(session_id, queue_id, text, operation_id)
+        self._emit_queue(session_id)
+        return {"session_id": session_id, "item": self._queue_item_payload(item)}
+
+    def cancel_queue_item(
+        self,
+        session_id: str,
+        queue_id: str,
+        operation_id: str,
+    ) -> dict[str, object]:
+        cancelled = self._store.cancel_queue_item(session_id, queue_id, operation_id)
+        self._emit_queue(session_id)
+        return {"session_id": session_id, "queue_id": cancelled}
+
+    def require_live_session(self, session_id: str) -> None:
+        self._require_live_session(session_id)
+
+    def _require_live_session(self, session_id: str) -> SessionRecord:
+        record = self._store.get_session(session_id)
+        if record is None or record.deleted:
+            raise ControlStoreNotFound("unknown session")
+        return record
+
+    def _queue_item_payload(self, item: QueueItemRecord) -> dict[str, object]:
+        return {
+            "queue_id": item.queue_id,
+            "operation_id": item.operation_id,
+            "text": item.text,
+            "position": item.position,
+        }
+
+    def _emit_queue(self, session_id: str) -> None:
+        self._emit(
+            "queue.updated",
+            {"session_id": session_id, "items": list(self.list_queue(session_id))},
+        )
+
+    def _emit_status(self, session_id: str, status: str) -> None:
+        self._emit("session.status", {"session_id": session_id, "status": status})
+
+    def _drain_all_queues(self) -> None:
+        for session_id in self._store.sessions_with_queue():
+            self._drain_queue(session_id)
+
+    def _drain_queue(self, session_id: str) -> None:
+        with self._lock:
+            if self._closed:
+                return
+        try:
+            with self._session_lock(session_id):
+                if not self._store.session_is_live(session_id):
+                    return
+                if self._store.has_active_run(session_id):
+                    return
+                with self._lock:
+                    if session_id in self._active:
+                        return
+                queued = self._store.list_queue(session_id)
+                if not queued:
+                    return
+                head = queued[0]
+                accepted = self._store.start_queued_send(session_id, head.operation_id, head.text)
+                self._store.pop_queue_head(session_id)
+                self._emit_queue(session_id)
+                if accepted.replayed:
+                    return
+                self._launch_accepted(accepted, head.text)
+        except Exception:
+            LOGGER.exception("queue drain failed")
+            return
 
     def _converge_session_tools(self, session_id: str, status: str) -> None:
         if self._host_mcp is not None:
@@ -601,6 +893,7 @@ class SessionManager:
         return text
 
     def _run_turn(self, turn: _ActiveTurn) -> None:
+        finished_completed = False
         try:
             self._store.mark_running(turn.run_id)
             self._emit(
@@ -639,6 +932,7 @@ class SessionManager:
             if self._before_commit is not None:
                 self._before_commit(turn)
             self._commit_if_still_active(turn, outcome)
+            finished_completed = outcome.status == "completed"
         except Exception:
             with contextlib.suppress(Exception):
                 self._commit_if_still_active(
@@ -646,12 +940,16 @@ class SessionManager:
                     TerminalOutcome(status="unknown", draft_text=turn.draft_text),
                 )
         finally:
-            turn.done.set()
             with self._lock:
                 current = self._active.get(turn.session_id)
                 if current is turn:
                     del self._active[turn.session_id]
+            self._emit_terminal_if_needed(turn)
+            turn.done.set()
             self._emit("state.changed", {"session_id": turn.session_id, "state": "idle"})
+            self._emit_status(turn.session_id, self.session_list_status(turn.session_id))
+            if finished_completed:
+                self._drain_queue(turn.session_id)
 
     def _handle_turn_event(self, turn: _ActiveTurn, event: TurnEvent) -> TerminalOutcome | None:
         if isinstance(event, TurnChunk):
@@ -703,14 +1001,25 @@ class SessionManager:
         with self._lock:
             if turn.terminal_emitted:
                 return
+        turn.committed_status = committed.status
+        turn.committed_message_id = committed.assistant_message_id
+
+    def _emit_terminal_if_needed(self, turn: _ActiveTurn) -> None:
+        with self._lock:
+            if turn.terminal_emitted:
+                return
+            status = turn.committed_status
+            message_id = turn.committed_message_id
+            if status is None or message_id is None:
+                return
             turn.terminal_emitted = True
-        message = self._assistant_message(turn, committed.status, committed.assistant_message_id)
+        message = self._assistant_message(turn, status, message_id)
         self._emit(
             "reply.terminal",
             {
                 "session_id": turn.session_id,
                 "run_id": turn.run_id,
-                "status": committed.status,
+                "status": status,
                 "message": message,
             },
         )

@@ -16,7 +16,7 @@ from typing import Literal, TypeVar, cast
 
 from control_store.payload import EVENT_RETENTION_DAYS, payload_exceeds_limit
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 APPROVAL_TERMINAL_STATUSES = frozenset(
     {"approved", "denied", "cancelled", "timed_out", "unknown", "completed", "failed"}
 )
@@ -152,6 +152,42 @@ class ApprovalRecord:
     resolve_result: str | None
 
 
+@dataclass(frozen=True)
+class SessionRecord:
+    session_id: str
+    title: str
+    updated_at: str
+    sort_order: int
+    deleted: bool
+
+
+@dataclass(frozen=True)
+class QueueItemRecord:
+    queue_id: str
+    session_id: str
+    operation_id: str
+    text: str
+    position: int
+    accepted_position: int
+    status: str
+
+
+@dataclass(frozen=True)
+class AcceptQueueResult:
+    session_id: str
+    operation_id: str
+    queue_id: str
+    position: int
+    replayed: bool
+
+
+@dataclass(frozen=True)
+class SessionMutationResult:
+    session_id: str
+    title: str
+    replayed: bool
+
+
 class _WriteExecutor:
     def __init__(self) -> None:
         self._queue: Queue[tuple[Callable[[], object], Future[object]] | None] = Queue()
@@ -203,8 +239,17 @@ class ControlStore:
         self._writer.submit(_close)
         self._writer.close()
 
-    def accept_send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
-        return self._writer.submit(lambda: self._accept_send(session_id, operation_id, text))
+    def accept_send(
+        self,
+        session_id: str,
+        operation_id: str,
+        text: str,
+        *,
+        mode: str | None = None,
+    ) -> AcceptSendResult:
+        return self._writer.submit(
+            lambda: self._accept_send(session_id, operation_id, text, mode=mode)
+        )
 
     def mark_running(self, run_id: str) -> RunRecord:
         return self._writer.submit(lambda: self._mark_running(run_id))
@@ -475,6 +520,81 @@ class ControlStore:
             lambda: self._accept_continuation(session_id, operation_id, prompt)
         )
 
+    def ensure_session(self, session_id: str) -> SessionRecord:
+        return self._writer.submit(lambda: self._ensure_session_record(session_id))
+
+    def list_sessions(self) -> tuple[SessionRecord, ...]:
+        return self._read(self._list_sessions)
+
+    def get_session(self, session_id: str) -> SessionRecord | None:
+        return self._read(lambda conn: self._session_record(conn, session_id))
+
+    def session_is_live(self, session_id: str) -> bool:
+        record = self.get_session(session_id)
+        return record is not None and not record.deleted
+
+    def create_session(
+        self,
+        operation_id: str,
+        title: str | None = None,
+    ) -> SessionMutationResult:
+        return self._writer.submit(lambda: self._create_session(operation_id, title))
+
+    def rename_session(
+        self,
+        session_id: str,
+        title: str,
+        operation_id: str,
+    ) -> SessionMutationResult:
+        return self._writer.submit(lambda: self._rename_session(session_id, title, operation_id))
+
+    def delete_session(self, session_id: str, operation_id: str) -> SessionMutationResult:
+        return self._writer.submit(lambda: self._delete_session(session_id, operation_id))
+
+    def enqueue_send(
+        self,
+        session_id: str,
+        operation_id: str,
+        text: str,
+    ) -> AcceptQueueResult:
+        return self._writer.submit(lambda: self._enqueue_send(session_id, operation_id, text))
+
+    def list_queue(self, session_id: str) -> tuple[QueueItemRecord, ...]:
+        return self._read(lambda conn: self._list_queue(conn, session_id))
+
+    def edit_queue_item(
+        self,
+        session_id: str,
+        queue_id: str,
+        text: str,
+        operation_id: str,
+    ) -> QueueItemRecord:
+        return self._writer.submit(
+            lambda: self._edit_queue_item(session_id, queue_id, text, operation_id)
+        )
+
+    def cancel_queue_item(
+        self,
+        session_id: str,
+        queue_id: str,
+        operation_id: str,
+    ) -> str:
+        return self._writer.submit(
+            lambda: self._cancel_queue_item(session_id, queue_id, operation_id)
+        )
+
+    def pop_queue_head(self, session_id: str) -> QueueItemRecord | None:
+        return self._writer.submit(lambda: self._pop_queue_head(session_id))
+
+    def start_queued_send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
+        return self.accept_send(session_id, operation_id, text, mode="queue")
+
+    def sessions_with_queue(self) -> tuple[str, ...]:
+        return self._read(self._sessions_with_queue)
+
+    def has_pending_approval(self, session_id: str) -> bool:
+        return bool(self.list_pending_approvals(session_id))
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
         conn.row_factory = sqlite3.Row
@@ -497,16 +617,28 @@ class ControlStore:
             return
         if current < 1:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-            conn.execute("PRAGMA user_version = 3")
+            conn.execute("PRAGMA user_version = 4")
             return
         if current < 2:
             _migrate_to_v2(conn)
             conn.execute("PRAGMA user_version = 2")
+            current = 2
         if current < 3:
             _migrate_to_v3(conn)
             conn.execute("PRAGMA user_version = 3")
+            current = 3
+        if current < 4:
+            _migrate_to_v4(conn)
+            conn.execute("PRAGMA user_version = 4")
 
-    def _accept_send(self, session_id: str, operation_id: str, text: str) -> AcceptSendResult:
+    def _accept_send(
+        self,
+        session_id: str,
+        operation_id: str,
+        text: str,
+        *,
+        mode: str | None = None,
+    ) -> AcceptSendResult:
         conn = self._write_conn
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -514,14 +646,22 @@ class ControlStore:
             if existing is None and payload_exceeds_limit(text):
                 raise ControlStoreError("INVALID", "message text exceeds byte limit")
             if existing is not None:
+                stored_mode = self._operation_mode(conn, operation_id)
                 if (
                     existing.kind != "message.send"
                     or existing.payload_text != text
                     or existing.session_id != session_id
+                    or stored_mode != mode
                 ):
                     raise ControlStoreConflict()
                 if existing.run_id is None or existing.user_message_id is None:
-                    raise ControlStoreError("INVALID", "stored send operation is incomplete")
+                    if stored_mode != "queue":
+                        raise ControlStoreError("INVALID", "stored send operation is incomplete")
+                    promoted = self._promote_queued_send_locked(
+                        conn, session_id, operation_id, text
+                    )
+                    conn.execute("COMMIT")
+                    return promoted
                 conn.execute("COMMIT")
                 return AcceptSendResult(
                     session_id=existing.session_id,
@@ -531,6 +671,7 @@ class ControlStore:
                     replayed=True,
                 )
             self._ensure_session(conn, session_id)
+            self._require_live_session(conn, session_id)
             if self._active_run(conn, session_id) is not None:
                 raise ControlStoreBusy()
             now = _now()
@@ -540,10 +681,10 @@ class ControlStore:
                 """
                 INSERT INTO operations (
                     id, session_id, kind, payload_text, status, run_id,
-                    user_message_id, created_at
-                ) VALUES (?, ?, 'message.send', ?, 'accepted', ?, ?, ?)
+                    user_message_id, created_at, mode
+                ) VALUES (?, ?, 'message.send', ?, 'accepted', ?, ?, ?, ?)
                 """,
-                (operation_id, session_id, text, run_id, user_message_id, now),
+                (operation_id, session_id, text, run_id, user_message_id, now, mode),
             )
             conn.execute(
                 """
@@ -575,6 +716,54 @@ class ControlStore:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def _promote_queued_send_locked(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        operation_id: str,
+        text: str,
+    ) -> AcceptSendResult:
+        self._require_live_session(conn, session_id)
+        if self._active_run(conn, session_id) is not None:
+            raise ControlStoreBusy()
+        now = _now()
+        user_message_id = f"msg-u-{operation_id}"
+        run_id = f"run-{operation_id}"
+        conn.execute(
+            """
+            UPDATE operations
+            SET run_id = ?, user_message_id = ?, status = 'accepted'
+            WHERE id = ?
+            """,
+            (run_id, user_message_id, operation_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO messages (
+                id, session_id, run_id, role, status, text, visible, created_at
+            ) VALUES (?, ?, ?, 'user', 'delivered', ?, 1, ?)
+            """,
+            (user_message_id, session_id, run_id, text, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO runs (
+                id, session_id, operation_id, status, stop_requested, created_at
+            ) VALUES (?, ?, ?, 'accepted', 0, ?)
+            """,
+            (run_id, session_id, operation_id, now),
+        )
+        self._append_event(
+            conn, session_id, run_id, "send.accepted", {"operation_id": operation_id}
+        )
+        return AcceptSendResult(
+            session_id=session_id,
+            operation_id=operation_id,
+            user_message_id=user_message_id,
+            run_id=run_id,
+            replayed=False,
+        )
 
     def _mark_running(self, run_id: str) -> RunRecord:
         conn = self._write_conn
@@ -763,7 +952,36 @@ class ControlStore:
         for row in clear_rows:
             session_id = str(row["session_id"])
             operation_id = None if row["operation_id"] is None else str(row["operation_id"])
-            self._history_clear(session_id, operation_id)
+            pending = self._write_conn.execute(
+                "SELECT pending_delete FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if pending is not None and int(pending["pending_delete"]) == 1:
+                if operation_id is None:
+                    continue
+                self._delete_session(session_id, operation_id)
+            else:
+                self._history_clear(session_id, operation_id)
+            resumed.append(session_id)
+        pending_deletes = self._write_conn.execute(
+            """
+            SELECT id FROM sessions
+            WHERE pending_delete = 1 AND deleted = 0 AND clear_phase = 0
+            """
+        ).fetchall()
+        for row in pending_deletes:
+            session_id = str(row["id"])
+            op_row = self._write_conn.execute(
+                """
+                SELECT id FROM operations
+                WHERE session_id = ? AND kind = 'session.delete'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            if op_row is None:
+                continue
+            self._delete_session(session_id, str(op_row["id"]))
             resumed.append(session_id)
         self._converge_pending_approvals(None, "unknown")
         self._purge_expired_drafts()
@@ -805,6 +1023,7 @@ class ControlStore:
             raise
 
         self._converge_pending_approvals(session_id, "cancelled")
+        self._drop_queued_items(session_id)
         if phase == 0:
             self._clear_phase_1(session_id, operation_id)
             self._maybe_crash(1)
@@ -874,6 +1093,10 @@ class ControlStore:
                 )
             self._append_event(conn, session_id, None, "history.clear.phase3", {})
             self._cancel_pending_approvals_locked(conn, session_id, "cancelled")
+            conn.execute(
+                "DELETE FROM queue_items WHERE session_id = ? AND status = 'queued'",
+                (session_id,),
+            )
             if self._crash_during_rebind:
                 raise RuntimeError("injected crash during history.clear_and_rebind")
             conn.execute("COMMIT")
@@ -1029,15 +1252,535 @@ class ControlStore:
             conn.execute("ROLLBACK")
             raise
 
+    def _ensure_session_record(self, session_id: str) -> SessionRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_session(conn, session_id)
+            record = self._session_record(conn, session_id)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        if record is None:
+            raise ControlStoreNotFound("unknown session")
+        return record
+
     def _ensure_session(self, conn: sqlite3.Connection, session_id: str) -> None:
+        now = _now()
+        title = "default" if session_id == "sess-1" else session_id
         conn.execute(
             """
-            INSERT INTO sessions (id, clear_phase, created_at)
-            VALUES (?, 0, ?)
+            INSERT INTO sessions (
+                id, clear_phase, created_at, title, updated_at, sort_order, deleted, pending_delete
+            )
+            VALUES (?, 0, ?, ?, ?, 0, 0, 0)
             ON CONFLICT(id) DO NOTHING
             """,
-            (session_id, _now()),
+            (session_id, now, title, now),
         )
+
+    def _require_live_session(self, conn: sqlite3.Connection, session_id: str) -> SessionRecord:
+        record = self._session_record(conn, session_id)
+        if record is None or record.deleted:
+            raise ControlStoreNotFound("unknown session")
+        return record
+
+    def _session_record(self, conn: sqlite3.Connection, session_id: str) -> SessionRecord | None:
+        row = conn.execute(
+            """
+            SELECT id, title, updated_at, sort_order, deleted
+            FROM sessions WHERE id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return SessionRecord(
+            session_id=str(row["id"]),
+            title=str(row["title"]),
+            updated_at=str(row["updated_at"]),
+            sort_order=int(row["sort_order"]),
+            deleted=bool(row["deleted"]),
+        )
+
+    def _list_sessions(self, conn: sqlite3.Connection) -> tuple[SessionRecord, ...]:
+        rows = conn.execute(
+            """
+            SELECT id, title, updated_at, sort_order, deleted
+            FROM sessions
+            WHERE deleted = 0
+            ORDER BY sort_order, created_at, id
+            """
+        ).fetchall()
+        return tuple(
+            SessionRecord(
+                session_id=str(row["id"]),
+                title=str(row["title"]),
+                updated_at=str(row["updated_at"]),
+                sort_order=int(row["sort_order"]),
+                deleted=False,
+            )
+            for row in rows
+        )
+
+    def _touch_session(self, conn: sqlite3.Connection, session_id: str) -> None:
+        conn.execute(
+            "UPDATE sessions SET updated_at = ? WHERE id = ?",
+            (_now(), session_id),
+        )
+
+    def _operation_mode(self, conn: sqlite3.Connection, operation_id: str) -> str | None:
+        row = conn.execute("SELECT mode FROM operations WHERE id = ?", (operation_id,)).fetchone()
+        if row is None or row["mode"] is None:
+            return None
+        return str(row["mode"])
+
+    def _drop_queued_items(self, session_id: str) -> None:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "DELETE FROM queue_items WHERE session_id = ? AND status = 'queued'",
+                (session_id,),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _create_session(self, operation_id: str, title: str | None) -> SessionMutationResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is not None:
+                if existing.kind != "session.create":
+                    raise ControlStoreConflict()
+                stored_title = existing.payload_text or ""
+                wanted = "" if title is None else title
+                if stored_title != wanted:
+                    raise ControlStoreConflict()
+                record = self._require_live_session(conn, existing.session_id)
+                conn.execute("COMMIT")
+                return SessionMutationResult(
+                    session_id=record.session_id,
+                    title=record.title,
+                    replayed=True,
+                )
+            if title is not None and title == "":
+                raise ControlStoreError("INVALID", "bad title")
+            count_row = conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()
+            assert count_row is not None
+            next_index = int(count_row["n"]) + 1
+            session_id = f"sess-{next_index}"
+            while self._session_record(conn, session_id) is not None:
+                next_index += 1
+                session_id = f"sess-{next_index}"
+            title_text = title if title is not None else f"session-{next_index}"
+            now = _now()
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    id, clear_phase, created_at, title, updated_at,
+                    sort_order, deleted, pending_delete
+                ) VALUES (?, 0, ?, ?, ?, ?, 0, 0)
+                """,
+                (session_id, now, title_text, now, next_index),
+            )
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, created_at
+                ) VALUES (?, ?, 'session.create', ?, 'completed', ?)
+                """,
+                (operation_id, session_id, "" if title is None else title, now),
+            )
+            conn.execute("COMMIT")
+            return SessionMutationResult(session_id=session_id, title=title_text, replayed=False)
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _rename_session(
+        self,
+        session_id: str,
+        title: str,
+        operation_id: str,
+    ) -> SessionMutationResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is not None:
+                if (
+                    existing.kind != "session.rename"
+                    or existing.session_id != session_id
+                    or existing.payload_text != title
+                ):
+                    raise ControlStoreConflict()
+                record = self._require_live_session(conn, session_id)
+                conn.execute("COMMIT")
+                return SessionMutationResult(
+                    session_id=session_id,
+                    title=record.title,
+                    replayed=True,
+                )
+            if title == "":
+                raise ControlStoreError("INVALID", "bad title")
+            self._require_live_session(conn, session_id)
+            now = _now()
+            conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (title, now, session_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, created_at
+                ) VALUES (?, ?, 'session.rename', ?, 'completed', ?)
+                """,
+                (operation_id, session_id, title, now),
+            )
+            conn.execute("COMMIT")
+            return SessionMutationResult(session_id=session_id, title=title, replayed=False)
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _delete_session(self, session_id: str, operation_id: str) -> SessionMutationResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is not None:
+                if existing.kind != "session.delete" or existing.session_id != session_id:
+                    raise ControlStoreConflict()
+                if existing.status == "completed":
+                    conn.execute("COMMIT")
+                    record = self._session_record(conn, session_id)
+                    title = "" if record is None else record.title
+                    return SessionMutationResult(
+                        session_id=session_id,
+                        title=title,
+                        replayed=True,
+                    )
+            else:
+                self._require_live_session(conn, session_id)
+                if self._active_run(conn, session_id) is not None:
+                    raise ControlStoreBusy()
+                now = _now()
+                conn.execute(
+                    """
+                    INSERT INTO operations (
+                        id, session_id, kind, payload_text, status, created_at
+                    ) VALUES (?, ?, 'session.delete', NULL, 'accepted', ?)
+                    """,
+                    (operation_id, session_id, now),
+                )
+                conn.execute(
+                    "UPDATE sessions SET pending_delete = 1, updated_at = ? WHERE id = ?",
+                    (now, session_id),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        self._history_clear(session_id, None)
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            now = _now()
+            conn.execute(
+                """
+                UPDATE sessions
+                SET deleted = 1, pending_delete = 0, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, session_id),
+            )
+            conn.execute(
+                "UPDATE operations SET status = 'completed' WHERE id = ?",
+                (operation_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO harness_bindings (session_id, binding_id, durable, updated_at)
+                VALUES (?, NULL, 0, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    binding_id = NULL,
+                    durable = 0,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, now),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        record = self.get_session(session_id)
+        title = "" if record is None else record.title
+        return SessionMutationResult(session_id=session_id, title=title, replayed=False)
+
+    def _enqueue_send(self, session_id: str, operation_id: str, text: str) -> AcceptQueueResult:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is None and payload_exceeds_limit(text):
+                raise ControlStoreError("INVALID", "message text exceeds byte limit")
+            if existing is not None:
+                stored_mode = self._operation_mode(conn, operation_id)
+                if (
+                    existing.kind != "message.send"
+                    or existing.payload_text != text
+                    or existing.session_id != session_id
+                    or stored_mode != "queue"
+                ):
+                    raise ControlStoreConflict()
+                item = self._queue_item_by_operation(conn, operation_id)
+                if item is None:
+                    raise ControlStoreError("INVALID", "stored queue operation is incomplete")
+                conn.execute("COMMIT")
+                return AcceptQueueResult(
+                    session_id=session_id,
+                    operation_id=operation_id,
+                    queue_id=item.queue_id,
+                    position=item.accepted_position,
+                    replayed=True,
+                )
+            self._require_live_session(conn, session_id)
+            if self._active_run(conn, session_id) is None:
+                raise ControlStoreError("INVALID", "queue requires a running session")
+            queued = self._list_queue(conn, session_id)
+            position = len(queued) + 1
+            queue_id = f"q-{uuid.uuid4()}"
+            now = _now()
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, created_at, mode
+                ) VALUES (?, ?, 'message.send', ?, 'accepted', ?, 'queue')
+                """,
+                (operation_id, session_id, text, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO queue_items (
+                    queue_id, session_id, operation_id, text, accepted_position,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)
+                """,
+                (queue_id, session_id, operation_id, text, position, now, now),
+            )
+            self._touch_session(conn, session_id)
+            conn.execute("COMMIT")
+            return AcceptQueueResult(
+                session_id=session_id,
+                operation_id=operation_id,
+                queue_id=queue_id,
+                position=position,
+                replayed=False,
+            )
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _list_queue(self, conn: sqlite3.Connection, session_id: str) -> tuple[QueueItemRecord, ...]:
+        rows = conn.execute(
+            """
+            SELECT queue_id, session_id, operation_id, text, accepted_position, status
+            FROM queue_items
+            WHERE session_id = ? AND status = 'queued'
+            ORDER BY created_at, queue_id
+            """,
+            (session_id,),
+        ).fetchall()
+        items: list[QueueItemRecord] = []
+        for index, row in enumerate(rows, start=1):
+            items.append(
+                QueueItemRecord(
+                    queue_id=str(row["queue_id"]),
+                    session_id=str(row["session_id"]),
+                    operation_id=str(row["operation_id"]),
+                    text=str(row["text"]),
+                    position=index,
+                    accepted_position=int(row["accepted_position"]),
+                    status=str(row["status"]),
+                )
+            )
+        return tuple(items)
+
+    def _queue_item_by_operation(
+        self,
+        conn: sqlite3.Connection,
+        operation_id: str,
+    ) -> QueueItemRecord | None:
+        row = conn.execute(
+            """
+            SELECT queue_id, session_id, operation_id, text, accepted_position, status
+            FROM queue_items WHERE operation_id = ?
+            """,
+            (operation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return QueueItemRecord(
+            queue_id=str(row["queue_id"]),
+            session_id=str(row["session_id"]),
+            operation_id=str(row["operation_id"]),
+            text=str(row["text"]),
+            position=int(row["accepted_position"]),
+            accepted_position=int(row["accepted_position"]),
+            status=str(row["status"]),
+        )
+
+    def _edit_queue_item(
+        self,
+        session_id: str,
+        queue_id: str,
+        text: str,
+        operation_id: str,
+    ) -> QueueItemRecord:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            payload = json.dumps({"queue_id": queue_id, "text": text}, sort_keys=True)
+            if existing is not None:
+                if (
+                    existing.kind != "queue.edit"
+                    or existing.session_id != session_id
+                    or existing.payload_text != payload
+                ):
+                    raise ControlStoreConflict()
+                items = self._list_queue(conn, session_id)
+                for item in items:
+                    if item.queue_id == queue_id:
+                        conn.execute("COMMIT")
+                        return item
+                raise ControlStoreNotFound("unknown queue item")
+            if payload_exceeds_limit(text) or text == "":
+                raise ControlStoreError("INVALID", "message text exceeds byte limit")
+            self._require_live_session(conn, session_id)
+            row = conn.execute(
+                """
+                SELECT queue_id FROM queue_items
+                WHERE queue_id = ? AND session_id = ? AND status = 'queued'
+                """,
+                (queue_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise ControlStoreNotFound("unknown queue item")
+            now = _now()
+            conn.execute(
+                "UPDATE queue_items SET text = ?, updated_at = ? WHERE queue_id = ?",
+                (text, now, queue_id),
+            )
+            conn.execute(
+                """
+                UPDATE operations SET payload_text = ?
+                WHERE id = (
+                    SELECT operation_id FROM queue_items WHERE queue_id = ?
+                )
+                """,
+                (text, queue_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, created_at
+                ) VALUES (?, ?, 'queue.edit', ?, 'completed', ?)
+                """,
+                (operation_id, session_id, payload, now),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        items = self.list_queue(session_id)
+        for item in items:
+            if item.queue_id == queue_id:
+                return item
+        raise ControlStoreNotFound("unknown queue item")
+
+    def _cancel_queue_item(self, session_id: str, queue_id: str, operation_id: str) -> str:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._operation(conn, operation_id)
+            if existing is not None:
+                if (
+                    existing.kind != "queue.cancel"
+                    or existing.session_id != session_id
+                    or existing.payload_text != queue_id
+                ):
+                    raise ControlStoreConflict()
+                conn.execute("COMMIT")
+                return queue_id
+            self._require_live_session(conn, session_id)
+            row = conn.execute(
+                """
+                SELECT queue_id FROM queue_items
+                WHERE queue_id = ? AND session_id = ? AND status = 'queued'
+                """,
+                (queue_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise ControlStoreNotFound("unknown queue item")
+            now = _now()
+            conn.execute(
+                """
+                UPDATE queue_items SET status = 'cancelled', updated_at = ?
+                WHERE queue_id = ?
+                """,
+                (now, queue_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO operations (
+                    id, session_id, kind, payload_text, status, created_at
+                ) VALUES (?, ?, 'queue.cancel', ?, 'completed', ?)
+                """,
+                (operation_id, session_id, queue_id, now),
+            )
+            conn.execute("COMMIT")
+            return queue_id
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _pop_queue_head(self, session_id: str) -> QueueItemRecord | None:
+        conn = self._write_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            items = self._list_queue(conn, session_id)
+            if not items:
+                conn.execute("COMMIT")
+                return None
+            head = items[0]
+            now = _now()
+            conn.execute(
+                "UPDATE queue_items SET status = 'started', updated_at = ? WHERE queue_id = ?",
+                (now, head.queue_id),
+            )
+            conn.execute("COMMIT")
+            return head
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def _sessions_with_queue(self, conn: sqlite3.Connection) -> tuple[str, ...]:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT queue_items.session_id
+            FROM queue_items
+            JOIN sessions ON sessions.id = queue_items.session_id
+            WHERE queue_items.status = 'queued' AND sessions.deleted = 0
+            ORDER BY queue_items.session_id
+            """
+        ).fetchall()
+        return tuple(str(row["session_id"]) for row in rows)
 
     def _insert_approval(
         self,
@@ -1284,6 +2027,7 @@ class ControlStore:
                     replayed=True,
                 )
             self._ensure_session(conn, session_id)
+            self._require_live_session(conn, session_id)
             if self._active_run(conn, session_id) is not None:
                 raise ControlStoreBusy()
             now = _now()
@@ -1592,6 +2336,91 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys = OFF")
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "title" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT 'default'")
+    if "updated_at" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+    if "sort_order" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+    if "deleted" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+    if "pending_delete" not in columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN pending_delete INTEGER NOT NULL DEFAULT 0")
+    conn.execute("UPDATE sessions SET updated_at = created_at WHERE updated_at = ''")
+    conn.execute("UPDATE sessions SET title = 'default' WHERE id = 'sess-1' AND title = 'default'")
+    op_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(operations)").fetchall()}
+    conn.executescript(
+        """
+        CREATE TABLE operations_v4 (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            kind TEXT NOT NULL CHECK (
+                kind IN (
+                    'message.send',
+                    'history.clear',
+                    'reply.stop',
+                    'approval.continuation',
+                    'session.create',
+                    'session.rename',
+                    'session.delete',
+                    'queue.edit',
+                    'queue.cancel'
+                )
+            ),
+            payload_text TEXT,
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'accepted', 'running', 'completed', 'cancelled', 'failed', 'unknown'
+                )
+            ),
+            run_id TEXT,
+            user_message_id TEXT,
+            assistant_message_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            mode TEXT
+        );
+        """
+    )
+    if "mode" in op_columns:
+        conn.execute("INSERT INTO operations_v4 SELECT * FROM operations")
+    else:
+        conn.execute(
+            """
+            INSERT INTO operations_v4 (
+                id, session_id, kind, payload_text, status, run_id, user_message_id,
+                assistant_message_id, error_code, error_message, created_at, mode
+            )
+            SELECT id, session_id, kind, payload_text, status, run_id, user_message_id,
+                   assistant_message_id, error_code, error_message, created_at, NULL
+            FROM operations
+            """
+        )
+    conn.execute("DROP TABLE operations")
+    conn.execute("ALTER TABLE operations_v4 RENAME TO operations")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS queue_items (
+            queue_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id),
+            operation_id TEXT NOT NULL UNIQUE,
+            text TEXT NOT NULL,
+            accepted_position INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('queued', 'cancelled', 'started')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_queue_session_status
+            ON queue_items(session_id, status);
+        """
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def apply_migrations_for_test(path: Path, target_version: int) -> None:
     """Open a database and migrate up to ``target_version`` without going backwards."""
     conn = sqlite3.connect(path, isolation_level=None)
@@ -1611,6 +2440,10 @@ def apply_migrations_for_test(path: Path, target_version: int) -> None:
         if current < 3 <= target_version:
             _migrate_to_v3(conn)
             conn.execute("PRAGMA user_version = 3")
+            current = 3
+        if current < 4 <= target_version:
+            _migrate_to_v4(conn)
+            conn.execute("PRAGMA user_version = 4")
     finally:
         conn.close()
 

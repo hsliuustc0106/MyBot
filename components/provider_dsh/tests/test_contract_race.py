@@ -47,6 +47,7 @@ def test_stop_completion_race_sweep(harness: DshHarness, llm_mock: LlmMock) -> N
                 assert terminal.text == streamed_text(typed)
             else:
                 assert harness.late_updates_after_cancel() == 0
+                assert harness.late_updates_after_cancel() == 0
             llm_mock.clear_scripts()
             llm_mock.enqueue("success", text="usable")
             follow = collect_turn(harness, "sess-race", f"follow-{index}", "still-here")

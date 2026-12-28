@@ -723,6 +723,40 @@ cases:
     participants:
       real: ["dsh"]
       fake: ["llm_mock"]
+  - id: control-store-sessions-queue
+    path: components/control_store/tests/test_sessions_queue.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+  - id: session-manager-queue-multi
+    path: components/session_manager/tests/test_queue_and_multi.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: gateway-local-multi-queue
+    path: components/gateway_local/tests/test_multi_and_queue.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: chat-c1-p2-backend
+    path: testing/chat_c1/tests/test_p2_backend.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
+  - id: dsh-contract-multiplex
+    path: components/provider_dsh/tests/test_contract_multiplex.py
+    lane: L2
+    status: active
+    participants:
+      real: ["dsh"]
+      fake: ["llm_mock"]
 
 
 

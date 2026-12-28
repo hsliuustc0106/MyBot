@@ -6,6 +6,7 @@ import os
 import signal
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness.api import (
@@ -35,6 +36,22 @@ __all__ = [
 ]
 
 
+@dataclass
+class _TurnSlot:
+    run_id: str
+    session_id: str
+    binding_id: str
+    chunks: list[str] = field(default_factory=lambda: [])
+    seq: int = 0
+    prompt_done: threading.Event = field(default_factory=threading.Event)
+    update_event: threading.Event = field(default_factory=threading.Event)
+    prompt_result: JsonDict | None = None
+    prompt_error: Exception | None = None
+    cancel_requested: bool = False
+    cancel_returned: bool = False
+    late_updates_after_cancel: int = 0
+
+
 class DshHarness:
     """Drive ``dsh --profile acp`` and map ACP traffic onto HarnessPort events."""
 
@@ -56,24 +73,17 @@ class DshHarness:
         self._on_session_end = on_session_end
         self._client: AcpClient | None = None
         self._bindings: dict[str, str] = {}
+        self._binding_sessions: dict[str, str] = {}
         self._cwds: dict[str, Path] = {}
         self._closed: set[str] = set()
         self._closed_bindings: set[str] = set()
         self._live_bindings: set[str] = set()
         self._durable: dict[str, bool] = {}
-        self._active_run: str | None = None
-        self._active_session: str | None = None
-        self._chunks: list[str] = []
-        self._seq = 0
+        self._turns: dict[str, _TurnSlot] = {}
+        self._cancelled_bindings: set[str] = set()
         self._updates: list[JsonDict] = []
-        self._update_event = threading.Event()
         self._disconnected = threading.Event()
-        self._prompt_done = threading.Event()
-        self._prompt_result: JsonDict | None = None
-        self._prompt_error: Exception | None = None
-        self._cancel_requested = False
         self._late_updates_after_cancel = 0
-        self._cancel_returned = False
         self._state_lock = threading.Lock()
 
     def start(self) -> None:
@@ -107,10 +117,13 @@ class DshHarness:
         client = self._client
         self._client = None
         self._disconnected.set()
-        self._update_event.set()
         if client is not None:
             client.kill()
-        self._prompt_done.set()
+        with self._state_lock:
+            slots = list(self._turns.values())
+        for slot in slots:
+            slot.prompt_done.set()
+            slot.update_event.set()
 
     def freeze(self) -> None:
         client = self._require_client()
@@ -124,6 +137,7 @@ class DshHarness:
         client = self._require_client()
         binding_id = client.new_session(self.workspace, self._mcp_servers(session_id))
         self._bindings[session_id] = binding_id
+        self._binding_sessions[binding_id] = session_id
         self._live_bindings.add(binding_id)
         self._cwds[session_id] = self.workspace
         self._closed.discard(session_id)
@@ -153,6 +167,7 @@ class DshHarness:
             client.resume_session(binding_id, cwd, self._mcp_servers(session_id))
             self._live_bindings.add(binding_id)
         self._bindings[session_id] = binding_id
+        self._binding_sessions[binding_id] = session_id
         self._cwds[session_id] = cwd
         self._closed.discard(session_id)
         self._closed_bindings.discard(binding_id)
@@ -202,6 +217,7 @@ class DshHarness:
             delete_closed_session(self.dsh_home, binding_id)
         self._closed_bindings.discard(binding_id)
         self._live_bindings.discard(binding_id)
+        self._binding_sessions.pop(binding_id, None)
         for session_id, current in list(self._bindings.items()):
             if current != binding_id:
                 continue
@@ -217,74 +233,73 @@ class DshHarness:
         if binding_id is None:
             raise HarnessNotFound()
         client = self._require_client()
+        slot = _TurnSlot(run_id=run_id, session_id=session_id, binding_id=binding_id)
         with self._state_lock:
-            self._active_run = run_id
-            self._active_session = session_id
-            self._chunks = []
-            self._seq = 0
-            self._updates = []
-            self._prompt_result = None
-            self._prompt_error = None
-            self._cancel_requested = False
+            if session_id in self._turns:
+                raise HarnessInvalid("session already has an active turn")
+            self._turns[session_id] = slot
+            self._cancelled_bindings.discard(binding_id)
             self._late_updates_after_cancel = 0
-            self._cancel_returned = False
-        self._prompt_done.clear()
-        self._update_event.clear()
         self._disconnected.clear()
 
         def _run_prompt() -> None:
             try:
                 result = client.prompt(binding_id, text)
                 with self._state_lock:
-                    self._prompt_result = result
+                    slot.prompt_result = result
             except Exception as exc:
                 with self._state_lock:
-                    self._prompt_error = exc
+                    slot.prompt_error = exc
             finally:
-                self._prompt_done.set()
-                self._update_event.set()
+                slot.prompt_done.set()
+                slot.update_event.set()
 
-        worker = threading.Thread(target=_run_prompt, name="dsh-prompt", daemon=True)
+        worker = threading.Thread(target=_run_prompt, name=f"dsh-prompt-{run_id}", daemon=True)
         worker.start()
         emitted = 0
         try:
             while True:
-                self._update_event.wait(0.05)
-                self._update_event.clear()
+                slot.update_event.wait(0.05)
+                slot.update_event.clear()
                 with self._state_lock:
-                    pending = list(self._chunks[emitted:])
+                    pending = list(slot.chunks[emitted:])
                 for delta in pending:
                     emitted += 1
-                    self._seq += 1
-                    yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
-                if self._disconnected.is_set() and not self._prompt_done.is_set():
+                    slot.seq += 1
+                    yield TurnChunk(run_id=run_id, seq=slot.seq, delta=delta)
+                if self._disconnected.is_set() and not slot.prompt_done.is_set():
                     yield TurnInterrupted(run_id=run_id, reason="dsh disconnected")
                     return
-                if self._prompt_done.is_set():
+                if slot.prompt_done.is_set():
                     with self._state_lock:
-                        pending = list(self._chunks[emitted:])
+                        pending = list(slot.chunks[emitted:])
                     for delta in pending:
                         emitted += 1
-                        self._seq += 1
-                        yield TurnChunk(run_id=run_id, seq=self._seq, delta=delta)
-                    yield self._terminal_event(run_id)
+                        slot.seq += 1
+                        yield TurnChunk(run_id=run_id, seq=slot.seq, delta=delta)
+                    yield self._terminal_event(slot)
                     return
         finally:
             with self._state_lock:
-                self._active_run = None
-                self._active_session = None
+                current = self._turns.get(session_id)
+                if current is slot:
+                    del self._turns[session_id]
 
     def cancel_turn(self, session_id: str, run_id: str) -> None:
         binding_id = self._bindings.get(session_id)
         if binding_id is None:
             raise HarnessNotFound()
         with self._state_lock:
-            if self._active_run != run_id:
+            slot = self._turns.get(session_id)
+            if slot is None or slot.run_id != run_id:
                 return
-            self._cancel_requested = True
+            slot.cancel_requested = True
         self._require_client().cancel(binding_id)
         with self._state_lock:
-            self._cancel_returned = True
+            slot = self._turns.get(session_id)
+            if slot is not None and slot.run_id == run_id:
+                slot.cancel_returned = True
+                self._cancelled_bindings.add(binding_id)
 
     def binding_is_durable(self, session_id: str) -> bool:
         return self._durable.get(session_id, False)
@@ -297,17 +312,17 @@ class DshHarness:
         with self._state_lock:
             return self._late_updates_after_cancel
 
-    def _terminal_event(self, run_id: str) -> TurnEvent:
+    def _terminal_event(self, slot: _TurnSlot) -> TurnEvent:
+        run_id = slot.run_id
         if self._disconnected.is_set() or (
             self._client is None or self._client.proc.poll() is not None
         ):
             return TurnInterrupted(run_id=run_id, reason="dsh disconnected")
         with self._state_lock:
-            prompt_error = self._prompt_error
-            result = self._prompt_result or {}
-            text = "".join(self._chunks)
-            session_id = self._active_session
-            has_chunks = bool(self._chunks)
+            prompt_error = slot.prompt_error
+            result = slot.prompt_result or {}
+            text = "".join(slot.chunks)
+            has_chunks = bool(slot.chunks)
         if prompt_error is not None:
             if has_chunks:
                 return TurnInterrupted(run_id=run_id, reason="prompt failed after stream")
@@ -316,32 +331,46 @@ class DshHarness:
         if stop == "cancelled":
             return TurnCancelled(run_id=run_id)
         if stop in {"end_turn", "max_tokens", None}:
-            if session_id is not None:
-                self._durable[session_id] = True
+            self._durable[slot.session_id] = True
             return TurnCompleted(run_id=run_id, text=text)
         return TurnFailed(run_id=run_id, code="UNAVAILABLE", message="turn failed")
 
     def _on_update(self, params: JsonDict) -> None:
+        binding_id = params.get("sessionId")
+        session_id = None
+        if isinstance(binding_id, str):
+            session_id = self._binding_sessions.get(binding_id)
         with self._state_lock:
             self._updates.append(params)
-            if self._cancel_returned:
+            slot = None if session_id is None else self._turns.get(session_id)
+            cancelled = isinstance(binding_id, str) and binding_id in self._cancelled_bindings
+            if cancelled or (slot is not None and slot.cancel_returned):
+                if slot is not None:
+                    slot.late_updates_after_cancel += 1
                 self._late_updates_after_cancel += 1
             typed_update = as_json_dict(params.get("update"))
             if (
-                typed_update is not None
+                slot is not None
+                and typed_update is not None
                 and typed_update.get("sessionUpdate") == "agent_message_chunk"
             ):
                 typed_content = as_json_dict(typed_update.get("content"))
                 if typed_content is not None:
                     text = typed_content.get("text")
                     if isinstance(text, str) and text:
-                        self._chunks.append(text)
-        self._update_event.set()
+                        slot.chunks.append(text)
+                        slot.update_event.set()
+                        return
+            if slot is not None:
+                slot.update_event.set()
 
     def _on_disconnect(self) -> None:
         self._disconnected.set()
-        self._update_event.set()
-        self._prompt_done.set()
+        with self._state_lock:
+            slots = list(self._turns.values())
+        for slot in slots:
+            slot.update_event.set()
+            slot.prompt_done.set()
 
     def _mcp_servers(self, session_id: str) -> list[JsonDict] | None:
         if self._mcp_servers_for is None:
