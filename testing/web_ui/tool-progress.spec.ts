@@ -18,9 +18,13 @@ test("tool row stays collapsed until expanded", async ({ page }) => {
     await page.getByTestId("composer-send").click();
     await expect(page.getByTestId("tool-row")).toBeVisible();
     await expect(page.getByTestId("tool-row-toggle")).toContainText("current_datetime");
+    await expect(page.getByTestId("tool-row-toggle")).toHaveText(/current_datetime · completed · \d+ms/);
     await expect(page.getByTestId("tool-row-detail")).toHaveCount(0);
     await page.getByTestId("tool-row-toggle").click();
     await expect(page.getByTestId("tool-row-detail")).toBeVisible();
+    await expect(page.getByTestId("tool-row-detail")).not.toHaveText("");
+    await expect(page.locator("[data-testid=tool-row-detail] img")).toHaveCount(0);
+    await expect(page.locator("[data-testid=tool-row-detail] script")).toHaveCount(0);
     await expect(page.getByTestId("chat-thread")).toContainText("时间已查到");
   } finally {
     stopServer(server);

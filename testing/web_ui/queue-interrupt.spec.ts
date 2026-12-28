@@ -30,3 +30,29 @@ test("queue edit cancel and interrupt send", async ({ page }) => {
     stopServer(server);
   }
 });
+
+test("queued item auto-sends after the current run finishes", async ({ page }) => {
+  const reply = "当前轮完成后队列会自动发出。";
+  const server = await startFakeRuntime({ script: "slow_reply", replyText: reply });
+  try {
+    await page.goto(server.launchUrl);
+    await expect(page.getByTestId("connection-status")).toHaveText("已连接");
+    await page.getByTestId("composer-input").fill("先慢慢跑");
+    await page.getByTestId("composer-send").click();
+    await expect(page.getByTestId("composer-stop")).toBeVisible();
+    await page.getByTestId("composer-input").fill("排进队列");
+    await page.getByTestId("composer-queue").click();
+    await expect(page.getByTestId("queue-item")).toHaveCount(1);
+    await page.getByTestId("queue-edit").fill("改过的排队");
+    await page.getByTestId("queue-edit").press("Enter");
+    await expect(page.getByTestId("queue-edit")).toHaveValue("改过的排队");
+    await expect(page.getByTestId("chat-thread")).toContainText(reply);
+    await expect(page.getByTestId("chat-thread")).toContainText("改过的排队");
+    await expect(page.getByTestId("queue-item")).toHaveCount(0);
+    await expect(page.getByTestId("composer-send")).toBeVisible();
+    await expect(page.getByTestId("message-user-2")).toContainText("改过的排队");
+    await expect(page.getByTestId("message-state").last()).toHaveText("已完成");
+  } finally {
+    stopServer(server);
+  }
+});

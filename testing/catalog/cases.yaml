@@ -702,6 +702,13 @@ cases:
     participants:
       real: []
       fake: ["harness_fake"]
+  - id: gateway-todo-done
+    path: components/gateway_local/tests/test_todo_done.py
+    lane: L1
+    status: active
+    participants:
+      real: []
+      fake: ["harness_fake"]
   - id: chat-c1-p2-notes
     path: testing/chat_c1/tests/test_p2_notes.py
     lane: L2
@@ -762,8 +769,8 @@ cases:
     lane: L3
     status: active
     participants:
-      real: ["browser", "runtime"]
-      fake: ["harness_fake"]
+      real: ["browser", "runtime", "dsh"]
+      fake: ["harness_fake", "llm_mock"]
   - id: web-ui-approval
     path: testing/web_ui/approval.spec.ts
     lane: L3
@@ -811,8 +818,8 @@ cases:
     lane: L3
     status: active
     participants:
-      real: ["browser", "runtime"]
-      fake: ["harness_fake"]
+      real: ["browser", "runtime", "dsh"]
+      fake: ["harness_fake", "llm_mock", "keenable_mock"]
 
 
 

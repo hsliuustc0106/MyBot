@@ -13,7 +13,6 @@ export const strings = {
   streaming: "流式中",
   completed: "已完成",
   cancelled: "已取消",
-  interrupted: "已中断",
   failed: "失败",
   unknown: "未知",
   unknownResult: "结果未知",
