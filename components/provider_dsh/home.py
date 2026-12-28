@@ -135,6 +135,16 @@ def projection_cache_path(dsh_home: Path, binding_id: str) -> Path:
     return dsh_home / "storages" / "session_projcache" / "sessions" / f"{encoded}.json"
 
 
+def _safe_cache_file(dsh_home: Path, cache: Path) -> bool:
+    try:
+        info = cache.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    return _contained_in_home(dsh_home, cache)
+
+
 def delete_closed_session(dsh_home: Path, binding_id: str) -> None:
     session_dir = find_session_dir(dsh_home, binding_id)
     if session_dir is None:
@@ -154,7 +164,7 @@ def delete_closed_session(dsh_home: Path, binding_id: str) -> None:
             raise HarnessSessionOwned() from exc
         cache = projection_cache_path(dsh_home, binding_id)
         shutil.rmtree(session_dir)
-        if cache.is_file():
+        if _safe_cache_file(dsh_home, cache):
             cache.unlink()
     finally:
         os.close(fd)
