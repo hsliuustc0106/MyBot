@@ -101,3 +101,83 @@ def test_reclaim_orphan_dsh_directory_after_restart(tmp_path: Path, llm_mock: Ll
         restarted_manager.close()
         restarted.stop()
         restarted_store.close()
+
+
+def test_start_ignores_session_directory_symlink(tmp_path: Path, llm_mock: LlmMock) -> None:
+    db_path = tmp_path / "control.sqlite"
+    home = tmp_path / "dsh-home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = ControlStore(db_path)
+    harness = DshHarness(
+        dsh_home=home,
+        workspace=workspace,
+        llm_base_url=llm_mock.base_url,
+    )
+    harness.start()
+    manager = SessionManager(store, harness)
+    try:
+        manager.start()
+        kept = store.get_harness_binding("sess-1")
+        assert kept is not None and kept.binding_id
+        kept_binding = kept.binding_id
+        sessions_root = home / "sessions"
+        project = next(path for path in sessions_root.iterdir() if path.is_dir())
+        target = tmp_path / "outside"
+        target.mkdir()
+        marker = target / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        link = project / "linked-session"
+        link.symlink_to(target, target_is_directory=True)
+        manager.start()
+        assert link.is_symlink()
+        assert marker.read_text(encoding="utf-8") == "keep"
+        restored = store.get_harness_binding("sess-1")
+        assert restored is not None
+        assert restored.binding_id == kept_binding
+        assert find_session_dir(home, kept_binding) is not None
+        assert "linked-session" not in harness.list_bindings()
+    finally:
+        manager.close()
+        harness.stop()
+        store.close()
+
+
+def test_start_ignores_symlinked_project_directory(tmp_path: Path, llm_mock: LlmMock) -> None:
+    db_path = tmp_path / "control.sqlite"
+    home = tmp_path / "dsh-home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = ControlStore(db_path)
+    harness = DshHarness(
+        dsh_home=home,
+        workspace=workspace,
+        llm_base_url=llm_mock.base_url,
+    )
+    harness.start()
+    manager = SessionManager(store, harness)
+    try:
+        manager.start()
+        kept = store.get_harness_binding("sess-1")
+        assert kept is not None and kept.binding_id
+        kept_binding = kept.binding_id
+        outside = tmp_path / "outside-proj"
+        session_dir = outside / "sess-a"
+        session_dir.mkdir(parents=True)
+        marker = session_dir / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        link = home / "sessions" / "linked-proj"
+        link.symlink_to(outside, target_is_directory=True)
+        manager.start()
+        assert link.is_symlink()
+        assert session_dir.is_dir()
+        assert marker.read_text(encoding="utf-8") == "keep"
+        restored = store.get_harness_binding("sess-1")
+        assert restored is not None
+        assert restored.binding_id == kept_binding
+        assert find_session_dir(home, kept_binding) is not None
+        assert "sess-a" not in harness.list_bindings()
+    finally:
+        manager.close()
+        harness.stop()
+        store.close()

@@ -920,12 +920,18 @@ class SessionManager:
                 pass
             except HarnessError:
                 LOGGER.exception("failed to close orphan harness binding %s", binding_id)
+            except Exception:
+                LOGGER.exception("failed to close orphan harness binding %s", binding_id)
             try:
                 self._harness.delete_binding(binding_id)
             except HarnessNotFound:
                 with self._lock:
                     self._orphan_bindings.discard(binding_id)
             except HarnessError:
+                LOGGER.exception("failed to delete orphan harness binding %s", binding_id)
+                with self._lock:
+                    self._orphan_bindings.add(binding_id)
+            except Exception:
                 LOGGER.exception("failed to delete orphan harness binding %s", binding_id)
                 with self._lock:
                     self._orphan_bindings.add(binding_id)

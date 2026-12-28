@@ -74,10 +74,10 @@ def list_session_binding_ids(dsh_home: Path) -> list[str]:
         return []
     found: list[str] = []
     for project in sessions_root.iterdir():
-        if not project.is_dir():
+        if project.is_symlink() or not project.is_dir():
             continue
         for child in project.iterdir():
-            if not child.is_dir():
+            if child.is_symlink() or not child.is_dir():
                 continue
             try:
                 found.append(decode_segment(child.name))
@@ -92,9 +92,12 @@ def find_session_dir(dsh_home: Path, binding_id: str) -> Path | None:
         return None
     encoded = encode_segment(binding_id)
     for project in sessions_root.iterdir():
+        if project.is_symlink() or not project.is_dir():
+            continue
         candidate = project / encoded
-        if candidate.is_dir():
-            return candidate
+        if candidate.is_symlink() or not candidate.is_dir():
+            continue
+        return candidate
     return None
 
 
@@ -107,6 +110,8 @@ def delete_closed_session(dsh_home: Path, binding_id: str) -> None:
     session_dir = find_session_dir(dsh_home, binding_id)
     if session_dir is None:
         raise HarnessNotFound()
+    if session_dir.is_symlink():
+        raise HarnessInvalid("session path must not be a symlink")
     lock_path = session_dir / "session.lock"
     if not lock_path.exists():
         lock_path.touch()
