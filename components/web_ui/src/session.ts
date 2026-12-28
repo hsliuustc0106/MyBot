@@ -64,6 +64,8 @@ export interface SessionView {
 }
 
 const FOCUS_KEY = "mybot.ui.focus";
+const NOTES_KEY = "mybot.ui.notes";
+const TOOLS_KEY = "mybot.ui.tools";
 
 export class ChatSession {
   readonly view: SessionView = {
@@ -96,6 +98,9 @@ export class ChatSession {
   private readonly approvalOps = new Map<string, string>();
   private readonly undoOps = new Map<string, string>();
   private readonly unread = new Set<string>();
+  private readonly notesBySession = new Map<string, NoteCard[]>();
+  private readonly toolsBySession = new Map<string, ToolRow[]>();
+  private pendingApproval: { invocationId: string; decision: "approve" | "deny" } | null = null;
   private readonly todos: TodoClient;
 
   constructor(
@@ -108,6 +113,7 @@ export class ChatSession {
 
   start(): void {
     this.closed = false;
+    this.loadCardsFromStorage();
     void this.connectAndOpen();
   }
 
@@ -143,10 +149,10 @@ export class ChatSession {
     }
     this.view.sendError = null;
     this.view.pendingText = trimmed;
-    this.view.busy = true;
     this.emit();
     try {
       await this.requireClient().sendMessage(crypto.randomUUID(), trimmed);
+      this.view.busy = true;
       this.view.pendingText = null;
       await this.refreshHistory();
       return true;
@@ -208,10 +214,10 @@ export class ChatSession {
       return false;
     }
     this.view.sendError = null;
-    this.view.busy = true;
     this.emit();
     try {
       await this.requireClient().sendMessage(crypto.randomUUID(), text);
+      this.view.busy = true;
       this.view.pendingText = null;
       await this.refreshHistory();
       return true;
@@ -237,6 +243,7 @@ export class ChatSession {
     this.view.draft = null;
     this.view.notes = [];
     this.view.tools = [];
+    this.storeCards();
     this.emit();
   }
 
@@ -255,8 +262,7 @@ export class ChatSession {
     client.focus(sessionId);
     window.sessionStorage.setItem(FOCUS_KEY, sessionId);
     this.unread.delete(sessionId);
-    this.view.notes = [];
-    this.view.tools = [];
+    this.restoreCards(sessionId);
     this.view.approvals = [];
     this.view.queue = [];
     this.view.draft = null;
@@ -312,6 +318,7 @@ export class ChatSession {
     }
     this.view.deleteTarget = null;
     this.unread.delete(target);
+    this.dropCards(target);
     await this.refreshSessions();
     if (client.sessionId === target || this.view.sessions.every((item) => item.session_id !== client.sessionId)) {
       const next = this.view.sessions[0];
@@ -327,22 +334,13 @@ export class ChatSession {
     if (this.view.resolving[invocationId] === true) {
       return;
     }
-    const existing = this.approvalOps.get(invocationId) ?? crypto.randomUUID();
-    this.approvalOps.set(invocationId, existing);
-    this.view.resolving = { ...this.view.resolving, [invocationId]: true };
-    this.emit();
-    try {
-      await this.requireClient().resolveApproval(invocationId, decision, existing);
-      this.view.approvals = this.view.approvals.filter((item) => item.invocation_id !== invocationId);
-      await this.refreshSessions();
-    } catch (error) {
-      this.view.sendError = error instanceof RpcFailure ? error.message : "approval failed";
-    } finally {
-      const next = { ...this.view.resolving };
-      delete next[invocationId];
-      this.view.resolving = next;
+    if (this.view.busy) {
+      this.pendingApproval = { invocationId, decision };
+      this.view.resolving = { ...this.view.resolving, [invocationId]: true };
       this.emit();
+      return;
     }
+    await this.submitApproval(invocationId, decision);
   }
 
   async undoNote(writeId: string): Promise<void> {
@@ -365,6 +363,7 @@ export class ChatSession {
           : note,
       );
     }
+    this.storeCards();
     this.emit();
   }
 
@@ -372,6 +371,7 @@ export class ChatSession {
     this.view.tools = this.view.tools.map((row) =>
       row.invocationId === invocationId ? { ...row, expanded: !row.expanded } : row,
     );
+    this.storeCards();
     this.emit();
   }
 
@@ -508,12 +508,14 @@ export class ChatSession {
       await this.refreshHistory();
       await this.refreshQueue();
       await this.refreshApprovals();
+      await this.flushPendingApproval();
       return;
     }
     if (event.event === "state.changed") {
       this.view.busy = event.params.state === "running";
       if (event.params.state === "idle") {
         this.view.draft = null;
+        await this.flushPendingApproval();
       }
       this.emit();
       return;
@@ -561,6 +563,7 @@ export class ChatSession {
     if (status === "deleted") {
       this.view.sessions = this.view.sessions.filter((item) => item.session_id !== sessionId);
       this.unread.delete(sessionId);
+      this.dropCards(sessionId);
       if (this.client?.sessionId === sessionId) {
         const next = this.view.sessions[0];
         if (next !== undefined) {
@@ -632,11 +635,13 @@ export class ChatSession {
       ...this.view.tools.filter((row) => row.invocationId !== params.invocation_id),
       next,
     ];
+    this.storeCards();
     this.emit();
   }
 
   private upsertNote(note: NoteCard): void {
     this.view.notes = [...this.view.notes.filter((item) => item.writeId !== note.writeId), note];
+    this.storeCards();
     this.emit();
   }
 
@@ -697,8 +702,12 @@ export class ChatSession {
     await this.refreshApprovals();
     await this.refreshQueue();
     await this.refreshTodos();
+    this.restoreCards(client.sessionId ?? "");
     this.syncTitle();
     this.emit();
+    if (!this.view.busy) {
+      await this.flushPendingApproval();
+    }
   }
 
   private applySnapshot(snapshot: StateSyncResult): void {
@@ -760,6 +769,107 @@ export class ChatSession {
     this.view.focusSessionId = focus;
   }
 
+  private async submitApproval(invocationId: string, decision: "approve" | "deny"): Promise<void> {
+    const existing = this.approvalOps.get(invocationId) ?? crypto.randomUUID();
+    this.approvalOps.set(invocationId, existing);
+    this.view.resolving = { ...this.view.resolving, [invocationId]: true };
+    this.emit();
+    try {
+      await this.requireClient().resolveApproval(invocationId, decision, existing);
+      this.view.approvals = this.view.approvals.filter((item) => item.invocation_id !== invocationId);
+      await this.refreshSessions();
+    } catch (error) {
+      this.view.sendError = error instanceof RpcFailure ? error.message : "approval failed";
+    } finally {
+      const next = { ...this.view.resolving };
+      delete next[invocationId];
+      this.view.resolving = next;
+      this.emit();
+    }
+  }
+
+  private async flushPendingApproval(): Promise<void> {
+    const pending = this.pendingApproval;
+    if (pending === null || this.view.busy) {
+      return;
+    }
+    this.pendingApproval = null;
+    await this.submitApproval(pending.invocationId, pending.decision);
+  }
+
+  private storeCards(): void {
+    const sessionId = this.client?.sessionId;
+    if (sessionId === null || sessionId === undefined || sessionId === "") {
+      return;
+    }
+    this.notesBySession.set(sessionId, this.view.notes);
+    this.toolsBySession.set(sessionId, this.view.tools);
+    this.writeStorage(NOTES_KEY, Object.fromEntries(this.notesBySession));
+    this.writeStorage(TOOLS_KEY, Object.fromEntries(this.toolsBySession));
+  }
+
+  private restoreCards(sessionId: string): void {
+    if (sessionId === "") {
+      this.view.notes = [];
+      this.view.tools = [];
+      return;
+    }
+    this.view.notes = this.notesBySession.get(sessionId) ?? [];
+    this.view.tools = this.toolsBySession.get(sessionId) ?? [];
+  }
+
+  private dropCards(sessionId: string): void {
+    this.notesBySession.delete(sessionId);
+    this.toolsBySession.delete(sessionId);
+    this.writeStorage(NOTES_KEY, Object.fromEntries(this.notesBySession));
+    this.writeStorage(TOOLS_KEY, Object.fromEntries(this.toolsBySession));
+  }
+
+  private loadCardsFromStorage(): void {
+    this.readStorage(NOTES_KEY, this.notesBySession, asNoteCard);
+    this.readStorage(TOOLS_KEY, this.toolsBySession, asToolRow);
+  }
+
+  private writeStorage(key: string, value: unknown): void {
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      return;
+    }
+  }
+
+  private readStorage<T>(
+    key: string,
+    target: Map<string, T[]>,
+    parse: (value: unknown) => T | null,
+  ): void {
+    try {
+      const raw = window.sessionStorage.getItem(key);
+      if (raw === null || raw === "") {
+        return;
+      }
+      const loaded: unknown = JSON.parse(raw);
+      if (!isRecord(loaded)) {
+        return;
+      }
+      for (const [sessionId, items] of Object.entries(loaded)) {
+        if (!Array.isArray(items)) {
+          continue;
+        }
+        const parsed: T[] = [];
+        for (const item of items) {
+          const next = parse(item);
+          if (next !== null) {
+            parsed.push(next);
+          }
+        }
+        target.set(sessionId, parsed);
+      }
+    } catch {
+      return;
+    }
+  }
+
   private requireClient(): ChatClient {
     if (this.client === null) {
       throw new Error("client is not ready");
@@ -770,4 +880,53 @@ export class ChatSession {
   private emit(): void {
     this.onChange();
   }
+}
+
+function asNoteCard(value: unknown): NoteCard | null {
+  if (!isRecord(value) || typeof value.writeId !== "string" || typeof value.path !== "string") {
+    return null;
+  }
+  if (typeof value.summary !== "string" || typeof value.sha256 !== "string") {
+    return null;
+  }
+  if (value.state !== "written" && value.state !== "undone" && value.state !== "conflict") {
+    return null;
+  }
+  const error = value.error === null || typeof value.error === "string" ? value.error : null;
+  return {
+    writeId: value.writeId,
+    path: value.path,
+    summary: value.summary,
+    sha256: value.sha256,
+    state: value.state,
+    error,
+  };
+}
+
+function asToolRow(value: unknown): ToolRow | null {
+  if (!isRecord(value) || typeof value.invocationId !== "string" || typeof value.tool !== "string") {
+    return null;
+  }
+  if (
+    typeof value.status !== "string" ||
+    typeof value.elapsedMs !== "number" ||
+    typeof value.argumentsText !== "string" ||
+    typeof value.resultSummary !== "string" ||
+    typeof value.expanded !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    invocationId: value.invocationId,
+    tool: value.tool,
+    status: value.status,
+    elapsedMs: value.elapsedMs,
+    argumentsText: value.argumentsText,
+    resultSummary: value.resultSummary,
+    expanded: value.expanded,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

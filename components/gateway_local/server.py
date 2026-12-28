@@ -196,8 +196,10 @@ class GatewayLocal:
             return Response(200, "OK", headers, body)
         if path in {"/todos", "/todos/due"}:
             return self._todo_query_response(request, path)
-        done_id = _todo_done_id(path)
-        if done_id is not None:
+        if path.startswith("/todos/"):
+            done_id = _todo_done_id(path)
+            if done_id is None:
+                return _http_response(404, "Not Found", b"not found", "text/plain; charset=utf-8")
             return self._todo_done_response(request, done_id)
         upgrade = request.headers.get("Upgrade", "")
         if upgrade.lower() == "websocket":

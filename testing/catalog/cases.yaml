@@ -820,6 +820,13 @@ cases:
     participants:
       real: ["browser", "runtime", "dsh"]
       fake: ["harness_fake", "llm_mock", "keenable_mock"]
+  - id: web-ui-session-cards
+    path: testing/web_ui/session-cards.spec.ts
+    lane: L3
+    status: active
+    participants:
+      real: ["browser", "runtime", "dsh"]
+      fake: ["llm_mock"]
 
 
 

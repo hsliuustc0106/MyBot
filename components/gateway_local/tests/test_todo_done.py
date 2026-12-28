@@ -8,7 +8,6 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import cast
 
 from testing.fakes.harness_fake import FakeHarness
 
@@ -42,17 +41,6 @@ class BoomTodos:
     def mark_done(self, todo_id: str, *, now: datetime | None = None) -> TodoItem:
         del todo_id, now
         raise TodoStoreError("todo complete failed")
-
-
-def _looks_like_done(raw: bytes) -> bool:
-    try:
-        loaded = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(loaded, dict):
-        return False
-    typed = cast(dict[str, object], loaded)
-    return typed.get("status") == "done"
 
 
 def _fetch(
@@ -144,22 +132,20 @@ def test_todo_http_done_auth_method_missing_and_paths(tmp_path: Path) -> None:
             assert bad_payload["error"] == "INVALID"
             assert bad_payload["message"] == "todo complete failed"
 
-            empty, empty_raw = await asyncio.to_thread(
+            empty, _empty_raw = await asyncio.to_thread(
                 _fetch,
                 f"{gateway.http_url}/todos//done",
                 method="POST",
                 token="local-dev-token",
             )
-            assert empty in {200, 404}
-            assert not _looks_like_done(empty_raw)
-            nested, nested_raw = await asyncio.to_thread(
+            assert empty == 404
+            nested, _nested_raw = await asyncio.to_thread(
                 _fetch,
                 f"{gateway.http_url}/todos/a/b/done",
                 method="POST",
                 token="local-dev-token",
             )
-            assert nested in {200, 404}
-            assert not _looks_like_done(nested_raw)
+            assert nested == 404
             still_open = todos.get(item.id)
             assert still_open is not None
             assert still_open.status == "open"
